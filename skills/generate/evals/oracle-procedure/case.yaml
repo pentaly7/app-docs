@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: oracle-procedure
+expected_outcome: |
+  For a Go service on Oracle with no DDL in the repo, the data guide takes the schema from the code and marks
+  every type the code doesn't settle "(asumsi)". It covers FEE_CONFIG (config, cached with a TTL) and MERCHANT
+  (master, read on every request), not PAYMENT. Each change is targeted by the key, wrapped by the renderer in an
+  Oracle transaction (COMMIT, no BEGIN), with a check, a verify and a rollback. The dev continued without the
+  source of PKG_FEE.RECALC_MDR, so the guide says its effect on MERCHANT is unknown. What makes the app see a
+  change follows the code: the FEE_CACHE_TTL wait for FEE_CONFIG, the next request for MERCHANT.
+context:
+  scaffold_script: place-files.sh

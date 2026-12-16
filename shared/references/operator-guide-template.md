@@ -1,4 +1,4 @@
-# User Guide template (template version 4, humanizer version 2)
+# User Guide template (template version 5, humanizer version 2)
 
 Audience: an operator who runs and monitors the app and wants to investigate an incident without asking a developer. They know servers, logs and databases, but they don't read the source code.
 
@@ -139,11 +139,28 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 <!-- docgen:render id="owners" -->
 <!-- /docgen:render -->
 
+<!-- docgen:section id="data-guide" -->
+## Panduan Ubah Data Manual          ← ditulis oleh data agent dan docs_tool.py data-assemble, bukan oleh app agent
+> generated at …
+
+<!-- docgen:render id="data-guide" -->
+<!-- /docgen:render -->
+
 <!-- docgen:section id="glossary" -->
 ## 9. Glosarium
 <!-- docgen:render id="glossary" -->
 <!-- /docgen:render -->
 ```
+
+## Data guide
+
+The `data-guide` section is one rendered block (conventions §13): the data agent writes facts, the renderer writes the text, so every table gets the same safety steps in the same words. Write the facts' `id` text in this guide's voice:
+- `purpose`: what the table holds and why an operator would change it, in one or two sentences ("Daftar produk yang bisa dibeli lewat channel H2H. Diubah saat ada produk baru dari biller.").
+- `refresh`: what makes the app see the change, as an instruction ("Aplikasi membaca tabel ini saat start: restart `payment-svc` setelah diubah." / "Panggil `POST /admin/reload-products`; perubahan terbaca dalam 1 menit.").
+- `meaning` of columns and values: short, the business meaning, not the type.
+- SQL placeholders are `'<kode produk>'`, `<harga>`: what to fill, in Indonesian, in angle brackets.
+
+This is the only User Guide section with SQL and with "(asumsi)" marks.
 
 ## Good vs. weak "Jika gagal"
 

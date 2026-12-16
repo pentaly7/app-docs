@@ -1,0 +1,12 @@
+schema_version: "1.1"
+name: iso-switch
+expected_outcome: |
+  For a Java ISO 8583 switch, every MTI and processing code the app routes is a flow labelled `<MTI>/<processing code>`:
+  the ones in the code's switch, the reversal (0400) and the echo (0800), and, after the dev gave the export of the
+  TRX_ROUTE routing table the app agent asked about, the ones only that table names. The dev picks `0200/*` and saves
+  the choice: only those flows have full sections, the rest are rows of the flow index, and state.json keeps the pick.
+  With chunks on, each flow group is reviewed by Opus and then by the dev before the next one. The User Guide's data
+  guide covers the master and config tables (BILLER, TRX_ROUTE) and not TRX_LOG, with SQL to add, modify, delete and
+  deactivate, the BILLER ZPK column marked secret with no value, and the validator passes.
+context:
+  scaffold_script: place-files.sh

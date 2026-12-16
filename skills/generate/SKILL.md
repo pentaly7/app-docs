@@ -19,7 +19,10 @@ This is the main command. It works out what each app needs, so running it again 
 | App `done`, but its code changed since its sections' commits | Update the stale sections |
 | New app found in the repo | Fresh docs for it |
 | The plugin's template, diagram, story or humanizer rules are newer than the repo's | Ask first, with a token estimate. Yes → extend, regenerate, redraw, restory or re-humanize. No → only real drift is fixed |
-| Run from a folder of repos (a workspace) | All of the above for every repo, callees first, in one run |
+| An app with more than 10 flows | You pick which flows get a full section (the plugin's ranking, all, or patterns such as `0200/*`), and can save the choice; with many flows to write, you can work in chunks: one flow group at a time, each reviewed by Opus and then by you |
+| Every app | A data guide in the User Guide: the master and config tables you confirm, with SQL to add, change, delete and deactivate rows (added to documented apps without asking) |
+| An agent can't tell something from the code | It asks you at the next stop; your answers are kept in `docs/.docgen/answers/` |
+| Run from a folder of repos (a workspace) | All of the above for every repo, callees first, in one run, plus one Data Guide page for all services in the folder |
 | Everything up to date | Say so and stop |
 
 ## Steps
@@ -28,4 +31,4 @@ This is the main command. It works out what each app needs, so running it again 
 2. Run `PIPE start --command generate` with the flags the arguments call for (pipeline §1).
 3. Act on each action as pipeline §2 says, until `done` or `stop`.
 
-The user already asked for the run, so don't ask for approval before starting.
+The user already asked for the run, so don't ask for approval before starting. The run itself asks questions on the way (pipeline §2): answer them through the user, never on their behalf.

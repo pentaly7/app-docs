@@ -36,7 +36,8 @@ class ReviewFixes(unittest.TestCase):
         app = json.loads(Path(self.state).read_text())
         app["template_version"] = 4               # converted early because it had drift
         Path(self.state).write_text(json.dumps(app))
-        self.assertEqual(self.tool("upgrade-plan", code=0)["pending"], [], "a converted app isn't counted again")
+        pending = self.tool("upgrade-plan", code=0)["pending"]
+        self.assertEqual([p["action"] for p in pending], ["data"], "a converted app isn't counted again; only the automatic data step is left")
         guide = self.repo.path / "docs/pay/operator-guide.md"
         guide.write_text(guide.read_text().replace('<!-- docgen:render id="owners" -->\n<!-- /docgen:render -->', ""))
         rules = {f["rule"] for f in self.tool("validate", "--app-state", self.state)["failures"]}

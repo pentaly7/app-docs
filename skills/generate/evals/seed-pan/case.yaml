@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: seed-pan
+expected_outcome: |
+  For a small Go card service on Postgres whose seed file, tests and README hold real-looking test card numbers,
+  no card number appears unmasked anywhere under docs/ (guides, facts, diagrams): samples and log examples show
+  the first 6 and last 4 digits only (411111******1111). The data guide covers the BIN_RANGE master table and the
+  SANDBOX_CARD config table from the migration's DDL, without "(asumsi)" marks, with Postgres transactions
+  (BEGIN; … COMMIT;), and the validator passes.
+context:
+  scaffold_script: place-files.sh

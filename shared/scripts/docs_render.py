@@ -231,7 +231,172 @@ def render_block(block_id, facts, ctx, section):
                  for e in detail.get("errors", []) if t(e.get("when"))]
         return (["**Jika gagal:**", ""] + [i.rstrip() for i in items]) if items else ["**Jika gagal:** tidak ada cabang error."]
 
+    if block_id == dt.DATA_SECTION:
+        tables = (facts.get("data") or {}).get("tables", [])
+        if not tables:
+            return ["_Tidak ada tabel master atau config yang perlu diubah manual._"]
+        if dt.find_workspace(ctx.repo)[0] is not None:
+            # one page for every service: a table shared by services must not have two guides that drift apart
+            return ["Tabel master dan config aplikasi ini (%s) bisa dipakai juga oleh service lain, jadi panduan ubah datanya "
+                    "ada di satu halaman untuk semua service: **Data Guide**." % ", ".join("`%s`" % tb.get("name") for tb in tables)]
+        labels = {f["id"]: f.get("label", f["id"]) for f in ctx.app_state.get("flows", [])}
+        out = []
+        for table in tables:
+            users = [(None, [labels.get(f, f) for f in table.get("read_by", [])], t(table.get("refresh")))]
+            out += data_table_lines(table, (facts.get("data") or {}).get("dialect"), users,
+                                    facts.get("manual", {}).get("values", {}), ctx.unknown("values"), level=3)
+        return out[:-1] if out and out[-1] == "" else out
+
     raise KeyError(block_id)
+
+
+# ---------------------------------------------------------------- data guide (User Guide section, workspace page)
+
+OP_TITLES = (("insert", "Tambah data"), ("modify", "Ubah data"), ("delete", "Hapus data"), ("deactivate", "Nonaktifkan data"))
+# How each database opens and closes the one transaction a change runs in. Agents write bare statements,
+# so this is the only place that knows the syntax.
+TRANSACTION = {"oracle": ([], ["COMMIT;"]), "postgres": (["BEGIN;"], ["COMMIT;"]), "mysql": (["START TRANSACTION;"], ["COMMIT;"]),
+               "sqlserver": (["BEGIN TRANSACTION;"], ["COMMIT;"])}
+
+
+def _id_text(value):
+    return (value.get("id") or "").strip() if isinstance(value, dict) else (value or "").strip()
+
+
+def _sql(sql, dialect=None, transaction=False):
+    begin, end = TRANSACTION.get((dialect or "").lower(), (["BEGIN;"], ["COMMIT;"])) if transaction else ([], [])
+    return ["```sql"] + begin + (sql or "").strip().splitlines() + end + ["```"]
+
+
+def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
+    """One master or config table as the operator needs it, in Bahasa Indonesia: what it holds, who reads
+    it and what each reader needs after a change, its columns, and for each change (add, modify, delete,
+    deactivate) a check, the change in one transaction, a verify and a rollback. `users` is
+    [(service or None, [flow labels], what to do after a change)]; `manual_values` is facts `manual.values`."""
+    name = table.get("name", "?")
+    columns = table.get("columns", [])
+    out = ["%s `%s` (%s)" % ("#" * level, name, table.get("role", "master")), ""]
+    if _id_text(table.get("purpose")):
+        out += [_id_text(table["purpose"]), ""]
+    for service, labels, refresh in users:
+        who = "`%s`" % service if service else "Aplikasi ini"
+        if labels:
+            out.append("- %s membacanya di flow %s." % (who, ", ".join("`%s`" % l for l in labels)))
+        out.append("- Setelah diubah%s: %s" % (" (`%s`)" % service if service else "", refresh or unknown))
+    out.append("")
+    if any(c.get("type_assumed") for c in columns) or (table.get("new_id") or {}).get("assumed"):
+        out += ["Struktur tabel diambil dari kode aplikasi. Yang bertanda (asumsi) belum pasti: periksa di database sebelum menjalankan SQL.", ""]
+    rows = []
+    for c in columns:
+        values = manual_values.get("%s.%s" % (name, c.get("name"))) or c.get("values", [])
+        shown = "; ".join("`%s`: %s" % (v.get("value"), _id_text(v.get("meaning"))) for v in values)
+        rows.append(["`%s`%s%s" % (c.get("name"), " (kunci)" if c.get("key") else "", " (rahasia)" if c.get("secret") else ""),
+                     "`%s`%s" % (c.get("type", "?"), " (asumsi)" if c.get("type_assumed") else ""),
+                     "ya" if c.get("required") else "tidak", _id_text(c.get("meaning")),
+                     shown or (unknown if c.get("values_unknown") else "-")])
+    out += _table(["Kolom", "Tipe", "Wajib", "Arti", "Nilai"], rows, NONE["op"]) + [""]
+    if table.get("new_id"):
+        out += ["ID baris baru: %s%s." % (_id_text(table["new_id"].get("how")).rstrip("."), " (asumsi)" if table["new_id"].get("assumed") else ""), ""]
+    if table.get("referenced_by"):
+        out += ["Dirujuk oleh %s. Baris yang sudah dirujuk sebaiknya dinonaktifkan, bukan dihapus." % ", ".join("`%s`" % r for r in table["referenced_by"]), ""]
+    secret = [c["name"] for c in columns if c.get("secret")]
+    if secret:
+        out += ["> 🔒 Kolom rahasia (%s): jangan diisi atau diubah lewat SQL di halaman ini, dan jangan menyalin nilainya ke dokumen. "
+                "Pakai proses resmi pengelolaan kunci (key ceremony)." % ", ".join("`%s`" % s for s in secret), ""]
+    for proc in table.get("procedures", []):
+        if not proc.get("given"):
+            out += ["> ⚠️ Procedure `%s` ikut membaca atau mengubah data ini, tapi isinya tidak tersedia saat halaman ini dibuat: efeknya belum diketahui." % proc.get("name"), ""]
+    if _id_text(table.get("may_be_old")):
+        out += ["> ⚠️ Mungkin sudah tidak sesuai: %s" % _id_text(table["may_be_old"]), ""]
+    samples = table.get("samples", [])
+    if samples:
+        keys = [c.get("name") for c in columns if any(c.get("name") in s for s in samples)]
+        out += ["Contoh data:", ""] + _table(["`%s`" % k for k in keys],
+                                             [["`<rahasia>`" if k in secret else "`%s`" % s.get(k, "") for k in keys] for s in samples], "") + [""]
+    out += ["Semua perubahan: jalankan di luar jam sibuk, satu perubahan per kali, dan berhenti jika hasil cek tidak sesuai. "
+            "Jika ada error di tengah transaksi, jalankan `ROLLBACK;` dan jangan dilanjutkan.", ""]
+    ops = table.get("ops") or {}
+    for op, title in OP_TITLES:
+        body = ops.get(op)
+        if body is None:
+            out += ["**%s:** tidak bisa. %s" % (title, _id_text(table.get("no_deactivate"))), ""]
+            continue
+        out += ["**%s**" % title, ""]
+        if op == "delete" and table.get("referenced_by"):
+            out += ["Hapus hanya jika cek di bawah tidak menemukan data yang merujuk baris ini.", ""]
+        out += ["Cek dulu:", ""] + _sql(body.get("check")) + ["", "Ubah, dalam satu transaksi:", ""] + _sql(body.get("change"), dialect, True)
+        out += ["", "Cek hasil:", ""] + _sql(body.get("verify")) + ["", "Jika hasilnya salah, kembalikan:", ""] + _sql(body.get("rollback"), dialect, True) + [""]
+    return out
+
+
+def _sql_key(ops):
+    return json.dumps({op: {part: " ".join((body or {}).get(part, "").split()).lower() for part in dt.DATA_OP_PARTS}
+                       for op, body in (ops or {}).items()}, sort_keys=True)
+
+
+def workspace_data_guide(services):
+    """(markdown, stats) of the workspace's Data Guide: one entry per table across every service. A table
+    several services use lists each one, with what it needs after a change; where they disagree on a
+    column's type, a value's meaning or the SQL, both versions are shown under a "Tidak konsisten" note.
+    `services`: [{"service", "repo", "app_state", "facts"}] in the workspace's run order."""
+    by_table = {}
+    for svc in services:
+        for table in svc["facts"]["data"]["tables"]:
+            by_table.setdefault(table.get("name", "?").split(".")[-1].upper(), []).append((svc, table))
+    lines = ["# Data Guide", "",
+             "Panduan ubah data manual untuk tabel master dan config yang dipakai service di workspace ini. "
+             "Halaman ini dibuat dari dokumen tiap service:", ""]
+    for svc in services:
+        sec = svc["app_state"].get("sections", {}).get("op:%s" % dt.DATA_SECTION, {})
+        lines.append("- `%s` (%s): generated at `%s`, %s" % (svc["service"], svc["repo"], (sec.get("sha") or "?")[:7], sec.get("date", "?")))
+    lines.append("")
+    inconsistent = 0
+    for name in sorted(by_table):
+        entries = by_table[name]
+        base = dict(entries[0][1], columns=[])
+        seen = set()
+        for _, tb in entries:          # every column any service knows; the first service's description wins
+            for c in tb.get("columns", []):
+                if c.get("name") not in seen:
+                    seen.add(c.get("name"))
+                    base["columns"].append(c)
+        notes = []
+        for col in sorted(seen):
+            types, meanings = {}, {}
+            for svc, tb in entries:
+                c = next((c for c in tb.get("columns", []) if c.get("name") == col), None)
+                if c and not c.get("type_assumed"):
+                    types.setdefault(c.get("type"), []).append(svc["service"])
+                for v in (c or {}).get("values", []):
+                    meanings.setdefault(v.get("value"), {}).setdefault(_id_text(v.get("meaning")), []).append(svc["service"])
+            if len(types) > 1:
+                notes.append("kolom `%s`: %s" % (col, ", ".join("%s membacanya sebagai `%s`" % ("/".join("`%s`" % s for s in who), ty) for ty, who in types.items())))
+            for value, by_meaning in meanings.items():
+                if len(by_meaning) > 1:
+                    notes.append("nilai `%s` di `%s`: %s" % (value, col, ", ".join("%s: %s" % ("/".join("`%s`" % s for s in who), m) for m, who in by_meaning.items())))
+        versions = {}
+        for svc, tb in entries:
+            versions.setdefault(_sql_key(tb.get("ops")), []).append((svc, tb))
+        if len(versions) > 1:
+            notes.append("SQL untuk mengubah tabel ini berbeda antar service; setiap versi ditampilkan di bawah")
+        users = [(svc["service"], [{f["id"]: f.get("label", f["id"]) for f in svc["app_state"].get("flows", [])}.get(f, f) for f in tb.get("read_by", [])],
+                  _id_text(tb.get("refresh"))) for svc, tb in entries]
+        manual = {}
+        for svc, _ in reversed(entries):
+            manual.update(svc["facts"].get("manual", {}).get("values", {}))
+        unknown = "_Belum diketahui: isi di `docs/.docgen/facts/<service>.json` → `manual.values` service yang memakainya._"
+        body = data_table_lines(base, (entries[0][0]["facts"].get("data") or {}).get("dialect"), users, manual, unknown, level=2)
+        if notes:
+            inconsistent += 1
+            body[2:2] = ["> ⚠️ **Tidak konsisten:** %s." % "; ".join(notes), ""]
+        lines += body
+        for group in list(versions.values())[1:]:
+            svc, tb = group[0]
+            alt = data_table_lines(dict(base, ops=tb.get("ops"), no_deactivate=tb.get("no_deactivate")),
+                                   (svc["facts"].get("data") or {}).get("dialect"), [], manual, unknown, level=3)
+            start = next(i for i, l in enumerate(alt) if l.startswith("Semua perubahan:"))
+            lines += ["### Versi menurut %s" % ", ".join("`%s`" % s["service"] for s, _ in group), ""] + alt[start:]
+    return "\n".join(lines).rstrip("\n") + "\n", {"tables": len(by_table), "services": len(services), "inconsistent": inconsistent}
 
 
 def _marks_list(ctx, which):
@@ -297,6 +462,8 @@ def render_app(repo, app_state, check=False, refresh_owners=False):
             if changed and not check:
                 doc.path.write_text("\n".join(out) + "\n", encoding="utf-8")
         wanted = list(REQUIRED[kind])
+        if kind == "op" and (app_state.get("template_version") or 0) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]:
+            wanted.append(dt.DATA_SECTION)
         for f in app_state.get("flows", []):
             if f.get("important") and f.get("status", "active") == "active":
                 wanted += ["%s:%s" % (b, f["id"]) for b in PER_FLOW[kind]]

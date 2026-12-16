@@ -12,9 +12,12 @@ disk, and resuming after an interruption. Each command prints one JSON action:
   next     the next action without reporting anything (after a restart, or when unsure)
 
 Actions: ask, classify, agents (launch these tasks), wait (agents still running), stop, done (with the report).
+Questions come at the start (once per run) and, mid-run, from steps that need the dev: which flows get a full
+section, chunking, the review after each chunk, the data tables, and the agents' own questions.
 """
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -34,12 +37,15 @@ PARALLEL = 3          # agents at once: more only reaches a usage limit sooner, 
 RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
-# Steps of each job. "app" and "flows" (and "redraw", both at once) are agent steps; "review", "fix" and
-# "humanize" have an agent part; "assemble" and "finish" are script only.
+# Steps of each job. "app" and "flows" (and "redraw", both at once) are agent steps; "data", "review", "fix",
+# "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
+# script only. In a job with chunks, "flows" (or "data") to "devfix" runs once per chunk (pipeline §5).
+FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
-    "fresh": ["app", "flows", "assemble", "review", "fix", "humanize", "finish"],
-    "update": ["app", "flows", "assemble", "review", "fix", "humanize", "finish"],
-    "regenerate": ["app", "flows", "assemble", "review", "fix", "humanize", "finish"],
+    "fresh": FLOW_JOB,
+    "update": FLOW_JOB,
+    "regenerate": FLOW_JOB,
+    "data": ["data", "assemble", "review", "fix", "devreview", "devfix", "humanize", "finish"],
     "extend": ["app", "assemble", "review", "fix", "humanize", "finish"],
     "facts": ["app", "finish"],
     "redraw": ["redraw", "assemble", "humanize", "finish"],
@@ -49,6 +55,8 @@ STEPS = {
 APP_MODE = {"fresh": "app", "update": "update", "regenerate": "update", "extend": "extend", "facts": "facts", "redraw": "redraw"}
 FLOW_MODE = {"fresh": "flow", "update": "flow", "regenerate": "flow", "redraw": "redraw", "restory": "story"}
 WHOLE_GUIDE = {"fresh", "regenerate", "rehumanize"}   # review and humanizer cover every section
+DATA_CHUNK = "data"   # the chunk that writes the data guide; always a job's last
+PICK_LIMIT = 10       # an app with more flows than this lets the dev pick which get a full section (conventions §9)
 
 
 class Stop(Exception):
@@ -319,7 +327,8 @@ def plan_repo(repo, run):
                  "diagram_version": dt.DIAGRAM_VERSION, "story_version": dt.STORY_VERSION, "apps": {}, "docmost": {}}
     drift = tool(repo, "drift") if state.get("apps") else {"apps": {}, "missing_app_state": [], "new_app_candidates": []}
     plan = tool(repo, "upgrade-plan") if state.get("apps") else {"pending": []}
-    info["upgrade"] = [p for p in plan.get("pending", [])]
+    info["upgrade"] = [p for p in plan.get("pending", []) if not p.get("auto")]
+    data_apps = {a for p in plan.get("pending", []) if p["action"] == "data" for a in p.get("apps", [])}
     upgrade_now = answers.get("upgrade") == "now"
 
     # new apps and apps whose state file is gone
@@ -392,6 +401,8 @@ def plan_repo(repo, run):
                 regenerate = True
             if (stale or app.get("fsm_new")) and not regenerate:
                 jobs.append(_job("update", stale=stale, fsm_new=bool(app.get("fsm_new"))))
+            if app_id in data_apps and not regenerate and (template >= 4 or upgrade_now):
+                jobs.append(_job("data"))                   # a new section, added without asking (pipeline §5)
             if upgrade_now:
                 sections = dt.load_json(app_file(repo, app_id)).get("sections", {}) if app_file(repo, app_id).exists() else {}
                 drew = {s.get("diagram") for s in sections.values()}
@@ -533,8 +544,10 @@ def start_next_job(repo, app_id, state=None):
         job["fsm_new"] = True
     app.pop("legacy", None)
     app.update(job=job, step=STEPS[job["name"]][0], stage="working", stage_at=now(), job_started=now(), flows_done=[])
-    app.pop("stage_error", None)
-    app.pop("flows_todo", None)
+    for key in ("stage_error", "flows_todo", "chunks", "chunk", "chunked"):
+        app.pop(key, None)
+    if job["name"] == "data":
+        app.update(chunks=[{"name": DATA_CHUNK}], chunk=0)
     if not app["jobs"]:
         app.pop("jobs")
     dt.save_json(state_path(repo), state)
@@ -641,26 +654,65 @@ def app_prompt(repo, app_id, job, run):
         lines.append("Template changed: %s   FSM newly enabled: %s" % ("yes" if job["name"] == "regenerate" else "no", "yes" if job.get("fsm_new") else "no"))
     if mode == "extend":
         lines.append("Add these sections and nothing else: %s" % json.dumps(job.get("sections"), ensure_ascii=False))
+    if job.get("reinventoried"):
+        lines.append("Dev answers: the dev just answered your questions. Apply them: re-detect the flows if an answer "
+                     "changes the inventory, and correct what they correct. Leave everything else as it is.")
+    lines.append(answers_line(repo, app_id))
+    lines.append("Questions for the dev: %s" % (WORK / "questions" / app_id / "app.json").as_posix())
     lines.append("Write: per your mode. Return a summary of 10 lines or fewer.")
     return "\n".join(lines)
 
 
+def answers_line(repo, app_id):
+    path = answers_file(repo, app_id)
+    return "Dev answers (read them before you ask anything): %s" % (rel(repo, path) if path.exists() else "none yet")
+
+
 def flow_prompt(repo, brief, mode, run, fsm):
-    return "\n".join([header(repo, run), "Mode: %s" % mode, "Brief: %s" % brief,
+    questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
+    return "\n".join([header(repo, run), "Mode: %s" % mode, "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
+                      "Questions for the dev: %s" % questions.as_posix(),
                       "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm))])
 
 
-def review_prompt(repo, app_id, scope):
-    return "\n".join(["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
-                      "App state: %s" % rel(repo, app_file(repo, app_id)),
-                      "Review scope: %s" % ("all sections" if scope is None else ", ".join(scope)),
-                      "Write findings to: %s" % (WORK / ("review-%s.json" % app_id)).as_posix()])
+def review_prompt(repo, app_id, scope, chunk=None):
+    lines = ["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
+             "App state: %s" % rel(repo, app_file(repo, app_id)),
+             "Review scope: %s" % ("all sections" if scope is None else ", ".join(scope)),
+             "Write findings to: %s" % (WORK / ("review-%s.json" % app_id)).as_posix()]
+    if chunk is not None and chunk["name"] == DATA_CHUNK:
+        lines.append("Focus: the data guide only (facts `data` and the User Guide's data-guide section), as your instructions' Data guide part says.")
+    return "\n".join(lines)
 
 
-def fixer_prompt(repo, app_id):
+def fixer_prompt(repo, app_id, dev_review=False):
+    source = ("Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix() if dev_review
+              else "Findings: %s" % (WORK / ("review-%s.json" % app_id)).as_posix())
     return "\n".join(["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
-                      "App state: %s" % rel(repo, app_file(repo, app_id)),
-                      "Findings: %s" % (WORK / ("review-%s.json" % app_id)).as_posix()])
+                      "App state: %s" % rel(repo, app_file(repo, app_id)), source])
+
+
+def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
+    state = load_state(repo)
+    app = state["apps"][app_id]
+    existing = dt.load_json(app_file(repo, app_id)).get("sections", {}).get("op:%s" % dt.DATA_SECTION)
+    lines = [header(repo, run), "Mode: %s" % mode,
+             "App: id=%s root=%s kind=%s" % (app_id, app.get("root"), app.get("kind") or "guess"),
+             "App state: %s" % rel(repo, app_file(repo, app_id)), answers_line(repo, app_id),
+             "Reading list (under the Shared folder's references/; nothing else from there): %s" % (
+                 "conventions.md §7, §13; facts-schema.md (data)" if mode == "tables" else
+                 "conventions.md §7, §13; facts-schema.md (Rules, data); operator-guide-template.md (Data guide)"),
+             "Questions for the dev: %s" % (WORK / "questions" / app_id / ("data-%s.json" % mode)).as_posix()]
+    if mode == "tables":
+        lines.append("Write the table list to: %s" % (WORK / ("data-%s-tables.json" % app_id)).as_posix())
+    else:
+        lines += ["Tables (confirmed by the dev): %s" % ", ".join(tables),
+                  "Procedure sources given for this run (read them, never copy them anywhere): %s" % (
+                      "; ".join("%s → %s" % kv for kv in sorted(given.items())) or "none"),
+                  "Procedures without a source: %s" % (", ".join(missing) or "none"),
+                  "Existing data section: %s" % (json.dumps(existing, ensure_ascii=False) if existing else "none"),
+                  "Write to: %s (data.json, then state.json last)" % (WORK / "data" / app_id).as_posix()]
+    return "\n".join(lines)
 
 
 def humanizer_prompt(repo, app_id, run, restore=None):
@@ -685,13 +737,24 @@ def add_task(run, repo, app_id, agent, prompt, step, **extra):
 
 def step_tasks(run, repo, app_id, step):
     return [t for t in run["tasks"].values() if t["repo"] == str(repo) and t["app"] == app_id and t["step"] == step
-            and t.get("job_seq") == job_seq(repo, app_id)]
+            and t.get("job_seq") == task_seq(repo, app_id)]
 
 
 def job_seq(repo, app_id):
     """Tasks belong to one job of one app; a later job of the same app starts with no tasks."""
     app = load_state(repo)["apps"][app_id]
     return "%s@%s" % ((app.get("job") or {}).get("name"), app.get("job_started"))
+
+
+def task_seq(repo, app_id):
+    """Tasks belong to one chunk of one job: the next chunk's steps start with no tasks."""
+    return "%s#%d" % (job_seq(repo, app_id), load_state(repo)["apps"][app_id].get("chunk", 0))
+
+
+def current_chunk(app):
+    """The chunk the job is on ({"name": group or "flows" or "data", "flows": [...]}), or None for jobs without
+    chunks (extend, facts, redraw, restory, rehumanize, and 3.0 jobs resumed mid-way)."""
+    return app["chunks"][app.get("chunk", 0)] if app.get("chunks") else None
 
 
 def app_snapshot(repo, app_id):
@@ -735,11 +798,13 @@ def advance(run, repo, app_id):
         step = app["step"]
         handler = STEP_HANDLERS[step]
         result = handler(run, repo, app_id, job)
-        if result == "wait":
+        if result in ("wait", "ask"):
             return moved
         moved = True
         if result == "failed":
             return moved
+        if result == "again":            # the handler moved the job to another step itself
+            continue
         next_step(run, repo, app_id)
 
 
@@ -748,6 +813,10 @@ def next_step(run, repo, app_id):
     app = state["apps"][app_id]
     steps = STEPS[app["job"]["name"]]
     i = steps.index(app["step"])
+    if app["step"] == "devfix" and app.get("chunk", 0) + 1 < len(app.get("chunks") or []):
+        first = "flows" if "flows" in steps else "data"
+        set_app(repo, app_id, chunk=app.get("chunk", 0) + 1, step=first, flows_todo=None, flows_done=[])
+        return
     if i + 1 < len(steps):
         set_app(repo, app_id, step=steps[i + 1])
         return
@@ -785,6 +854,26 @@ def keep_restore(run, repo, app_id):
         report_of(run, repo, app_id)["notes"].append("keep blocks put back after an agent dropped them: %s" % ", ".join(out["restored"]))
 
 
+def ensure_chunk_start(repo, app_id):
+    """Once per chunk: the section snapshot a later chunk's review scope is measured from."""
+    path = in_work(repo, "sections-chunk-%s.json" % app_id)
+    if not path.exists() or dt.load_json(path).get("seq") != task_seq(repo, app_id):
+        dt.save_json(path, {"seq": task_seq(repo, app_id), "sections": app_snapshot(repo, app_id)})
+
+
+def review_scope(repo, app_id, job):
+    """What the goldfish reviews: the job's scope for a job's first chunk (or a job without chunks), the
+    sections a later chunk changed, and for the data chunk its section alone (its review has one focus)."""
+    app = load_state(repo)["apps"][app_id]
+    chunk = current_chunk(app)
+    if chunk is not None and chunk["name"] == DATA_CHUNK:
+        return ["op:%s" % dt.DATA_SECTION]
+    if chunk is None or app.get("chunk", 0) == 0:
+        return scope(repo, app_id, job)
+    before = dt.load_json(Path(repo) / WORK / ("sections-chunk-%s.json" % app_id)).get("sections", {})
+    return sorted(k for k, v in app_snapshot(repo, app_id).items() if before.get(k) != v)
+
+
 def scope(repo, app_id, job):
     """None for the whole guide, else the section keys this job changed."""
     if job["name"] in WHOLE_GUIDE:
@@ -800,7 +889,7 @@ def step_app(run, repo, app_id, job):
     ensure_job_start(run, repo, app_id)
     tasks = step_tasks(run, repo, app_id, "app")
     if not tasks:
-        add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "app", job_seq=job_seq(repo, app_id),
+        add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "app", job_seq=task_seq(repo, app_id),
                  description="%s: %s (%s)" % (app_id, "document app" if job["name"] == "fresh" else job["name"], Path(repo).name))
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
@@ -841,7 +930,8 @@ def _flow_step(run, repo, app_id, job, mode, step):
     tasks = step_tasks(run, repo, app_id, step)
     app = load_state(repo)["apps"][app_id]
     if app.get("flows_todo") is None:
-        set_app(repo, app_id, flows_todo=flows_for(repo, app_id, job))
+        chunk = current_chunk(app)
+        set_app(repo, app_id, flows_todo=chunk["flows"] if chunk is not None else flows_for(repo, app_id, job))
         app = load_state(repo)["apps"][app_id]
     todo = [f for f in app["flows_todo"] if f not in app.get("flows_done", [])]
     if any(t["status"] in ("queued", "running") for t in tasks):
@@ -858,13 +948,17 @@ def _flow_step(run, repo, app_id, job, mode, step):
     briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(todo))
     for b in briefs.get("briefs", []):
         add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b["brief"], mode, run, bool(app.get("fsm"))), step,
-                 job_seq=job_seq(repo, app_id), flows=b["flows"],
+                 job_seq=task_seq(repo, app_id), flows=b["flows"],
                  description="%s: %s %s" % (app_id, {"flow": "flows", "story": "stories", "redraw": "redraw"}[mode], ",".join(b["flows"])[:40]))
     return "wait" if briefs.get("briefs") else "next"
 
 
 def step_flows(run, repo, app_id, job):
     ensure_job_start(run, repo, app_id)
+    chunk = current_chunk(load_state(repo)["apps"][app_id])
+    if chunk is not None and chunk["name"] == DATA_CHUNK:
+        return "next"
+    ensure_chunk_start(repo, app_id)
     return _flow_step(run, repo, app_id, job, FLOW_MODE[job["name"]], "flows")
 
 
@@ -873,7 +967,7 @@ def step_redraw(run, repo, app_id, job):
     ensure_job_start(run, repo, app_id)
     tasks = step_tasks(run, repo, app_id, "redraw-app")
     if not tasks:
-        add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "redraw-app", job_seq=job_seq(repo, app_id),
+        add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "redraw-app", job_seq=task_seq(repo, app_id),
                  description="%s: redraw app diagrams" % app_id)
     flows = _flow_step(run, repo, app_id, job, "redraw", "flows")
     if any(t["status"] in ("queued", "running") for t in step_tasks(run, repo, app_id, "redraw-app")) or flows == "wait":
@@ -898,7 +992,7 @@ def step_assemble(run, repo, app_id, job):
 
 
 def step_review(run, repo, app_id, job):
-    sc = scope(repo, app_id, job)
+    sc = review_scope(repo, app_id, job)
     if sc is not None and not sc:
         return "next"
     tasks = step_tasks(run, repo, app_id, "review")
@@ -906,7 +1000,7 @@ def step_review(run, repo, app_id, job):
     if not tasks:
         if findings.exists():
             findings.unlink()                 # a review from an earlier job must not count as this one
-        add_task(run, repo, app_id, "goldfish-reviewer", review_prompt(repo, app_id, sc), "review", job_seq=job_seq(repo, app_id),
+        add_task(run, repo, app_id, "goldfish-reviewer", review_prompt(repo, app_id, sc, current_chunk(load_state(repo)["apps"][app_id])), "review", job_seq=task_seq(repo, app_id),
                  description="%s: review" % app_id)
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
@@ -930,7 +1024,7 @@ def step_fix(run, repo, app_id, job):
         return "next"
     tasks = step_tasks(run, repo, app_id, "fix")
     if not tasks:
-        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id), "fix", job_seq=job_seq(repo, app_id), description="%s: apply review" % app_id)
+        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id), "fix", job_seq=task_seq(repo, app_id), description="%s: apply review" % app_id)
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
         return "wait"
@@ -963,7 +1057,7 @@ def step_humanize(run, repo, app_id, job):
         if not plan_out.get("paragraphs") and not plan_out.get("facts_strings"):
             return "next"
         tool(repo, "facts-snapshot", "--app-state", state_rel, "--out", str(in_work(repo, "facts-%s-prehuman.json" % app_id)))
-        add_task(run, repo, app_id, "operator-humanizer", humanizer_prompt(repo, app_id, run), "humanize", job_seq=job_seq(repo, app_id),
+        add_task(run, repo, app_id, "operator-humanizer", humanizer_prompt(repo, app_id, run), "humanize", job_seq=task_seq(repo, app_id),
                  pass_no=1, description="%s: humanize User Guide" % app_id)
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
@@ -974,7 +1068,7 @@ def step_humanize(run, repo, app_id, job):
     if diff.get("changes"):
         if len(tasks) == 1:
             add_task(run, repo, app_id, "operator-humanizer", humanizer_prompt(repo, app_id, run, restore=diff["changes"]), "humanize",
-                     job_seq=job_seq(repo, app_id), pass_no=2, description="%s: humanizer, restore facts" % app_id)
+                     job_seq=task_seq(repo, app_id), pass_no=2, description="%s: humanizer, restore facts" % app_id)
             return "wait"
         report_of(run, repo, app_id)["validator"].append("humanizer-fact-changed: %s" % "; ".join(
             "%s lost %s added %s" % (c["section"], c["lost"], c["added"]) for c in diff["changes"])[:300])
@@ -996,8 +1090,355 @@ def step_finish(run, repo, app_id, job):
     return "next"
 
 
-STEP_HANDLERS = {"app": step_app, "flows": step_flows, "redraw": step_redraw, "assemble": step_assemble, "review": step_review,
-                 "fix": step_fix, "humanize": step_humanize, "finish": step_finish}
+# ---------------------------------------------------------------- the dev's part: questions mid-run
+
+def ask(run, questions):
+    """Queue the questions a step waits for; the next action asks them. True while one is unanswered.
+    Unattended, each takes its `unattended` value at once, and the run notes it."""
+    pending = [q for q in questions if q["id"] not in run["answers"]]
+    for q in pending:
+        if run.get("unattended"):
+            run["answers"][q["id"]] = q["unattended"]
+            run["notes"].append("unattended: answered %s = %s" % (q["id"], q["unattended"]))
+        else:
+            run.setdefault("asks", {})[q["id"]] = q
+    return bool(pending) and not run.get("unattended")
+
+
+def answers_file(repo, app_id):
+    """The dev's answers to agents' questions: committed, read by every later agent, written only here."""
+    return Path(repo) / dt.DOCS_DIR / ".docgen" / "answers" / ("%s.json" % app_id)
+
+
+def agent_questions(repo, app_id):
+    """Questions the app's agents left for the dev (pipeline §5), minus those answered in an earlier run."""
+    folder = Path(repo) / WORK / "questions" / app_id
+    path = answers_file(repo, app_id)
+    answered = {a.get("question") for a in dt.load_json(path).get("answers", [])} if path.exists() else set()
+    out = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            items = dt.load_json(path).get("questions", [])
+        except (OSError, ValueError, AttributeError):
+            continue          # an agent cut off mid-write: its questions are lost, the run isn't
+        for q in items:
+            if q.get("question") and q["question"] not in answered and q["question"] not in {o["question"] for o in out}:
+                out.append(dict(q, by=path.stem))
+    return out
+
+
+def question_asks(base, questions):
+    return [{"id": "q:%s:%d" % (base, i), "header": "Question",
+             "question": "%s%s" % (q["question"], " (%s)" % q["context"] if q.get("context") else ""),
+             "options": [{"value": "answer", "label": "Answer it", "description": "Type the answer", "text": True},
+                         {"value": "unknown", "label": "Don't know", "description": "Saved as unknown; the docs keep it marked"},
+                         {"value": "later", "label": "Ask me later", "description": "Not saved; an agent asks again when it meets it"}],
+             "unattended": "later"} for i, q in enumerate(questions)]
+
+
+def store_answers(run, repo, app_id, base, questions):
+    """Save the dev's answers (answers_file) and clear the question files. Returns the answers that say
+    something (not "unknown")."""
+    path = answers_file(repo, app_id)
+    saved = dt.load_json(path) if path.exists() else {"answers": []}
+    real = []
+    for i, q in enumerate(questions):
+        value = run["answers"].get("q:%s:%d" % (base, i))
+        if value in (None, "later"):
+            if value == "later":
+                report_of(run, repo, app_id)["notes"].append("question left for later: %s" % q["question"][:120])
+            continue
+        entry = {"question": q["question"], "answer": value, "by": q["by"], "date": datetime.date.today().isoformat()}
+        saved["answers"].append(entry)
+        if value != "unknown":
+            real.append(entry)
+    if saved["answers"]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dt.save_json(path, saved)
+    shutil.rmtree(Path(repo) / WORK / "questions" / app_id, ignore_errors=True)
+    return real
+
+
+def ask_base(repo, app_id, job, step):
+    """Question ids are unique within a run: one job per app, one chunk or step per question."""
+    return "%s/%s/%s/%s" % (Path(repo).name, app_id, job["name"], step)
+
+
+def match_flows(text, flows):
+    """(ids, unmatched patterns) for the dev's patterns, comma-separated. Each matches a flow's label, id or
+    entry path, case-insensitive, with * and ?: `payment/*` matches entry paths under any payment/
+    folder, `0200/*` an ISO 8583 MTI's flows, `POST /v1/*` routes."""
+    ids, unmatched = set(), []
+    for pattern in [p.strip().lower() for p in re.split(r"[,\n]", text or "") if p.strip()]:
+        hit = {f["id"] for f in flows
+               for x in (f.get("label", ""), f["id"], (f.get("entry") or "").split(":", 1)[0])
+               if fnmatch.fnmatch(x.lower(), pattern) or fnmatch.fnmatch(x.lower(), "*/" + pattern)}
+        ids |= hit
+        if not hit:
+            unmatched.append(pattern)
+    return ids, unmatched
+
+
+def _modules(flows):
+    counts = {}
+    for f in flows:
+        folder = (f.get("entry") or "?").split(":", 1)[0].rsplit("/", 1)[0] if "/" in (f.get("entry") or "") else "."
+        counts[folder] = counts.get(folder, 0) + 1
+    return ", ".join("%s (%d)" % kv for kv in sorted(counts.items(), key=lambda kv: -kv[1])[:12])
+
+
+def step_pick(run, repo, app_id, job):
+    """The dev's part before any flow is written: the app agent's questions (a real answer sends the app agent
+    back once to apply it), which flows get a full section when there are more than PICK_LIMIT (asked on
+    fresh and regenerate, or only for new flows when the choice was saved), and whether to work in chunks.
+    Ends with the guides matching the choice (docs_tool flow-pick) and the job's chunks."""
+    state = load_state(repo)
+    app = state["apps"][app_id]
+    app_state = dt.load_json(app_file(repo, app_id))
+    active = [f for f in app_state.get("flows", []) if f.get("status", "active") == "active"]
+    base = ask_base(repo, app_id, job, "pick")
+    questions = agent_questions(repo, app_id)
+    asks = question_asks(base, questions)
+    saved = app.get("flow_pick")
+    new = [f for f in active if saved and f["id"] not in saved.get("known", [])]
+    ranked = sum(1 for f in active if f.get("important"))
+    if len(active) > PICK_LIMIT and saved and new:
+        asks.append({"id": "new:" + base, "header": "New flows", "unattended": "none",
+                     "question": "%s has %d new flows since your saved choice: %s. Which get a full section? Type patterns to pick some (e.g. `0200/*`, `payment/*`)."
+                                 % (app_id, len(new), ", ".join("`%s`" % f.get("label", f["id"]) for f in new[:20]) + (" …" if len(new) > 20 else "")),
+                     "options": [{"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "They stay rows of the flow index"},
+                                 {"value": "patterns", "label": "Some of them", "description": "Type patterns", "text": True}]})
+    elif len(active) > PICK_LIMIT and not saved and job["name"] in ("fresh", "regenerate"):
+        listing = in_work(repo, "flows-%s.md" % app_id)
+        listing.write_text("\n".join("- `%s` (%s) %s" % (f.get("label"), f["id"], f.get("entry", "")) for f in active) + "\n", encoding="utf-8")
+        asks += [{"id": "pick:" + base, "header": "Flows", "unattended": "ranking",
+                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a full section with steps, diagrams and review? "
+                              "The rest stay rows of the flow index. To pick by module or pattern, type them, comma-separated: "
+                              "`payment/*` (entry paths), `0200/*` (ISO 8583 MTI), `POST /v1/*` (routes)."
+                              % (app_id, len(active), _modules(active), rel(repo, listing)),
+                  "options": [{"value": "ranking", "label": "Plugin's pick (%d)" % ranked, "description": "Money, writes, external calls, batch jobs first (conventions §9)"},
+                              {"value": "all", "label": "All %d flows" % len(active)},
+                              {"value": "patterns", "label": "By module or pattern", "description": "Type them, comma-separated", "text": True}]},
+                 {"id": "remember:" + base, "header": "Remember", "unattended": "no",
+                  "question": "Save this choice for later runs of %s? They then ask only about new flows. To change it later, edit or delete "
+                              "`apps.%s.flow_pick` in docs/.docgen/state.json." % (app_id, app_id),
+                  "options": [{"value": "yes", "label": "Save it"}, {"value": "no", "label": "Ask every regenerate"}]}]
+    if ask(run, asks):
+        return "ask"
+    if store_answers(run, repo, app_id, base, questions) and not job.get("reinventoried"):
+        for task in step_tasks(run, repo, app_id, "app"):
+            task["status"], task["job_seq"] = "retried", None
+        job["reinventoried"] = True
+        set_app(repo, app_id, job=job, step="app")
+        return "again"
+
+    answer = run["answers"].get("pick:" + base)
+    if answer is not None:
+        if answer == "ranking":
+            picked = {f["id"] for f in active if f.get("important")}
+        elif answer == "all":
+            picked = {f["id"] for f in active}
+        else:
+            picked, unmatched = match_flows(answer, active)
+            if unmatched:
+                add_problem(run, repo, app_id, "patterns that matched no flow: %s" % ", ".join(unmatched))
+        if run["answers"].get("remember:" + base) == "yes":
+            app["flow_pick"] = {"rule": answer, "include": [], "exclude": [], "known": sorted(f["id"] for f in active)}
+    elif saved and len(active) > PICK_LIMIT:
+        rule = saved.get("rule", "ranking")
+        picked = {f["id"] for f in active if f.get("important")} if rule == "ranking" else (
+            {f["id"] for f in active} if rule == "all" else match_flows(rule, active)[0])
+        reply = run["answers"].get("new:" + base)
+        chosen = {f["id"] for f in new} if reply == "all-new" else (set() if reply in (None, "none") else match_flows(reply, new)[0])
+        saved["include"] = sorted(set(saved.get("include", [])) | chosen)
+        saved["exclude"] = sorted(set(saved.get("exclude", [])) | {f["id"] for f in new} - chosen)
+        saved["known"] = sorted(set(saved.get("known", [])) | {f["id"] for f in new})
+        picked = (picked | set(saved["include"])) - set(saved["exclude"])
+    else:
+        picked = {f["id"] for f in active if f.get("important")}
+    dt.save_json(state_path(repo), state)
+    tool(repo, "flow-pick", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(sorted(picked)))
+
+    todo = flows_for(repo, app_id, job)
+    groups = {}
+    for f in dt.load_json(app_file(repo, app_id)).get("flows", []):
+        if f["id"] in todo:
+            groups.setdefault(f.get("group") or "all", []).append(f["id"])
+    chunked = False
+    if len(todo) > PICK_LIMIT and len(groups) > 1:
+        tokens = len(todo) * dt.COST["important_flow"] // 1000
+        if ask(run, [{"id": "chunks:" + base, "header": "Chunks", "unattended": "all",
+                      "question": "%d full flow sections for %s are about %dk tokens: on Claude Pro this can use one or more whole 5-hour windows. "
+                                  "Write them in chunks, one flow group at a time (%d groups), each reviewed by Opus and then stopped for your review?"
+                                  % (len(todo), app_id, tokens, len(groups)),
+                      "options": [{"value": "chunks", "label": "In chunks (%d stops)" % len(groups)}, {"value": "all", "label": "All at once"}]}]):
+            return "ask"
+        chunked = run["answers"].get("chunks:" + base) == "chunks"
+    chunks = [{"name": g, "flows": ids} for g, ids in groups.items()] if chunked else [{"name": "flows", "flows": todo}]
+    data_section = "op:%s" % dt.DATA_SECTION
+    sections = dt.load_json(app_file(repo, app_id)).get("sections", {})
+    if job["name"] in ("fresh", "regenerate") or (dt.app_template(dt.load_json(app_file(repo, app_id)), state) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]
+                                                  and (data_section in job.get("stale", []) or data_section not in sections)):
+        chunks.append({"name": DATA_CHUNK})
+    set_app(repo, app_id, chunks=chunks, chunk=0, chunked=chunked or None)
+    return "next"
+
+
+def step_data(run, repo, app_id, job):
+    """The data chunk: the data agent lists the master and config tables and the procedures the app calls,
+    the dev confirms the tables and gives procedure sources (never kept), the agent writes, and
+    data-assemble puts it in the facts and the User Guide."""
+    ensure_job_start(run, repo, app_id)
+    app = load_state(repo)["apps"][app_id]
+    chunk = current_chunk(app)
+    if chunk is None or chunk["name"] != DATA_CHUNK:
+        return "next"
+    found_file = Path(repo) / WORK / ("data-%s-tables.json" % app_id)
+    tasks = step_tasks(run, repo, app_id, "data-tables")
+    if not tasks:
+        if found_file.exists():
+            found_file.unlink()
+        add_task(run, repo, app_id, "data-documenter", data_prompt(repo, app_id, run, "tables"), "data-tables",
+                 job_seq=task_seq(repo, app_id), description="%s: find master and config tables" % app_id)
+        return "wait"
+    if any(t["status"] in ("queued", "running") for t in tasks):
+        return "wait"
+    try:
+        found = dt.load_json(found_file)
+    except (OSError, ValueError):
+        fail_app(run, repo, app_id, "the data agent wrote no table list (%s)" % rel(repo, found_file))
+        return "failed"
+    candidates = [t["name"] for t in found.get("tables", []) if t.get("role") in ("master", "config")]
+    procedures = found.get("procedures", [])
+    base = ask_base(repo, app_id, job, "data")
+    questions = agent_questions(repo, app_id)
+    asks = [{"id": "tables:" + base, "header": "Tables", "unattended": "use",
+             "question": "Master and config tables of %s (read by the app, written by people): %s. The User Guide gets SQL to add, change, "
+                         "delete and deactivate rows of each. Use this list? To change it, type the table names, comma-separated."
+                         % (app_id, ", ".join("`%s` (%s)" % (t["name"], t.get("why", "")) for t in found.get("tables", []) if t.get("role") in ("master", "config")) or "none found"),
+             "options": [{"value": "use", "label": "Use this list (%d)" % len(candidates)},
+                         {"value": "other", "label": "Another list", "description": "Type the table names, comma-separated", "text": True},
+                         {"value": "none", "label": "No tables", "description": "The section says there is nothing to change by hand"}]}]
+    asks += [{"id": "proc:%s:%d" % (base, i), "header": "Procedure", "unattended": "continue",
+              "question": "%s calls the stored procedure `%s` (%s); its code is in the database, not in the repo. Give its source for this run "
+                          "(a file path, or paste it: it's read once and never kept), or continue without it (the guide then says its effect is unknown)."
+                          % (app_id, p.get("name"), p.get("called_at", "")),
+              "options": [{"value": "continue", "label": "Continue without it"},
+                          {"value": "give", "label": "Give the source", "description": "A file path, or paste it", "text": True}]}
+             for i, p in enumerate(procedures)]
+    asks += question_asks(base, questions)
+    if ask(run, asks):
+        return "ask"
+    store_answers(run, repo, app_id, base, questions)
+    reply = run["answers"].get("tables:" + base, "use")
+    tables = candidates if reply == "use" else ([] if reply == "none" else [t.strip() for t in re.split(r"[,\n]", reply) if t.strip()])
+    given, missing = {}, []
+    for i, p in enumerate(procedures):
+        value = run["answers"].get("proc:%s:%d" % (base, i), "continue")
+        source = Path(value) if Path(value).is_absolute() else Path(repo) / value
+        if value != "continue" and source.is_file():
+            given[p["name"]] = str(source)
+        else:
+            missing.append(p["name"])
+            if value != "continue":
+                add_problem(run, repo, app_id, "procedure source not found: %s" % value)
+    out_dir = Path(repo) / WORK / "data" / app_id
+    if tables:
+        writes = step_tasks(run, repo, app_id, "data-write")
+        if not writes:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            add_task(run, repo, app_id, "data-documenter", data_prompt(repo, app_id, run, "write", tables, given, missing), "data-write",
+                     job_seq=task_seq(repo, app_id), description="%s: write the data guide (%d tables)" % (app_id, len(tables)))
+            return "wait"
+        if any(t["status"] in ("queued", "running") for t in writes):
+            return "wait"
+        if not (out_dir / "state.json").exists():
+            fail_app(run, repo, app_id, "the data agent finished without %s" % rel(repo, out_dir / "state.json"))
+            return "failed"
+    else:
+        meta = run["repos"][str(repo)]["meta"]
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dt.save_json(out_dir / "data.json", {"dialect": None, "tables": []})
+        dt.save_json(out_dir / "state.json", {"sections": {"op:%s" % dt.DATA_SECTION: {
+            "sha": meta["sha"], "dirty": False, "branch": meta["branch"], "date": meta["date"], "run_by": meta["user"],
+            "files": [], "diagram": "none", "status": "active"}}})
+    try:
+        tool(repo, "data-assemble", "--app-state", rel(repo, app_file(repo, app_id)))
+    except RuntimeError as error:
+        fail_app(run, repo, app_id, str(error))
+        return "failed"
+    keep_restore(run, repo, app_id)
+    return "next"
+
+
+def step_devreview(run, repo, app_id, job):
+    """After a chunk is written, reviewed and fixed: the agents' questions, and (chunked jobs and the data
+    chunk) the dev's review. Notes and answers go to devfix; nothing to ask goes straight on."""
+    app = load_state(repo)["apps"][app_id]
+    chunk = current_chunk(app)
+    base = ask_base(repo, app_id, job, "review-%s" % (chunk or {}).get("name", "all"))
+    questions = agent_questions(repo, app_id)
+    asks = question_asks(base, questions)
+    notes_file = Path(dt.DOCS_DIR) / ".docgen" / "review" / ("%s-%s.md" % (app_id, (chunk or {}).get("name", "all")))
+    if chunk is not None and (chunk["name"] == DATA_CHUNK or app.get("chunked")):
+        docs = dt.load_json(app_file(repo, app_id)).get("docs", {})
+        what = ("the data guide (the User Guide's data-guide section, %s)" % docs.get("operator") if chunk["name"] == DATA_CHUNK else
+                "flow group `%s` (%s) in %s and %s" % (chunk["name"], ", ".join(chunk.get("flows", [])), docs.get("dev"), docs.get("operator")))
+        findings = report_of(run, repo, app_id).get("review", {}).get("findings", 0)
+        asks.insert(0, {"id": "review:" + base, "header": "Review", "unattended": "approve",
+                        "question": "%s: %s is written, and the Opus review's %d findings are applied. Read it, then approve it, or give notes: type them, "
+                                    "or write them in %s and choose Notes in file. Notes are applied before the next chunk." % (app_id, what, findings, notes_file.as_posix()),
+                        "options": [{"value": "approve", "label": "Approve"},
+                                    {"value": "notes", "label": "Notes", "description": "Type them", "text": True},
+                                    {"value": "file", "label": "Notes in file", "description": notes_file.as_posix()}]})
+    if not asks:
+        return "next"
+    if ask(run, asks):
+        return "ask"
+    answers = store_answers(run, repo, app_id, base, questions)
+    reply = run["answers"].get("review:" + base)
+    notes = None
+    if reply == "file":
+        notes = dt._read(Path(repo) / notes_file).strip() or None
+    elif reply not in (None, "approve"):
+        notes = reply
+    if reply is not None:
+        report_of(run, repo, app_id).setdefault("dev_review", []).append(
+            "%s: %s" % (chunk["name"], "notes applied" if notes else ("approved" if not run.get("unattended") else "not reviewed by a dev (unattended)")))
+    if notes or answers:
+        dt.save_json(in_work(repo, "devreview-%s.json" % app_id), {"notes": notes, "answers": answers,
+                                                                   "notes_file": notes_file.as_posix() if reply == "file" else None,
+                                                                   "chunk": chunk})
+    return "next"
+
+
+def step_devfix(run, repo, app_id, job):
+    """The doc-fixer applies the dev's notes and answers to the chunk, before the next chunk starts."""
+    review = Path(repo) / WORK / ("devreview-%s.json" % app_id)
+    if not review.exists():
+        return "next"
+    tasks = step_tasks(run, repo, app_id, "devfix")
+    if not tasks:
+        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id, dev_review=True), "devfix", job_seq=task_seq(repo, app_id),
+                 description="%s: apply your review" % app_id)
+        return "wait"
+    if any(t["status"] in ("queued", "running") for t in tasks):
+        return "wait"
+    if any(t["status"] == "failed" for t in tasks):
+        add_problem(run, repo, app_id, "doc-fixer failed: your review notes weren't applied (%s)" % rel(repo, review))
+        return "next"
+    keep_restore(run, repo, app_id)
+    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
+    notes_file = dt.load_json(review).get("notes_file")
+    if notes_file and (Path(repo) / notes_file).exists():
+        (Path(repo) / notes_file).unlink()
+    review.unlink()
+    return "next"
+
+
+STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, "redraw": step_redraw,
+                 "assemble": step_assemble, "review": step_review, "fix": step_fix, "devreview": step_devreview,
+                 "devfix": step_devfix, "humanize": step_humanize, "finish": step_finish}
 
 
 # ---------------------------------------------------------------- task completion
@@ -1080,6 +1521,12 @@ def next_action(path, run):
             app = load_state(key)["apps"][app_id]
             if app.get("job") and app.get("stage") == "working":
                 moved |= advance(run, Path(key), app_id)
+    asks = [q for qid, q in run.get("asks", {}).items() if qid not in run["answers"]]
+    run["asks"] = {q["id"]: q for q in asks}
+    if asks:
+        save_run(path, run)
+        return {"action": "ask", "questions": [{k: v for k, v in q.items() if k != "unattended"} for q in asks],
+                "answer_with": "python3 %s answer --root %s <id>=<value> …" % (HERE / "pipeline.py", run["root"])}
     running = [t for t in run["tasks"].values() if t["status"] == "running"]
     launch = []
     order = {tag: i for i, tag in enumerate("%s::%s" % pair for pair in app_order(run))}
@@ -1101,14 +1548,22 @@ def next_action(path, run):
 def finish(path, run):
     for key in run["order"]:
         state = load_state(key)
-        if not state or run["answers"].get("upgrade") != "now":
+        if not state:
             continue
         apps = state.get("apps", {})
-        if all(a.get("stage") == "done" for a in apps.values()):
+        if apps and all(a.get("stage") == "done" for a in apps.values()):
+            # the data section comes without asking, so the template can rise in any run
             versions = [dt.app_template(dt.load_json(app_file(key, a)), state) for a in apps if app_file(key, a).exists()]
             state["template_version"] = min(versions) if versions else dt.TEMPLATE_VERSION
-            state.update(humanizer_version=dt.HUMANIZER_VERSION, diagram_version=dt.DIAGRAM_VERSION, story_version=dt.STORY_VERSION)
+            if run["answers"].get("upgrade") == "now":
+                state.update(humanizer_version=dt.HUMANIZER_VERSION, diagram_version=dt.DIAGRAM_VERSION, story_version=dt.STORY_VERSION)
             dt.save_json(state_path(key), state)
+    if run["kind"] == "workspace":
+        guide = tool(Path(run["root"]), "data-guide")
+        if guide.get("tables"):
+            run["notes"].append("Data Guide for the whole workspace: %s (%d tables from %d services%s). It isn't in any repo: copy it where you keep it."
+                                % (guide["path"], guide["tables"], guide["services"],
+                                   ", %d with services that disagree" % guide["inconsistent"] if guide["inconsistent"] else ""))
     run["finished"] = now()
     spend = None
     proc = subprocess.run([sys.executable, str(TOOL), "usage-spend", "--repo", run["root"], "--since", run["run"]],
@@ -1157,6 +1612,8 @@ def report_text(run, spend):
                 row.append("  Fix changed facts: %s" % "; ".join(r["fix_changed_facts"][:3]))
             if r.get("warnings"):
                 row.append("  Guides disagree: %s" % "; ".join(r["warnings"][:3]))
+            if r.get("dev_review"):
+                row.append("  Your review: %s" % "; ".join(r["dev_review"]))
             for p in r.get("problems", []) + r.get("notes", []):
                 row.append("  %s" % p)
             rows += row
@@ -1191,7 +1648,7 @@ def retry_failed(run, repos):
         for app_id, app in (state or {}).get("apps", {}).items():
             if app.get("stage") == "failed" and app.get("job"):
                 app["stage"] = "working"
-                steps = ("redraw-app", "flows") if app.get("step") == "redraw" else (app.get("step"),)
+                steps = {"redraw": ("redraw-app", "flows"), "data": ("data-tables", "data-write")}.get(app.get("step"), (app.get("step"),))
                 for task in run["tasks"].values():
                     if task["repo"] == str(repo) and task["app"] == app_id and (task["status"] == "failed" or task["step"] in steps):
                         task["status"], task["job_seq"] = "retried", None
@@ -1275,6 +1732,11 @@ def cmd_targets(args):
     if kind == "workspace":
         repos, _ = sync_workspace(root, repos)
     out, root_url, calibrated, checks = [], None, False, set()
+    if kind == "workspace" and (root / "data-guide.md").is_file():
+        plan = tool(root, "sync-plan")
+        root_url = plan.get("root_url")
+        out.append({"repo": str(root), "apps": {"data-guide": {"pages": 1, "to_sync": plan["to_sync"], "links_pending": 0}},
+                    "orphans": plan["orphans"], "not_done": [], "workspace_page": True})
     for repo in repos:
         if not state_path(repo).exists():
             out.append({"repo": str(repo), "skip": "not documented: run /app-docs:generate first"})

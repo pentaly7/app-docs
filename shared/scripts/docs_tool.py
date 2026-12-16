@@ -17,6 +17,10 @@ Subcommands (all print JSON to stdout):
   humanize-plan  every User Guide paragraph and table string in scope for the humanizer, with hints
   facts-set   apply the humanizer's edits to the facts file's Indonesian text in one call
   briefs      one brief per important flow for the flow agents
+  flow-pick   make exactly the chosen flows important, with placeholders and sections to match
+  data-assemble  merge the data agent's tables into the facts and the User Guide's data-guide section
+  data-guide  the workspace's one Data Guide page, merged from every service's data facts
+  pan-check   card numbers (PAN) that aren't masked, in any files
   diagrams    lay out, export and check an app's diagrams in one call; PNGs only for flagged ones
   assemble    merge flow agents' fragments into the guides, facts and app state, then render
   readme      rewrite the READMEs from the Dev Guides and facts (no model)
@@ -47,7 +51,7 @@ import urllib.parse
 import zlib
 from pathlib import Path
 
-TEMPLATE_VERSION = 4
+TEMPLATE_VERSION = 5
 # Bumped when only the operator-guide humanizer rules change: re-humanize, don't regenerate.
 HUMANIZER_VERSION = 2
 # Bumped when only diagram rules change: redraw diagrams, keep the text.
@@ -131,15 +135,16 @@ STORY_LINE_RE = re.compile(r"^\s*(\d+)\.\s")   # story items: "5. …", the numb
 DEV_ONLY_MARKS = ("**Unverified:**", "**Contradiction:**", "**Security finding:**")
 REQUIRED_SECTIONS = {
     "dev": ["overview", "structure", "setup", "startup", "app-flow", "data-flow", "dev-notes", "glossary"],
-    "op": ["setup", "how-it-works", "app-flow", "data-flow", "troubleshooting", "log-index", "alerts", "owners", "glossary"],
+    "op": ["setup", "how-it-works", "app-flow", "data-flow", "troubleshooting", "log-index", "alerts", "owners", "data-guide", "glossary"],
 }
 # Sections added by a template version. A repo that declined the upgrade isn't asked for them.
-SECTIONS_SINCE = {"log-index": 3, "alerts": 3, "owners": 3}
+SECTIONS_SINCE = {"log-index": 3, "alerts": 3, "owners": 3, "data-guide": 5}
 # What it takes to bring docs from one template version to the next, without regenerating.
 # A repo whose version has no step here gets a full regeneration.
 TEMPLATE_STEPS = {
     2: {"to": 3, "action": "extend", "sections": {"op": ["log-index", "alerts", "owners"]}},
     3: {"to": 4, "action": "facts"},   # tables and lists move into docs/.docgen/facts/<app>.json and are rendered
+    4: {"to": 5, "action": "data"},    # the data-guide section; the pipeline runs it without asking
 }
 
 
@@ -170,6 +175,38 @@ SECRET_PATTERNS = [
     ("credential in URL", re.compile(r"://[^/\s:@<>`]+:([^@\s<>`/]+)@")),
 ]
 PLACEHOLDER_SECRETS = {"password", "pass", "secret", "changeme", "example", "xxxxxx", "******", "redacted"}
+
+PAN_RE = re.compile(r"(?<![\d])\d{13,19}(?![\d])")
+
+
+def _luhn(digits):
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        n = int(d) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def find_pans(text):
+    """Card numbers (PAN) in text that aren't masked: 13 to 19 digits passing the Luhn check.
+    Numbers that start with 0 or 1, or with 2 outside the 2221-2720 card range, are skipped:
+    they are timestamps (yyyymmdd…, epoch ms) far more often than cards. A masked PAN
+    (`123456******1234`) is never matched."""
+    out = []
+    for m in PAN_RE.finditer(text):
+        digits = m.group(0)
+        if digits[0] in "01" or (digits[0] == "2" and not 2221 <= int(digits[:4]) <= 2720):
+            continue
+        if _luhn(digits):
+            out.append(digits)
+    return out
+
+
+def mask_pans(text):
+    """Every PAN that find_pans reports, masked as PCI DSS allows: first 6 and last 4 digits shown."""
+    for pan in set(find_pans(text)):
+        text = text.replace(pan, pan[:6] + "*" * (len(pan) - 10) + pan[-4:])
+    return text
 
 
 # ---------------------------------------------------------------- git helpers
@@ -771,6 +808,110 @@ def flow_section_problems(text, prefix, flow):
     return []
 
 
+DATA_OPS = ("insert", "modify", "delete", "deactivate")
+DATA_OP_PARTS = ("check", "change", "verify", "rollback")
+SQL_TABLE_RE = re.compile(r"\b(?:INTO|UPDATE|FROM|JOIN)\s+([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)", re.I)
+SQL_INSERT_COLS_RE = re.compile(r"\bINTO\s+[\w$#.]+\s*\(([^)]*)\)", re.I)
+SQL_COMPARED_RE = re.compile(r"(?:\b[A-Za-z_]\w*\.)?\b([A-Za-z_][\w$#]*)\s*(?:=|<>|!=|<=|>=|\bIN\b|\bIS\b|\bLIKE\b)", re.I)
+SQL_TRANSACTION_RE = re.compile(r"^\s*(?:BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION)\b", re.I | re.M)
+# Oracle pseudo-columns and the like: compared in SQL, never declared in a schema
+SQL_BUILTINS = {"rownum", "rowid", "sysdate", "systimestamp", "level", "current_date", "current_timestamp", "now", "null",
+                "not", "and", "or", "where", "set", "when", "then", "else", "exists", "select", "on", "having"}
+
+
+def _sql_code(sql):
+    """SQL without comments, string literals and <placeholders>, so only identifiers are left to check."""
+    sql = re.sub(r"--[^\n]*", " ", sql or "")
+    sql = re.sub(r"'(?:[^']|'')*'", "''", sql)
+    return re.sub(r"<[^>\n]*>", "0", sql)
+
+
+def _sql_corpus(repo, app_root):
+    """The app's code plus every .sql file of the repo (DDL often lives outside the app folder), lower-cased."""
+    chunks = [_code_corpus(Path(repo) / app_root)]
+    for path in Path(repo).rglob("*.sql"):
+        if not any(part in CODE_SKIP_DIRS or part in PRUNE_DIRS for part in path.relative_to(repo).parts):
+            chunks.append(_read(path, 2_000_000))
+    return "\n".join(chunks).lower()
+
+
+def data_problems(repo, app_state, facts):
+    """(rule, message) for the data-guide facts (facts-schema.md, data): every operation has its check,
+    change, verify and rollback SQL; a change to an existing row targets it by its key; the renderer
+    alone writes transactions; secret columns show no sample value; and every table and column the
+    SQL names exists in the code or the repo's .sql files, so a made-up name is caught."""
+    tables = (facts.get("data") or {}).get("tables", [])
+    if not tables:
+        return []
+    problems = []
+    corpus = _sql_corpus(repo, app_state.get("root", "."))
+
+    def known(name):
+        return re.search(r"(?<![\w$#])%s(?![\w$#])" % re.escape(name.split(".")[-1].lower()), corpus) is not None
+
+    declared_tables = {t.get("name", "").split(".")[-1].lower() for t in tables}
+    declared_columns = {c.get("name", "").lower() for t in tables for c in t.get("columns", [])}
+    for table in tables:
+        name = table.get("name", "?")
+        if not known(name):
+            problems.append(("data-sql-unknown", "table `%s` isn't in the code or any .sql file" % name))
+        for column in table.get("columns", []):
+            if not known(column.get("name", "")):
+                problems.append(("data-sql-unknown", "column `%s.%s` isn't in the code or any .sql file" % (name, column.get("name"))))
+        keys = [c["name"].lower() for c in table.get("columns", []) if c.get("key")]
+        if not keys:
+            problems.append(("data-no-key", "`%s` has no key column: a change can't be aimed at one row" % name))
+        secret = {c["name"] for c in table.get("columns", []) if c.get("secret")}
+        for row in table.get("samples", []):
+            for column in secret & set(row):
+                if str(row[column]).strip() not in ("", "<rahasia>"):
+                    problems.append(("data-secret-sample", "`%s.%s` is secret but has a sample value" % (name, column)))
+        ops = table.get("ops") or {}
+        for op in DATA_OPS:
+            body = ops.get(op)
+            if body is None:
+                if op != "deactivate" or not table.get("no_deactivate"):
+                    problems.append(("data-op-missing", "`%s` has no %s steps%s" % (name, op, " and no `no_deactivate` reason" if op == "deactivate" else "")))
+                continue
+            for part in DATA_OP_PARTS:
+                if not (body.get(part) or "").strip():
+                    problems.append(("data-op-incomplete", "`%s` %s has no %s SQL" % (name, op, part)))
+            for part in ("change", "rollback"):
+                if SQL_TRANSACTION_RE.search(_sql_code(body.get(part))):
+                    problems.append(("data-sql-transaction", "`%s` %s %s writes its own BEGIN/COMMIT/ROLLBACK: the renderer adds the transaction" % (name, op, part)))
+            if op != "insert" and keys:
+                where = re.split(r"\bWHERE\b", _sql_code(body.get("change")), maxsplit=1, flags=re.I)
+                if len(where) < 2 or not any(re.search(r"\b%s\b" % re.escape(k), where[1], re.I) for k in keys):
+                    problems.append(("data-where-no-key", "`%s` %s doesn't target the row by its key (%s)" % (name, op, ", ".join(keys))))
+            for part in DATA_OP_PARTS:
+                sql = _sql_code(body.get(part))
+                for ref in SQL_TABLE_RE.findall(sql):
+                    if ref.split(".")[-1].lower() not in declared_tables and ref.lower() != "dual" and not known(ref):
+                        problems.append(("data-sql-unknown", "`%s` %s %s uses table `%s`, found nowhere in the code" % (name, op, part, ref)))
+                columns = SQL_COMPARED_RE.findall(sql)
+                for cols in SQL_INSERT_COLS_RE.findall(sql):
+                    columns += [c.strip() for c in cols.split(",") if c.strip()]
+                for column in columns:
+                    low = column.lower()
+                    if low not in declared_columns and low not in SQL_BUILTINS and low not in declared_tables and not known(column):
+                        problems.append(("data-sql-unknown", "`%s` %s %s uses column `%s`, found nowhere in the code" % (name, op, part, column)))
+    return sorted(set(problems))
+
+
+def cmd_pan_check(args):
+    """Unmasked card numbers in the given files (and the diagram XML inside .drawio.svg files)."""
+    found = []
+    for name in args.paths:
+        path = Path(name)
+        for file in (sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]):
+            text = _read(file, 20_000_000)
+            if file.name.endswith(".drawio.svg"):
+                text += "\n" + (_drawio_xml(text)[0] or "")
+            for i, line in enumerate(text.splitlines(), start=1):
+                found += [{"file": str(file), "line": i, "pan": pan[:6] + "…"} for pan in find_pans(line)]
+    emit({"ok": not found, "found": found}, 1 if found else 0)
+
+
 def cmd_check_fragment(args):
     """A flow agent's self-check before it finishes: its fragment against the rules validate will apply
     after assembly (diagrams, stories, code references in range, no code in the User Guide)."""
@@ -904,6 +1045,9 @@ def cmd_validate(args):
                         problems, notes = _drawio_problems(target)
                         for rule, message in problems:
                             fail(doc.rel, i, rule, "%s: %s" % (image, message))
+                        svg = _read(target, 20_000_000)
+                        for pan in find_pans(svg + "\n" + (_drawio_xml(svg)[0] or "")):
+                            fail(doc.rel, i, "pan-unmasked", "%s: card number %s… not masked (first 6 and last 4 only)" % (image, pan[:6]))
                         warnings.extend("%s: %s" % (image, note) for note in notes)
                 if kind == "operator" and not ANCHOR_RE.match(line.strip()) and not line.startswith(">"):
                     prose = re.sub(r"`[^`]*`", "", line)
@@ -958,6 +1102,8 @@ def cmd_validate(args):
                         if secret.lower().strip("*") in PLACEHOLDER_SECRETS or secret.startswith(("<", "$", "{", "%")):
                             continue
                         fail(doc.rel, i, "secret-pattern", "possible %s (%s…)" % (name, secret[:3]))
+                for pan in find_pans(line):
+                    fail(doc.rel, i, "pan-unmasked", "card number %s… not masked (first 6 and last 4 only)" % pan[:6])
 
     for machine in app_state.get("state_machines", []) if app_state.get("fsm") else []:
         values = {str(st.get("value")) for st in machine.get("states", [])}
@@ -977,6 +1123,15 @@ def cmd_validate(args):
         for item in rendered["missing_blocks"]:
             fail(args.app_state, 0, "render-missing", "rendered block missing: %s" % item)
         warnings.extend("unknown rendered block %s" % b for b in rendered["unknown_blocks"])
+
+    facts_file = repo / DOCS_DIR / ".docgen" / "facts" / ("%s.json" % app_state.get("app_id", ""))
+    if facts_file.exists():
+        facts_rel = facts_file.relative_to(repo).as_posix()
+        for i, line in enumerate(_read(facts_file, 20_000_000).splitlines(), start=1):
+            for pan in find_pans(line):
+                fail(facts_rel, i, "pan-unmasked", "card number %s… not masked (first 6 and last 4 only)" % pan[:6])
+        for rule, message in data_problems(repo, app_state, load_json(facts_file)):
+            fail(facts_rel, 0, rule, message)
 
     # log messages and metric names in the User Guide must exist in the app's code (an operator greps for them)
     op_secs = _sections_of(docs["operator"])
@@ -1006,10 +1161,10 @@ def cmd_validate(args):
     # A User Guide fact must exist somewhere in the Dev Guide or the facts file, not necessarily in the
     # same section (the guides arrange things differently). One warning per section, with a count.
     dev_sections, op_sections = _sections_of(docs["dev"]), _sections_of(docs["operator"])
+    op_sections.pop("data-guide", None)    # operator-only by design: SQL and table facts have no Dev Guide twin
     known = set()
     for text in dev_sections.values():
         known |= section_facts(text)
-    facts_file = repo / DOCS_DIR / ".docgen" / "facts" / ("%s.json" % app_state.get("app_id", ""))
     if facts_file.exists():
         raw = facts_file.read_text(encoding="utf-8")
         known |= section_facts(raw)
@@ -1244,6 +1399,18 @@ def _table_strings(facts, block_id):
                     out.append(("flows.%s.%s.id" % (fid, field), item[field]["id"]))
     if block_id == "glossary":
         out += [("glossary[%d].id" % i, g["id"]) for i, g in enumerate(facts.get("glossary", [])) if g.get("id")]
+    if block_id == DATA_SECTION:
+        for i, table in enumerate((facts.get("data") or {}).get("tables", [])):
+            base = "data.tables[%d]" % i
+            for field in ("purpose", "refresh", "no_deactivate", "may_be_old"):
+                if isinstance(table.get(field), dict) and table[field].get("id"):
+                    out.append(("%s.%s.id" % (base, field), table[field]["id"]))
+            for j, column in enumerate(table.get("columns", [])):
+                if isinstance(column.get("meaning"), dict) and column["meaning"].get("id"):
+                    out.append(("%s.columns[%d].meaning.id" % (base, j), column["meaning"]["id"]))
+                for k, value in enumerate(column.get("values", [])):
+                    if isinstance(value.get("meaning"), dict) and value["meaning"].get("id"):
+                        out.append(("%s.columns[%d].values[%d].meaning.id" % (base, j, k), value["meaning"]["id"]))
     if name == "if-failed" and flow:
         for i, e in enumerate(facts.get("flow_details", {}).get(flow, {}).get("errors", [])):
             for field in ("when", "cause", "check"):
@@ -1461,6 +1628,62 @@ def cmd_diagrams(args):
           "exported": sum(1 for r in results if r.get("svg"))})
 
 
+FLOW_PLACEHOLDER_RE = re.compile(r'^<!--\s*docgen:flow id="([^"]+)"')
+
+
+def _cut_section(lines, section_id):
+    """lines without the section and its sub-sections (`<id>/…` anchors), or None if it isn't there."""
+    anchors = [(i, m.group(1)) for i, l in enumerate(lines) for m in [ANCHOR_RE.match(l.strip())] if m]
+    start = next((i for i, sid in anchors if sid == section_id), None)
+    if start is None:
+        return None
+    end = next((i for i, sid in anchors if i > start and not sid.startswith(section_id + "/")), len(lines))
+    return lines[:start] + lines[end:]
+
+
+def cmd_flow_pick(args):
+    """Make exactly the given active flows important, the dev's choice: they get full sections, every
+    other flow stays a row of the flow index. The guides follow, so the assembler and the validator
+    see one consistent picture: in single mode one placeholder per picked flow without a section, in
+    index order, where the first placeholder was (else at the end of app-flow); a section of a flow no
+    longer picked is removed from both guides and the app state (split mode: its file)."""
+    repo = Path(args.repo).resolve()
+    app_state_path = Path(args.app_state)
+    app_state = load_json(app_state_path)
+    picked = {f for f in args.flows.split(",") if f}
+    active = [f for f in app_state.get("flows", []) if f.get("status", "active") == "active"]
+    for flow in active:
+        flow["important"] = flow["id"] in picked
+    dropped = [f["id"] for f in active if not f["important"]]
+    sections = app_state.get("sections", {})
+    removed = []
+    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
+        target = repo / app_state["docs"][doc_key]
+        for flow_id in dropped:
+            if sections.pop("%s:app-flow/%s" % (kind, flow_id), None) is not None:
+                removed.append("%s:app-flow/%s" % (kind, flow_id))
+            if target.is_dir():
+                for old in target.rglob("[0-9][0-9]-%s.md" % flow_id):
+                    old.unlink()
+        if not target.is_file():
+            continue
+        lines = target.read_text(encoding="utf-8").split("\n")
+        for flow_id in dropped:
+            lines = _cut_section(lines, "app-flow/%s" % flow_id) or lines
+        first = next((i for i, l in enumerate(lines) if FLOW_PLACEHOLDER_RE.match(l.strip())), None)
+        lines = [l for l in lines if not FLOW_PLACEHOLDER_RE.match(l.strip())]
+        if first is None:
+            anchors = [(i, m.group(1)) for i, l in enumerate(lines) for m in [ANCHOR_RE.match(l.strip())] if m]
+            flow_area = [i for i, sid in anchors if sid == "app-flow" or sid.startswith("app-flow/")]
+            first = next((i for i, _ in anchors if flow_area and i > max(flow_area) and i not in flow_area), len(lines))
+        present = {m.group(1) for l in lines for m in [ANCHOR_RE.match(l.strip())] if m}
+        wanted = ['<!-- docgen:flow id="%s" -->' % f["id"] for f in active if f["important"] and "app-flow/%s" % f["id"] not in present]
+        lines[first:first] = wanted + ([""] if wanted else [])
+        target.write_text("\n".join(lines), encoding="utf-8")
+    save_json(app_state_path, app_state)
+    emit({"important": sum(1 for f in active if f["important"]), "removed_sections": removed})
+
+
 def _rewrite_image_paths(text, target_file, app_dir):
     """Fragments embed diagrams as `diagrams/<file>` (single-mode paths); fix them for the file they land in."""
     rel = os.path.relpath(app_dir / "diagrams", target_file.parent).replace(os.sep, "/")
@@ -1614,6 +1837,91 @@ def cmd_assemble(args):
           "missing_blocks": rendered["missing_blocks"]}, 1 if problems else 0)
 
 
+DATA_SECTION = "data-guide"
+DATA_HEADING = "## Panduan Ubah Data Manual"
+DATA_SPLIT_FILE = "05d-data-guide.md"   # after 05c-owners, before 06-glossary: Docmost keeps file order
+
+
+def _subtitle(section):
+    return "> generated at `%s` on `%s`, %s, run by %s" % (section["sha"][:7], section.get("branch", "?"), section.get("date", "?"), section.get("run_by", "?"))
+
+
+def _place_data_section(guide, section):
+    """The data-guide section in a User Guide, with a fresh subtitle: added before the glossary the
+    first time (as its own file in split mode); after that only its subtitle changes, since the
+    body is one rendered block."""
+    body = ['<!-- docgen:section id="%s" -->' % DATA_SECTION, DATA_HEADING, _subtitle(section), "",
+            '<!-- docgen:render id="%s" -->' % DATA_SECTION, "<!-- /docgen:render -->", ""]
+    path = guide / DATA_SPLIT_FILE if guide.is_dir() else guide
+    if guide.is_dir() and not path.exists():
+        path.write_text("\n".join(body), encoding="utf-8")
+        return
+    lines = path.read_text(encoding="utf-8").split("\n")
+    at = next((i for i, l in enumerate(lines) if l.strip() == body[0]), None)
+    if at is None:
+        glossary = next((i for i, l in enumerate(lines) if l.strip() == '<!-- docgen:section id="glossary" -->'), len(lines))
+        lines[glossary:glossary] = body
+    else:
+        sub = next((j for j in range(at + 1, min(at + 4, len(lines))) if lines[j].startswith("> generated at `")), None)
+        if sub is not None:
+            lines[sub] = _subtitle(section)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def cmd_data_assemble(args):
+    """Merge the data agent's output (docs/.docgen/.work/data/<app>/data.json and state.json) into the
+    facts file (`data`, card numbers masked first) and the app state, place the User Guide's
+    data-guide section, raise the app's template to 5, and render. The work folder is removed after,
+    procedure sources given for this run included: they are never kept."""
+    import docs_render
+    repo = Path(args.repo).resolve()
+    app_state_path = Path(args.app_state)
+    app_state = load_json(app_state_path)
+    app_id = app_state["app_id"]
+    work = _work(repo, "data", app_id)
+    data = json.loads(mask_pans(json.dumps(load_json(work / "data.json"), ensure_ascii=False)))
+    section = load_json(work / "state.json")["sections"]["op:%s" % DATA_SECTION]
+    facts = docs_render.load_facts(repo, app_id)
+    facts["data"] = data
+    facts_file = docs_render.facts_path(repo, app_id)
+    facts_file.parent.mkdir(parents=True, exist_ok=True)
+    save_json(facts_file, facts)
+    app_state.setdefault("sections", {})["op:%s" % DATA_SECTION] = section
+    app_state["template_version"] = max(app_state.get("template_version") or 0, TEMPLATE_STEPS[4]["to"])
+    _place_data_section(repo / app_state["docs"]["operator"], section)
+    _stamp(repo, app_state)
+    save_json(app_state_path, app_state)
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.rmtree(_work(repo, "procedures", app_id), ignore_errors=True)
+    rendered = docs_render.render_app(repo, app_state)
+    emit({"tables": len(data.get("tables", [])), "rendered": len(rendered["changed"])})
+
+
+def cmd_data_guide(args):
+    """The workspace's Data Guide (`<workspace>/data-guide.md`): every master and config table of every
+    service, one entry per table. A table several services use shows every service that reads it and
+    what each needs after a change; where services disagree (a column's type, a value's meaning, the
+    SQL) both versions are shown with an "Tidak konsisten" note. No model: it's built from the facts
+    each service's run already reviewed."""
+    import docs_render
+    root = Path(args.repo).resolve()
+    workspace = load_json(root / WORKSPACE_FILE)
+    services = []
+    for entry in workspace.get("repos", []):
+        repo = root / entry["path"]
+        state_file = repo / DOCS_DIR / ".docgen" / "state.json"
+        if not state_file.exists():
+            continue
+        for app_id in sorted(load_json(state_file).get("apps", {})):
+            app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
+            facts = docs_render.load_facts(repo, app_id)
+            if app_file.exists() and (facts.get("data") or {}).get("tables"):
+                services.append({"service": app_id, "repo": entry["path"], "app_state": load_json(app_file), "facts": facts})
+    text, stats = docs_render.workspace_data_guide(services)
+    (root / "data-guide.md").write_text(text, encoding="utf-8")
+    emit(dict(stats, path=str(root / "data-guide.md")))
+
+
 def cmd_render(args):
     """Fill every docgen:render block in both guides from docs/.docgen/facts/<app>.json."""
     import docs_render
@@ -1686,7 +1994,7 @@ def cmd_usage_spend(args):
 # ---------------------------------------------------------------- upgrades and skills
 
 # Rough token costs per unit of work, for the opt-in prompt only. They're estimates, not budgets.
-COST = {"new_section": 25_000, "facts_app": 40_000, "fresh_app": 150_000, "important_flow": 60_000, "diagram": 12_000, "story": 30_000, "op_section": 4_000}
+COST = {"data_app": 80_000, "new_section": 25_000, "facts_app": 40_000, "fresh_app": 150_000, "important_flow": 60_000, "diagram": 12_000, "story": 30_000, "op_section": 4_000}
 
 
 def cmd_upgrade_plan(args):
@@ -1713,6 +2021,10 @@ def cmd_upgrade_plan(args):
             pending.append({"action": "extend", "sections": step["sections"], "apps": ids,
                             "what": "template %s → %s: add the %s sections" % (frm, to, ", ".join(new)),
                             "units": "%d apps × %d sections" % (len(ids), len(new)), "tokens": len(ids) * len(new) * COST["new_section"]})
+        elif action == "data":
+            pending.append({"action": "data", "apps": ids, "auto": True,
+                            "what": "template %s → %s: add the data-guide section (master and config tables, SQL to change them)" % (frm, to),
+                            "units": "%d apps" % len(ids), "tokens": len(ids) * COST["data_app"]})
         elif action == "facts":
             pending.append({"action": "facts", "apps": ids,
                             "what": "template %s → %s: move every table and list into a facts file, rendered by script from then on" % (frm, to),
@@ -2446,16 +2758,34 @@ def _link_resolver(repo):
     return resolve
 
 
+def _sync_source(path):
+    """(state, pages, work folder, save) for what sync works on: a repo (its state.json and its User Guide
+    pages) or a workspace folder, whose one page is the Data Guide; the folder isn't a repo, so its
+    Docmost page and calibration are kept in the workspace file."""
+    path = Path(path).resolve()
+    state_file = path / DOCS_DIR / ".docgen" / "state.json"
+    if not state_file.exists() and (path / WORKSPACE_FILE).is_file():
+        workspace = load_json(path / WORKSPACE_FILE)
+        guide = path / "data-guide.md"
+
+        def save_workspace(state):
+            workspace["docmost"] = state["docmost"]
+            save_json(path / WORKSPACE_FILE, workspace)
+        return ({"docmost": workspace.get("docmost", {})}, [("data-guide", None, "Data Guide", guide)] if guide.is_file() else [],
+                path / ".app-docs-work" / "sync", save_workspace)
+    state = load_json(state_file)
+    return state, _op_pages(path, state), path / DOCS_DIR / ".docgen" / ".work" / "sync", lambda s: save_json(state_file, s)
+
+
 def cmd_sync_plan(args):
     repo = Path(args.repo).resolve()
-    state = load_json(repo / DOCS_DIR / ".docgen" / "state.json")
+    state, source_pages, work, _ = _sync_source(repo)
     docmost = docmost_settings(repo, state)
     synced = docmost.get("pages", {})
     bold_numbers = docmost.get("list_numbers") == "bold"
     theme = docmost.get("diagram_theme") or "adaptive"
     # an image uploaded once (on any page) is linked from every other page, unless calibration found that broken
     uploaded = {} if docmost.get("image_reuse") == "off" else docmost.get("images", {})
-    work = repo / DOCS_DIR / ".docgen" / ".work" / "sync"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     links = _link_resolver(repo)
@@ -2501,13 +2831,13 @@ def cmd_sync_plan(args):
         entry["changed"] = synced.get(key, {}).get("content_hash") != entry["content_hash"]
         pages.append(entry)
 
-    for key, parent, title, source in _op_pages(repo, state):
+    for key, parent, title, source in source_pages:
         add(key, parent, title, source)
     keys = [p["key"] for p in pages]
     duplicates = sorted({k for k in keys if keys.count(k) > 1})
     if duplicates:
         emit({"error": "two files map to the same Docmost page (same first section anchor): %s. Fix the docs (validate reports anchor-duplicate) before syncing." % ", ".join(duplicates)}, 2)
-    planned = {key for key, _, _, _ in _op_pages(repo, state)}
+    planned = {key for key, _, _, _ in source_pages}
     orphans = [{"key": k, "url": v.get("url")} for k, v in sorted(synced.items()) if k not in planned and v.get("url")]
     emit({"root_url": docmost.get("root_url"),
           "method": docmost.get("method"),
@@ -2523,8 +2853,7 @@ def cmd_sync_plan(args):
 
 def cmd_sync_record(args):
     repo = Path(args.repo).resolve()
-    path = repo / DOCS_DIR / ".docgen" / "state.json"
-    state = load_json(path)
+    state, _, work, save = _sync_source(repo)
     docmost = state.setdefault("docmost", {})
     calibration = {}
     for key in CALIBRATION_KEYS:
@@ -2544,7 +2873,7 @@ def cmd_sync_record(args):
         # images uploaded on that page go with it: the next page that needs them uploads them again
         docmost["images"] = {h: v for h, v in docmost.get("images", {}).items() if v.get("page") != args.remove_key}
     if args.key and args.image_urls:
-        order_file = repo / DOCS_DIR / ".docgen" / ".work" / "sync" / (args.key.replace("/", "__").replace(":", "_") + ".order.json")
+        order_file = work / (args.key.replace("/", "__").replace(":", "_") + ".order.json")
         order = json.loads(order_file.read_text()) if order_file.exists() else []
         urls = json.loads(args.image_urls)
         if len(urls) == len(order):
@@ -2559,9 +2888,9 @@ def cmd_sync_record(args):
             page["url"] = args.url
         if args.content_hash:
             page["content_hash"] = args.content_hash
-        page["synced_sha"] = git(repo, "rev-parse", "HEAD").strip()
+        page["synced_sha"] = git(repo, "rev-parse", "HEAD", check=False).strip() or None   # none for the workspace page
         page["synced_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    save_json(path, state)
+    save(state)
     emit({"ok": True})
 
 
@@ -2570,7 +2899,7 @@ def cmd_sync_record(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("meta", "detect", "drift", "sync-plan", "migrate", "readme-plan", "upgrade-plan"):
+    for name in ("meta", "detect", "drift", "sync-plan", "migrate", "readme-plan", "upgrade-plan", "data-guide"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
     p = sub.add_parser("author")
@@ -2629,6 +2958,15 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
     p.add_argument("--flows", help="comma-separated flow ids (default: every important flow)")
+    p = sub.add_parser("flow-pick")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app-state", required=True)
+    p.add_argument("--flows", required=True, help="comma-separated ids of the flows that get a full section")
+    p = sub.add_parser("data-assemble")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app-state", required=True)
+    p = sub.add_parser("pan-check")
+    p.add_argument("paths", nargs="+", help="files or folders")
     p = sub.add_parser("diagrams")
     p.add_argument("--repo", default=".")
     p.add_argument("--app", required=True)
@@ -2672,7 +3010,8 @@ def main():
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
                 "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
-                "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin, "clip": cmd_clip, "sync-plan": cmd_sync_plan, "sync-record": cmd_sync_record}
+                "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin, "clip": cmd_clip, "sync-plan": cmd_sync_plan, "sync-record": cmd_sync_record,
+                "flow-pick": cmd_flow_pick, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:
         handlers[args.cmd](args)
     except (RuntimeError, OSError, KeyError, ValueError) as exc:

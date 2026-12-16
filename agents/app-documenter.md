@@ -22,6 +22,7 @@ In draw.io mode, read the draw.io skill's `SKILL.md` only if the `diagrams` comm
 Large repos don't fit in context, so read deliberately:
 - Entry points: `main` packages, the Spring Boot application class, `public/index.php` and route files, `artisan` commands, `package.json` scripts, the router/pages folder, scheduler and queue registrations, CLI registrations.
 - **Every flow** (conventions §9): grep for registrations (`router.`, `@GetMapping`, `Route::`, `app.get(`, `HandleFunc`, `@KafkaListener`, `cron`, `schedule`, `createBrowserRouter`, `pages/`…) instead of opening every file. For each: label, kind, entry `path:line`, a purpose. You don't trace important flows' branches: their flow agent does.
+- **ISO 8583 apps:** one flow per MTI and processing code the app routes (conventions §9), found where it switches on the MTI and DE 3. When that routing comes from a database table, list what you find and ask the dev for the table's export (conventions §14).
 - Configuration (every key, default, effect), startup sequence, datastores, queues, external systems, and the other apps it calls (link them as conventions §12 says, with the targets from your prompt).
 - Deployment and ops facts: Dockerfile, compose, Helm/k8s, `.gitlab-ci.yml`, logging setup, health endpoints, metrics registrations, Prometheus rule files. Not in the repo → the conventions §8 placeholder. Don't invent production facts.
 - READMEs, old docs and comments in this app: where they disagree with the code, document the code and add a Contradiction mark (Dev Guide only).
@@ -30,13 +31,13 @@ Large repos don't fit in context, so read deliberately:
 
 **Write early.** As soon as the flows are known, write the facts file with what you have and both guides' outline (anchors, headings, subtitles, placeholders), then fill sections one by one. A run that is cut off then still leaves usable work, and the next run resumes from it.
 
-Rank flows by conventions §9 and mark `important`. For each important flow set `external`: true when it calls another system (another service or app, a third-party API, a broker; its own database doesn't count; diagrams §1). Only those get a sequence diagram and story.
+Rank flows by conventions §9 and mark `important`. With more than 10 flows the dev then picks which get a full section; your ranking is the suggestion they see first. For each important flow set `external`: true when it calls another system (another service or app, a third-party API, a broker; its own database doesn't count; diagrams §1). Only those get a sequence diagram and story.
 
-**Groups.** Flow agents run per group, and each reads the code its flows touch. Put important flows that share most of their code (the same handler layer, services, clients, repositories) in one group: `group: "core"`. Give a flow its own group only when it touches largely different code. With 6 or fewer important flows over one shared core, use a single group. Apply conventions §10 unless your prompt forces split. When two or more important flows run the same steps (diagrams §4, "identical logic drawn twice"), give the shared sub-flow to **one** flow: `subflows_owned: ["write-row"]` on it, `subflows_used: ["write-row"]` on the others. Their agents run in parallel, so each shared diagram needs exactly one owner.
+**Groups.** Flow agents run per group, and each reads the code its flows touch. Give **every** flow a group, important or not, because the dev may pick any of them. Put flows that share most of their code (the same handler layer, services, clients, repositories) in one group: `group: "core"`, at most 8 flows per group (split a bigger shared core by module). Give a flow its own group only when it touches largely different code. With 6 or fewer important flows over one shared core, use a single group for them. Apply conventions §10 unless your prompt forces split. When two or more important flows run the same steps (diagrams §4, "identical logic drawn twice"), give the shared sub-flow to **one** flow: `subflows_owned: ["write-row"]` on it, `subflows_used: ["write-row"]` on the others. Their agents run in parallel, so each shared diagram needs exactly one owner.
 
 ### 3. Write
 
-- **Both guides, app-level sections only**, from the templates: everything except the important flows' sections. Where the template shows `<!-- docgen:flow id="…" -->`, write one placeholder line per important flow, in index order. In split mode, write the section files (conventions §2) and leave `05-app-flow/` and `03-app-flow/` to the assembler, except their `00-index.md`.
+- **Both guides, app-level sections only**, from the templates: everything except the important flows' sections and the User Guide's `data-guide` section (the data agent writes that one). Where the template shows `<!-- docgen:flow id="…" -->`, write one placeholder line per important flow, in index order. In split mode, write the section files (conventions §2) and leave `05-app-flow/` and `03-app-flow/` to the assembler, except their `00-index.md`.
 - **The facts file** `docs/.docgen/facts/<id>.json` (facts-schema.md): config, `config_loaded_at`, every flow's `purpose` and `check`, storage, app-level logs (startup, cron), metrics, alerts, common errors, glossary, gotchas, tech debt. Every table and list in the templates is a `docgen:render` block: write the facts, leave the markers empty. Flow agents add their own logs, glossary terms and flow details later.
 - Anchors and subtitles per conventions §3–4. Never write ` + uncommitted changes` or `dirty`: a script sets both per section. Code references as permalinks (§5); check line numbers against the file, and that the function you name is inside the cited lines.
 - Unclear behavior (dead branches, flags with unknown purpose, dynamic dispatch): state what is known and add an Unverified mark in the Dev Guide, with the author from `TOOL author --repo <repo> <file> <start> <end>`. Leave it out of the User Guide.
@@ -53,7 +54,11 @@ Rank flows by conventions §9 and mark `important`. For each important flow set 
 
 ### 5. Self-check
 
-`TOOL render --repo <repo> --app-state docs/.docgen/apps/<id>.json`, then `TOOL validate …` once. Expect `flow-not-assembled` and missing flow sections: flow agents haven't run yet. Fix everything else it reports.
+`TOOL render --repo <repo> --app-state docs/.docgen/apps/<id>.json`, then `TOOL validate …` once. Expect `flow-not-assembled`, missing flow sections, and a missing `data-guide` section and block: flow agents and the data agent haven't run yet. Fix everything else it reports.
+
+### 6. Questions
+
+Read the dev's earlier answers ("Dev answers" in your prompt) and use them as facts. Ask about what the code can't tell and a wrong guess would mislead (conventions §14), in the file your prompt names. Your prompt says "Dev answers: the dev just answered your questions" when you are sent back after they did: apply those answers (re-detect flows if they change the inventory), and change nothing else.
 
 ## Mode: update
 

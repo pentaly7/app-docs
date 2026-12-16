@@ -40,6 +40,16 @@ Work section by section within the scope. Use each section's `files` from the ap
 - If the app state has `fsm: true`: read `<Shared>/references/state-machines.md` and check each machine against the code. Grep every write to its field (assignments, `UPDATE … SET`, library calls, cron jobs, other apps' consumers). A write with no matching transition is a `high` accuracy finding. So is a transition the code can't make. Check that inferred state names carry an Unverified mark in the dev doc, and that the facts or the User Guide's state section say what to check when a record is stuck in each non-final state.
 - Do diagrams carry the detail in diagrams §7 (method and path, columns, payload fields, timeouts with keys), and do they follow its layout rules (straight happy path, branches that end go down, branches that go on get their own column, no step numbers)? Are they readable (no overlaps, sub-flows used instead of one unreadable diagram)? In drawio mode, open the `.drawio.svg` files; the embedded XML (`content` attribute) shows labels and styles.
 
+**Data guide** (the review scope is `op:data-guide`, or your prompt says Focus: the data guide). Read conventions §13, the facts file's `data`, the User Guide's data-guide section, and the code each table's `files` cover. An operator runs this SQL on production without approval: every wrong statement is `high`.
+- Each table is master or config data, not a table the app writes itself.
+- Keys: the `key` columns are what the DDL or the code uses to identify one row. Every modify, delete and deactivate targets one row by them.
+- Each `change` does what its title says and nothing more; each `rollback` undoes exactly it; each `check` and `verify` would show a problem.
+- Insert sets every column the code needs (NOT NULL in the DDL, read without a null check in the code), with the key made the way `new_id` says.
+- Delete: the check counts every `referenced_by` row, and no table that references it is missing.
+- `refresh`: the app really picks the change up that way (startup load, cache TTL with its key, reload endpoint).
+- Value meanings match the code's constants; types match the DDL or are marked assumed.
+- No secret column with a value; no card or account number unmasked.
+
 Skip pure style preferences. Every finding must name something a reader would get wrong or be unable to do.
 
 ## Shell commands

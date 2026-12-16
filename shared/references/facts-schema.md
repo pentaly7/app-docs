@@ -1,4 +1,4 @@
-# Facts file (template version 4)
+# Facts file (template version 5)
 
 Every table and list in both guides is **rendered by script** from one JSON file per app, `docs/.docgen/facts/<app-id>.json` (committed). You write each fact once, as data, in both languages; `docs_tool.py render` writes the tables and lists into both guides. Prose stays yours: overview, steps under the flowchart, sequence stories, how-it-works, "Tanda berhasil", troubleshooting text.
 
@@ -75,8 +75,61 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
 }
 ```
 
+- `manual.values`: what a code means, filled by people where the code doesn't say (`values_unknown` in `data`): `{"PRODUCT.STATUS": [{"value": "S", "meaning": {"id": "Ditangguhkan"}}]}`.
 - Entries that flow agents add to the shared lists (`logs`, `glossary`, `metrics`, `config`, `storage`) carry `_by`: the flows that mention them. The assembler drops an entry when no flow claims it anymore, so a log message removed from the code leaves the log index. Don't write `_by` or `_app` yourself.
 - The Dev Guide's Unverified, Contradiction and Security finding lists are collected from the marks in the doc, so they aren't in the facts either.
+
+## `data` (the data guide, conventions §13)
+
+Written only by the data agent, through `docs_tool.py data-assemble` (which masks card numbers first). Indonesian text only: the section is User Guide only.
+
+```json
+"data": {
+  "dialect": "oracle",
+  "tables": [{
+    "name": "PRODUCT",
+    "role": "master",
+    "purpose": {"id": "Daftar produk yang bisa dibeli lewat channel H2H."},
+    "schema_from": "db/ddl/product.sql",
+    "columns": [
+      {"name": "PRODUCT_CODE", "type": "VARCHAR2(10)", "key": true, "required": true, "meaning": {"id": "Kode produk dari biller"}},
+      {"name": "STATUS", "type": "CHAR(1)", "type_assumed": true, "required": true, "meaning": {"id": "Status produk"},
+       "values": [{"value": "A", "meaning": {"id": "aktif"}}, {"value": "I", "meaning": {"id": "nonaktif"}}]},
+      {"name": "FEE_TYPE", "type": "NUMBER(1)", "values_unknown": true, "meaning": {"id": "Jenis biaya"}},
+      {"name": "ZPK", "type": "VARCHAR2(48)", "secret": true, "meaning": {"id": "Kunci PIN dengan biller"}}
+    ],
+    "new_id": {"how": {"id": "Kode ditentukan biller, bukan dari sequence"}, "assumed": false},
+    "refresh": {"id": "Aplikasi membaca tabel ini saat start: restart `payment-svc` setelah diubah."},
+    "read_by": ["inquiry", "payment"],
+    "referenced_by": ["TRX_LOG.PRODUCT_CODE"],
+    "procedures": [{"name": "PKG_PRODUCT.SYNC_PRICE", "given": false}],
+    "may_be_old": null,
+    "samples": [{"PRODUCT_CODE": "PLN20", "STATUS": "A", "ZPK": "<rahasia>"}],
+    "ops": {
+      "insert": {"check": "SELECT COUNT(*) FROM PRODUCT WHERE PRODUCT_CODE = '<kode produk>';",
+                 "change": "INSERT INTO PRODUCT (PRODUCT_CODE, STATUS) VALUES ('<kode produk>', 'A');",
+                 "verify": "SELECT * FROM PRODUCT WHERE PRODUCT_CODE = '<kode produk>';",
+                 "rollback": "DELETE FROM PRODUCT WHERE PRODUCT_CODE = '<kode produk>';"},
+      "modify": {"check": "…", "change": "UPDATE PRODUCT SET STATUS = '<status>' WHERE PRODUCT_CODE = '<kode produk>';", "verify": "…", "rollback": "…"},
+      "delete": {"check": "SELECT COUNT(*) FROM TRX_LOG WHERE PRODUCT_CODE = '<kode produk>';", "change": "…", "verify": "…", "rollback": "…"},
+      "deactivate": {"check": "…", "change": "UPDATE PRODUCT SET STATUS = 'I' WHERE PRODUCT_CODE = '<kode produk>';", "verify": "…", "rollback": "…"}
+    },
+    "no_deactivate": null
+  }]
+}
+```
+
+- `dialect`: `oracle` | `postgres` | `mysql` | `sqlserver`. It decides the transaction the renderer wraps around `change` and `rollback` (Oracle: statements then `COMMIT;`, Postgres: `BEGIN;` … `COMMIT;`). Never write `BEGIN`, `COMMIT` or `ROLLBACK` yourself **[checked]**.
+- `role`: `master` | `config`. `schema_from`: the DDL file, or `code`.
+- `key: true` on the columns that identify one row (primary key or unique key). Every change but insert targets the row by them **[checked]**.
+- `type_assumed`, `new_id.assumed`: true when the code doesn't make it certain (no DDL, an untyped query). The guide shows "(asumsi)".
+- `values`: every value the code gives a meaning (constants, enums, `switch` cases). `values_unknown: true` when the column is a code the code never explains; people fill `manual.values`.
+- `secret: true`: keys, passwords, tokens. No sample value (`"<rahasia>"` or leave it out), and no literal in the SQL **[checked]**.
+- `read_by`: flow ids. `referenced_by`: `TABLE.COLUMN` of rows that point at this table.
+- `procedures`: the stored procedures the app calls around this table; `given`: whether the dev gave the source for this run.
+- `may_be_old`: why a kept part may be out of date (a procedure without source this run, while the code that calls it changed).
+- `samples`: a few rows from seed files or fixtures, card and account numbers masked (the assembler masks card numbers again anyway).
+- `ops`: four changes, each with `check`, `change`, `verify`, `rollback`. `deactivate` is `null` only with `no_deactivate` (why not, in Indonesian).
 
 ## Blocks
 
@@ -102,3 +155,4 @@ Put each marker pair where the template shows it, with nothing between them; `re
 | `notes:unverified`, `notes:contradictions`, `notes:security` | dev-notes | | marks in the Dev Guide |
 | `errors:<flow-id>`, `side-effects:<flow-id>` | each important flow | | `flow_details` |
 | `if-failed:<flow-id>` | | each important flow | `flow_details[].errors` |
+| `data-guide` | | data-guide | `data`, `manual.values` (in a workspace: a pointer to the Data Guide page) |

@@ -339,7 +339,8 @@ class Upgrades(unittest.TestCase):
         repo, _ = documented_repo(template_version=2, extra_op_sections=False)
         try:
             plan = run(repo.path, "upgrade-plan", "--repo", str(repo.path), code=0)[1]
-            self.assertEqual([p["action"] for p in plan["pending"]], ["extend", "facts"])
+            self.assertEqual([p["action"] for p in plan["pending"]], ["extend", "facts", "data"])
+            self.assertTrue(plan["pending"][-1]["auto"], "the data section comes without asking")
             self.assertEqual(plan["pending"][0]["sections"]["op"], ["log-index", "alerts", "owners"])
             drift = run(repo.path, "drift", "--repo", str(repo.path))[1]
             self.assertFalse(drift["template_changed"])

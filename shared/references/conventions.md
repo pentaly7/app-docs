@@ -1,4 +1,4 @@
-# Conventions (template version 4)
+# Conventions (template version 5)
 
 Every agent and script in this plugin follows this file. The validator (`docs_tool.py validate`) checks the parts marked **[checked]**, so breaking them shows up as a failure in the report.
 
@@ -15,6 +15,8 @@ Every agent and script in this plugin follows this file. The validator (`docs_to
 10. When to split a doc
 11. Owners and escalation
 12. Links to other apps
+13. The data guide (User Guide only)
+14. Questions for the dev
 
 ---
 
@@ -64,7 +66,7 @@ dev/06-data-flow.md  07-dev-notes.md  08-glossary.md
 
 operator/01-setup.md  02-how-it-works.md
 operator/03-app-flow/00-index.md  03-app-flow/<NN>-<flow-id>.md
-operator/04-data-flow.md  05-troubleshooting.md  05a-log-index.md  05b-alerts.md  05c-owners.md  06-glossary.md
+operator/04-data-flow.md  05-troubleshooting.md  05a-log-index.md  05b-alerts.md  05c-owners.md  05d-data-guide.md  06-glossary.md
 
 dev/05b-state-machine/00-index.md  05b-state-machine/<NN>-<machine-id>.md        # only with fsm
 operator/03b-state-machine/00-index.md  03b-state-machine/<NN>-<machine-id>.md   # only with fsm
@@ -82,7 +84,7 @@ Put an anchor comment on the line directly above every `##` and `###` heading th
 - IDs are stable. Never derive them from the heading text, which can be translated or reworded. Use the flow ID for flows.
 - Top-level IDs **[checked]**:
   - dev: `overview`, `structure`, `setup`, `startup`, `app-flow`, `data-flow`, `dev-notes`, `glossary`
-  - operator: `setup`, `how-it-works`, `app-flow`, `data-flow`, `troubleshooting`, `log-index`, `alerts`, `owners`, `glossary`
+  - operator: `setup`, `how-it-works`, `app-flow`, `data-flow`, `troubleshooting`, `log-index`, `alerts`, `owners`, `data-guide`, `glossary` (`data-guide` is written by the data agent, §13)
   - both, only when the app has `fsm` on and a state machine was found: `state-machine` plus `state-machine/<machine-id>` per machine (`state-machines.md`)
 - A flow has the ID `app-flow/<flow-id>` in **both** docs.
 - `<flow-id>` is kebab-case and stable: `create-payment`, `consume-order-created`, `page-checkout`, `cron-daily-settlement`.
@@ -153,6 +155,7 @@ Both docs:
 - Config sections list **keys only**, with a placeholder that shows the expected shape: `DB_PASSWORD=<database password>`, `PAYMENT_GATEWAY_URL=<https://gateway.example.com>`, `JWT_TTL=<seconds, e.g. 3600>`.
 - Never copy a real value from `.env*`, config files, CI variables or source code, in either doc **[checked]**. Non-secret defaults (ports, timeouts, feature flags) may be shown as "default: 8080".
 - Hardcoded secrets found in source → security-finding mark plus a dev-notes entry, value redacted.
+- **Card numbers (PAN)** from seed files, fixtures, tests or logs: only masked, first 6 and last 4 digits (`411111******1111`), in both docs, the facts file and diagram labels **[checked]**. The validator fails any 13 to 19 digit number that passes the Luhn check (`docs_tool.py pan-check <files>` checks files before you finish). Mask account numbers the same way.
 
 ## 8. Unknown deployment facts
 
@@ -175,7 +178,10 @@ Don't guess a team or a channel for alerts or escalation: the rendered tables pr
 
 ## 9. Flows: important vs. listed
 
-A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/topic consumer, scheduled job, CLI command, or (frontend) a page/route.
+A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/topic consumer, scheduled job, CLI command, (frontend) a page/route, or an **ISO 8583 message**.
+
+- **ISO 8583:** one flow per MTI and processing code that the app routes on its own path, labelled `<MTI>/<processing code>` (`0200/011000`, kind `iso8583`), with the request MTI (the response MTI is part of the flow). Reversals (`0400`/`0420`), advices (`0220`) and network messages (`0800` sign-on, echo) are flows too when the app handles them. Look for the switch or map on MTI and DE 3 (`case "0200"`, a handler map, a `processingCode` lookup).
+- **Routing in a table:** when the link from MTI and processing code to a handler is in a database table (a `TRX_TYPE` row naming a class), the code alone can't list the flows. List the handlers you find, say in your summary that the list may be incomplete, and ask the dev for an export of that table (§14). Don't guess rows.
 
 - Every detected flow appears in **both** docs and in `apps/<app-id>.json` **[checked]**.
 - **Important** flows get a full subsection with steps, a flowchart and a sequence diagram **[checked]**. The rest go in a table in the `app-flow` index (dev: flow, purpose, `path:line`; operator: flow, purpose, what to check when it fails).
@@ -189,6 +195,9 @@ A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/to
   - is on the main user journey (frontend)
 
   Lower: health/metrics endpoints, static pages, thin CRUD reads. As a rule of thumb, an app with 10 or fewer flows documents all of them fully. Larger apps fully document roughly the top third, at least 10, and list the rest. Grouping in the index follows the code's own modules/domains.
+
+- **The dev's pick.** An app with more than 10 flows: after the app agent's ranking, the pipeline asks the dev which flows get a full section: the agent's ranking, all of them, or patterns (`payment/*` on entry paths, `0200/*` on labels). The dev can save the choice (`state.json → apps.<id>.flow_pick`); later runs then ask only about new flows. `docs_tool.py flow-pick` makes the guides match: placeholders for the picked flows, sections of flows no longer picked removed. Your ranking is a suggestion; the pick decides.
+- **Groups for every flow.** Give **every** flow a `group`, not only the important ones, so a flow the dev picks later lands with the code it shares. A group holds at most 8 flows: split a larger shared core by module. A group is also a chunk: in chunk mode, one group is written, reviewed and shown to the dev at a time.
 
 ## 10. When to split a doc
 
@@ -218,3 +227,29 @@ When a flow calls another app, link to that app's guide of the same kind: Dev Gu
 - **Not documented yet:** the app's name in backticks, no link.
 
 Write the link in the markdown and nothing else. Sync turns a User Guide link into the target's Docmost page, or into plain text until that page exists; the markdown keeps its GitLab link.
+
+## 13. The data guide (User Guide only)
+
+Operators sometimes add or change **master and config data** by hand in the database: products, packages, routing, fees, BINs. The User Guide's `data-guide` section tells them how, table by table. The data agent writes it as facts (`facts-schema.md`, `data`); `docs_tool.py render` writes the section. Nothing else in the guides writes SQL.
+
+- **Which tables:** master and config tables only: the app reads them and doesn't write them (people or another app do), or they hold settings. Never transaction, log or queue tables. The agent proposes the list; the dev confirms it before anything is written.
+- **Schema:** from the repo's DDL (`*.sql`, migrations) when it exists, else from the code (SQL strings, ORM mappings, sqlc queries). A type the code doesn't make clear is written with `type_assumed: true`; the guide shows it as "(asumsi)". The same for how a new row gets its key (`new_id`: sequence, identity, `MAX+1`, a business code).
+- **Every table gets four changes:** add, modify, delete, and deactivate (or `no_deactivate` with the reason, when there's no status column). Each has a check before, the change, a verify after and a rollback. A change to an existing row targets it by its key, so it hits one row **[checked]**. Write bare statements: the renderer adds the transaction for the database (`dialect`) **[checked]**.
+- **Delete and deactivate:** show both. When other tables point at the row (`referenced_by`), the delete check counts them, and the guide says to prefer deactivating.
+- **After a change:** say what makes the app see it: a restart, a reload endpoint or command, a cache TTL (`refresh`). Look for the reload mechanism in the code before you write "restart".
+- **Values:** what each code means (`A` = aktif), from the code's constants and enums. When the code doesn't say, `values_unknown: true`: the guide prints a placeholder that points at `manual.values` in the facts file.
+- **Secrets:** a column holding keys (ZPK, ZMK, TMK, BDK), passwords or tokens is `secret: true`. It never has a sample value **[checked]**, and its SQL never sets a literal for it: the guide tells the operator to use the official key process (key ceremony) instead.
+- **Samples** from seed files and fixtures may be shown, with card and account numbers masked (§7) **[checked]**.
+- **Stored procedures:** the code only shows `CALL proc_x`. The dev is asked for the source each run; it's read for that run and never kept. Without it, the table says the procedure's effect is unknown. When an earlier run had the source and this one hasn't, keep what the earlier run wrote; if the code that calls the procedure changed since, add `may_be_old` with what changed.
+- **SQL is allowed here only:** it's the one User Guide section with SQL and with the "(asumsi)" mark. The other User Guide rules (no file paths, semiformal voice) still hold.
+- **Every table and column the SQL names exists** in the code or the repo's `.sql` files **[checked]**: a made-up name fails.
+- **Workspace:** in a workspace run, each service's section only points at the workspace's one **Data Guide** page (`<workspace>/data-guide.md`, written by `docs_tool.py data-guide` from every service's facts). A table several services use appears once, with what each service needs after a change; where services disagree (a column's type, a value's meaning, the SQL), both versions are shown with a "Tidak konsisten" note.
+
+## 14. Questions for the dev
+
+When the code can't answer something the reader needs (where a routing table lives, what a status code means, which of two configs production uses), ask the dev instead of guessing:
+
+- Write the question to the file your prompt names under "Questions for the dev": `{"questions": [{"question": "…", "context": "what you found, where"}]}`. One question per unknown; short and answerable.
+- First read "Dev answers" from your prompt: never ask what is already answered, and use the answers as facts (an answer of `unknown` means: keep it marked as unknown).
+- Data types and keys are not questions: mark them assumed (§13). Ask when a wrong guess would mislead the reader.
+- The pipeline asks the dev at the next stop (the flow pick, or the review after a chunk) and the fixer applies the answers. Keep working meanwhile: write what you know and mark the rest.

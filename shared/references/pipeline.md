@@ -33,7 +33,7 @@ PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--unat
 
 | `action` | What you do |
 |---|---|
-| `ask` | One AskUserQuestion call with every question in `questions` (`header`, `question`, `options` with `label` and `description`). Then `PIPE answer <id>=<value> …` with each chosen option's `value`. |
+| `ask` | AskUserQuestion with every question in `questions` (`header`, `question`, `options` with `label` and `description`), at most 4 per call, so as few calls as that allows. Then one `PIPE answer '<id>=<value>' …` with every answer: the chosen option's `value`, or, when the user typed their own answer, that text. An option with `"text": true` needs text: ask for it in chat and send the text as the value, never the option's own value. Quote each pair for the shell. |
 | `classify` | For each repo, decide which `candidates` are apps, by `rules`. Then `PIPE apps --json '{"<repo>": [{"path": "…", "id": "…", "kind": "…"}]}'`. |
 | `agents` | Launch every task in `launch` with the Agent tool, all in **one message**: `subagent_type` as given (if the list shows plugin agents as `app-docs:<name>`, use that form), `description` and `prompt` exactly as given, in the background. Launch nothing else. |
 | `wait` | Agents in `running` are still working. Wait for their completion notices. |
@@ -41,6 +41,10 @@ PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--unat
 | `done` | Print `say` exactly as it is, and stop. |
 
 When an agent's completion notice arrives: `PIPE done --task <id>` (list every task that finished: `--task a --task b`). If an agent ended in an error rather than a summary: `PIPE done --failed <id> --error "<one line>"`. The result is the next action.
+
+Mid-run questions come from apps that need the dev (§5): which flows get a full section, chunks, the review after a chunk, the data tables, stored procedures, and the agents' own questions. Agents may still be running in the background meanwhile: ask, answer, and go on with the next action as usual.
+- **Review questions:** tell the user which files to read, and wait for them; the run waits too. "Notes in file" means they wrote notes in the file the question names.
+- **A pasted procedure source:** write it to `docs/.docgen/.work/procedures/<app-id>/<procedure name>.sql` and answer with that path. It's read once and deleted after the data step.
 
 ## 3. Rules
 
@@ -70,16 +74,25 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 
 | Job | When | Steps |
 |---|---|---|
-| `fresh` | new app | app (`app`) → flows (`flow`) → assemble → review → fix → humanize → finish |
-| `update` | drift, or FSM newly enabled | app (`update`) → flows (stale or new important flows) → assemble → review → fix → humanize → finish |
-| `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes" and every important flow |
+| `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → devreview → devfix → humanize → finish |
+| `update` | drift, or FSM newly enabled | app (`update`) → pick → per chunk: flows (stale or new important flows) or data (when its section is stale) → … as fresh |
+| `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every important flow, and the data chunk |
+| `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → devreview → devfix → humanize → finish |
 | `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → humanize → finish |
 | `facts` | accepted upgrade, or template 3 with drift | app (`facts`) → finish |
 | `redraw` | accepted upgrade, same diagram mode | app and flows (`redraw`) at once → assemble → humanize → finish |
 | `restory` | accepted upgrade | flows (`story`) → assemble → humanize → finish |
 | `rehumanize` | accepted upgrade | humanize (whole User Guide) → finish |
 
-Template jobs come first, then update, redraw, restory, rehumanize. After every app of a repo finishes an accepted upgrade, `state.json`'s versions are set to the plugin's.
+Template jobs come first, then update, data, redraw, restory, rehumanize. When every app of a repo is done, `state.json → template_version` is the lowest app's; after an accepted upgrade the other versions are set to the plugin's.
+
+**Pick.** After the app agent: its questions for the dev (a real answer sends it back once, with the answers, to fix the inventory), then, for an app with more than 10 flows, which flows get a full section (fresh and regenerate; with a saved `flow_pick`, only new flows are asked about), whether to save the choice, and, with more than 10 flows to write in more than one group, whether to work in chunks (with the token estimate). Unattended: the agent's ranking, not saved, no chunks. `docs_tool.py flow-pick` makes the guides match.
+
+**Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (Opus, scoped to that chunk; the data chunk with its own focus) → fix → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Sync only takes `done` apps, so a guide that is part-way through its chunks is never synced.
+
+**Devreview.** After a chunk: the agents' questions, and with chunks (and always for the data chunk) the dev's review: approve, notes typed, or notes in `docs/.docgen/review/<app>-<chunk>.md`. Answers are saved to `docs/.docgen/answers/<app>.json`; notes and answers go to the doc-fixer (devfix) before the next chunk; the notes file is deleted after. Unattended: approved, questions left for later, both in the report.
+
+**Data.** The data agent lists the tables the app uses and the stored procedures it calls (`.work/data-<app>-tables.json`); the dev confirms the master and config tables and gives procedure sources or continues without; the agent writes `.work/data/<app>/`; `data-assemble` masks card numbers, merges `data` into the facts, places the section and sets the app's template to 5. No tables → no writer, a section that says so.
 
 **Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`, `regenerate` and `rehumanize`). An empty scope skips review, fix and humanizer.
 
@@ -103,6 +116,8 @@ Repos run **callees first**: a service another one calls is documented before it
 
 `--max-apps N` starts at most N apps that need work, in run order; apps already in progress count first. The rest are listed as not started.
 
+**The Data Guide.** At the end of a workspace run, `docs_tool.py data-guide` writes `<parent>/data-guide.md` from every service's `data` facts: one entry per table, every service that reads it, "Tidak konsisten" where they disagree. Each service's own `data-guide` section only points at it. It's rebuilt by every workspace run, never by a single-repo run, and it isn't in any repo: the report says where it is. Sync puts it on one page directly under the root URL, first, with its page kept in the workspace file.
+
 ## 8. The workspace file
 
 `<parent>/.app-docs-workspace.json`, not committed anywhere (the parent folder isn't a repo):
@@ -118,5 +133,6 @@ Repos run **callees first**: a service another one calls is documented before it
 
 - `repos`: in run order, rewritten on every run.
 - `calls`: guessed again on every run. To fix a wrong guess, edit it and set `"calls_source": "manual"`; the script then keeps it.
+- `docmost.pages.data-guide`: the Data Guide page (§7).
 - `docmost`: the sync calibration, shared by every repo synced to that Docmost, so only the first repo's sync calibrates (sync skill: one repo per conversation, in `repos` order). Each repo's `state.json` keeps its own copy and its own page URLs.
 - The run in progress is kept beside it in `.app-docs-run.json`; for a single repo, in `docs/.docgen/.work/run.json`.

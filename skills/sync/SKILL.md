@@ -19,7 +19,7 @@ Docmost community edition has no API keys or MCP here, so sync drives the Docmos
 ## 1. Which repo, and what changes
 
 1. `PIPE targets` from the folder the user is in. It lists the repos (callees first in a workspace) and, per app, the pages to create or update, links waiting for their target, orphans, and whether Docmost is calibrated. No page text: keep it that way.
-2. `REPO` is `next`. In a workspace, say which repo this conversation syncs, and which ones follow (`after`).
+2. `REPO` is `next`. In a workspace, say which repo this conversation syncs, and which ones follow (`after`). `next` can be the workspace folder itself (its entry has `workspace_page: true`): that is the Data Guide, one page directly under the root URL, synced first. It works like a repo with one page; its page and the calibration are kept in the workspace file, so there is nothing to commit for it.
    - `next` is null → "Docmost is up to date", and stop.
    - A repo with `skip` → mention it. With `error` (two files map to the same page) → tell the user to fix that repo's docs first (validate reports `anchor-duplicate`): syncing would overwrite one page with the other's text. `not_done` apps aren't synced; mention them.
 3. Root URL: a URL in the arguments → `TOOL sync-record --repo REPO --root-url <url>` (in a workspace it's saved for every repo). No URL and `root_url` is null → ask for the Docmost space or parent-page URL and stop until they answer.
@@ -105,7 +105,7 @@ After either one, run `TOOL sync-record --repo REPO --remove-key <key>`. If they
 
 Close the tab. Report pages created, updated, unchanged, failed (with reason), archived and deleted; links left as plain text (`links_pending`); the Docmost URL of each app page; the image method.
 
-`sync-record` changed `REPO`'s `docs/.docgen/state.json`, so remind the user to commit it. That's what lets the next sync, from any machine, update the same pages instead of creating duplicates.
+`sync-record` changed `REPO`'s `docs/.docgen/state.json` (for the Data Guide: the workspace file), so remind the user to commit it. That's what lets the next sync, from any machine, update the same pages instead of creating duplicates.
 
 Then run `PIPE targets` again and tell the user what's next:
 - Another repo has work (`next`) → "Start a **new conversation** and run `/app-docs:sync` again (from the parent folder, or inside `<next repo>`)". List the repos still to sync.

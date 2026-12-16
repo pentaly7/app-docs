@@ -3,7 +3,7 @@
 A Claude Code plugin that writes and maintains two documents for every app in a repository, or in every repository of a workspace folder:
 
 - **Dev Guide**: software-engineering English, with a GitLab permalink (`path:line`, pinned to the commit the text was written from) for every process. Sections: what the app is, structure, setup, startup, app flow, data flow, dev notes, glossary.
-- **User Guide** (for operators): titled in English, written in semiformal Bahasa Indonesia (no slang, no "Anda"/"kamu", tech terms in English), humanized with humanizer-indonesia as the last step, no code references. Sections: setup, cara aplikasi bekerja, app flow, data flow, troubleshooting, log message index, alerts and monitoring, owners and escalation, glossary.
+- **User Guide** (for operators): titled in English, written in semiformal Bahasa Indonesia (no slang, no "Anda"/"kamu", tech terms in English), humanized with humanizer-indonesia as the last step, no code references. Sections: setup, cara aplikasi bekerja, app flow, data flow, troubleshooting, log message index, alerts and monitoring, owners and escalation, a data guide (SQL to change master and config tables by hand), glossary.
 
 Docs are written to `/docs`, with every table and list rendered by script from one facts file per app, reviewed by a fresh-context "goldfish" agent (the Elephant-Goldfish pattern), and checked by a non-LLM validator. The User Guide is synced one-way to Docmost for operators; developers read the Dev Guide in GitLab.
 
@@ -50,7 +50,7 @@ claude plugin install app-docs@app-docs
 | Who | Model | Why |
 |---|---|---|
 | Your session (the orchestrator) for generate, update and sync | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
-| app-documenter, flow-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
+| app-documenter, flow-documenter, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
 | goldfish-reviewer | **Opus** | The quality check: a fresh reader comparing the docs with the code. Keep it on Opus. |
 
 The skill setting switches the model for the run's turn. If the final report's "Main session model" line says Opus anyway, run `/model sonnet` before the next run.
@@ -63,6 +63,24 @@ Pro has a usage limit per 5-hour window, and a big run (16 services in one works
 - Hitting the limit mid-run is safe. Run the same command again (in a new conversation is fine): finished agents' work is found on disk, and the run resumes at the step each app was at.
 - Check where tokens went: the report ends with spend per model since the run started (`docs_tool.py usage-spend`), and the main session's model.
 
+## Which flows, chunks, and your review
+
+An app with more than 10 flows (HTTP and gRPC endpoints, consumers, jobs, ISO 8583 MTI and processing codes) asks you which get a full section with steps, diagrams and review. The rest stay rows of the flow index.
+- **Plugin's pick:** ranked by risk (money, writes, external calls, batch jobs). **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
+- **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
+- **Chunks:** with more than 10 flows to write, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed by Opus and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
+- **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
+
+## The data guide
+
+Operators who add a product or change a routing row by hand get a section for it: **Panduan Ubah Data Manual**.
+- The data agent finds the tables the app reads but never writes (master and config data) and the stored procedures it calls. You confirm the tables. For each procedure, give its source (a path, or paste it; it's read for this run and never kept), or continue without it.
+- Per table: columns (from the DDL when the repo has it, else from the code, unsure types marked "(asumsi)"), the key, value meanings, who reads it, what makes the app see a change (restart, reload, cache time), and SQL to **add, modify, delete and deactivate** a row. Each change comes with a check before, one transaction, a check after, and a rollback.
+- Secret columns (ZPK, ZMK, passwords) never get a value or SQL: the guide points to the key process. Card numbers are shown masked (first 6, last 4) everywhere, and the validator fails any that isn't.
+- The validator also fails SQL that names a table or column not in the code or the repo's `.sql` files, a change to an existing row that doesn't target it by its key, and a missing rollback.
+- Values the code doesn't explain get a placeholder: fill them in `docs/.docgen/facts/<app>.json → manual.values`.
+- In a workspace, all services share **one Data Guide** page (`<parent>/data-guide.md`, synced first): a table several services use appears once, with what each needs after a change, and a "Tidak konsisten" note where they disagree.
+
 ## Workspaces
 
 Run generate, update or sync from a folder that isn't a repo, and every git repo one or two folders below it is part of the run: `parent/svc-a/`, `parent/group/svc-b/`. A repo's own nested clones and submodules aren't separate repos, and `vendor/`, `node_modules/` and similar folders are skipped. Each repo keeps its own `docs/`.
@@ -71,6 +89,7 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 - **Links between services:** in the markdown, a GitLab link to the other repo's guide (it works in GitLab). Sync turns a User Guide link into the other service's Docmost page once that page exists, and plain text until then.
 - **Questions once:** uncommitted changes, upgrades and the like are asked once for the whole run, not per repo.
 - **Sync one repo per conversation:** every browser call re-sends the whole conversation, so each repo gets a new one. Run `/app-docs:sync` from the parent folder and it picks the next repo (callees first); at the end it tells you which repo is next. A link that waits for a later repo resolves when its repo is synced again.
+- **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one page directly under the root URL.
 - **One calibration:** the first sync calibrates Docmost and the workspace file keeps it for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
 - A colleague who runs the plugin in their single repo gets a normal single-repo run; links already written stay as they are.
 
@@ -80,12 +99,16 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 generate/update (your session, on Sonnet) → pipeline.py start / done / next → one action at a time
   pipeline.py: meta, migrate, drift, upgrade plan, questions (once per run), jobs per app, 3 agents at a time,
                every script step between agents, checks on each agent's output, resume, the report
-  └─ per app, per job (fresh, update, extend, facts, redraw, restory, rehumanize)
+  └─ per app, per job (fresh, update, data, extend, facts, redraw, restory, rehumanize)
        app-documenter (Sonnet)        → app-level sections, facts file, flow inventory, app diagrams
-       flow-documenter (Sonnet) × N   → one per group of flows sharing code: sections, diagrams, story, flow facts
-       assemble / render              → fragments into the guides; every table and list rendered from the facts
-       goldfish-reviewer (Opus)       → fresh context: Dev Guide, facts and the User Guide-only sections vs. code
-       doc-fixer (Sonnet)             → applies findings, reading only the code lines each one cites
+       pick                           → you: its questions, which flows get a full section, chunks
+       per chunk (one flow group, all flows, or the data guide):
+         flow-documenter (Sonnet) × N → one per group of flows sharing code: sections, diagrams, story, flow facts
+         data-documenter (Sonnet)     → (data chunk) tables → you confirm them → the data facts
+         assemble / render            → fragments into the guides; every table and list rendered from the facts
+         goldfish-reviewer (Opus)     → fresh context: the chunk's sections vs. code
+         doc-fixer (Sonnet)           → applies findings, reading only the code lines each one cites
+         devreview / devfix           → you: questions, and with chunks (always for data) your review; notes applied
        operator-humanizer (Sonnet)    → humanizer-indonesia on the User Guide sections changed in this run
        facts-diff                     → the humanizer may not change a number, name or status code
        stamp / validate               → per-section provenance; non-LLM checks, reported not blocking
@@ -104,6 +127,7 @@ docs/
 ├── .docgen/state.json            # apps, stages, Docmost page map — commit it
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
+├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
 └── <app>/dev-guide.md, operator-guide.md, diagrams/
     (or dev/ and operator/ folders when split: >50 endpoints, >10 FE pages, or >10 apps in the repo)
 ```
@@ -133,6 +157,14 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.0.1 (to 3.1.0)
+
+Template 5. Nothing is redone, and nothing is asked: the next `generate` or `update` adds the data guide to every documented app (template 4) as a `data` job, and asks you only to confirm each app's tables. Apps still at template 3 get it with the upgrade, when you accept that.
+- **Finish 3.0 runs first** if you can. A 3.0 job cut off mid-way resumes without the new steps (no pick, no chunks, no data chunk); its app gets the data guide in the next run.
+- **Flow pick and chunks** start with the next fresh or regenerate of an app with more than 10 flows. Agents now put every flow in a group (at most 8), so older docs get groups when an app is next updated.
+- **Validator:** new failures `pan-unmasked` (card numbers in guides, facts or diagrams), and `data-*` for the data guide. Run `python3 shared/scripts/docs_tool.py pan-check docs/` to check existing docs for card numbers now.
+- **Sync:** in a workspace, the first conversation syncs the new Data Guide page.
 
 ### From 2.10.3 (to 3.0.0)
 
