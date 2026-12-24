@@ -102,42 +102,6 @@ class RunFixes(unittest.TestCase):
         self.assertIn("1 fact(s)", mismatches[0])
         self.assertIn("504", mismatches[0])
 
-    def test_diagram_uploaded_once_then_linked(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        svg = self.repo.path / "docs/pay/diagrams/create.flow.drawio.svg"
-        svg.parent.mkdir(parents=True, exist_ok=True)
-        svg.write_text("<svg/>")
-        op = self.repo.path / "docs/pay/operator-guide.md"
-        op.write_text(op.read_text().replace("Data diperiksa.", "![Create: flowchart](diagrams/create.flow.drawio.svg)\n\nData diperiksa."))
-        plan = self.tool("sync-plan")
-        page = next(p for p in plan["pages"] if p["key"] == "pay")
-        self.assertEqual(len(page["images"]), 1)
-        subprocess.run([sys.executable, str(TOOL), "sync-record", "--repo", str(self.repo.path), "--key", "pay",
-                        "--url", "https://docmost.example.com/p/pay", "--image-urls", json.dumps(["/files/abc/create.flow.drawio.svg"])],
-                       check=True, capture_output=True)
-        page = next(p for p in self.tool("sync-plan")["pages"] if p["key"] == "pay")
-        self.assertEqual(page["images"], [], "uploaded once, linked from then on")
-        self.assertEqual(page["images_linked"], 1)
-        self.assertIn("![create.flow.drawio](/files/abc/create.flow.drawio.svg)", Path(page["prepared_file"]).read_text())
-        subprocess.run([sys.executable, str(TOOL), "sync-record", "--repo", str(self.repo.path), "--remove-key", "pay"],
-                       check=True, capture_output=True)
-        page = next(p for p in self.tool("sync-plan")["pages"] if p["key"] == "pay")
-        self.assertEqual(len(page["images"]), 1, "its page is gone, so upload again")
-
-    def test_light_docmost_gets_light_copies_and_the_repo_stays_adaptive(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        svg = self.repo.path / "docs/pay/diagrams/create.flow.drawio.svg"
-        svg.parent.mkdir(parents=True, exist_ok=True)
-        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="#DAE8FC"/></svg>')
-        self.tool("svg-theme", code=0)
-        op = self.repo.path / "docs/pay/operator-guide.md"
-        op.write_text(op.read_text().replace("Data diperiksa.", "![Create: flowchart](diagrams/create.flow.drawio.svg)\n\nData diperiksa."))
-        self.tool("sync-record", "--diagram-theme", "light", code=0)
-        self.assertIn('data-mode="adaptive"', self.tool("svg-theme", code=0) and svg.read_text(), "svg-theme ignores Docmost")
-        upload = Path(next(p for p in self.tool("sync-plan")["pages"] if p["key"] == "pay")["images"][0]["path"])
-        self.assertNotEqual(upload, svg)
-        self.assertIn('data-mode="light"', upload.read_text())
-        self.assertIn('data-mode="adaptive"', svg.read_text())
 
 if __name__ == "__main__":
     unittest.main()

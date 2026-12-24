@@ -7,8 +7,6 @@ Subcommands (all print JSON to stdout):
   author      original author of a line range (oldest commit touching it)
   drift       which documented sections are stale since their commit
   validate    non-LLM checks of one app's docs against conventions.md
-  sync-plan   Docmost page plan: prepared markdown, hashes, what changed
-  sync-record record one synced Docmost page in state.json
   svg-theme   apply the light/dark diagram palette to every .drawio.svg
   migrate     bring existing docs up to the current conventions (idempotent)
   readme-plan what /app-docs:readme needs per app: guides, verified commit vs HEAD, owners, links
@@ -31,7 +29,6 @@ Subcommands (all print JSON to stdout):
   owners      owners and escalation target for one app (CODEOWNERS, else git history)
   upgrade-plan  what a plugin upgrade would redo, with a rough token estimate
   skill-pin   record the version of an outside skill (humanizer, draw.io) and report changes
-  clip        put a file (or its text) on the OS clipboard for sync
 
 Exit codes: 0 ok, 1 validation failures found, 2 usage/environment error.
 """
@@ -2071,56 +2068,6 @@ def cmd_skill_pin(args):
     emit({"name": args.name, "pin": pin, "previous": previous, "changed": previous is not None and previous != pin})
 
 
-def _clip_file_ref(path):
-    """Put the file itself (not its text) on the clipboard, like copying it in a file manager."""
-    path = str(Path(path).resolve())
-    if sys.platform == "darwin" and shutil.which("osascript"):
-        cmd = ["osascript", "-e", 'set the clipboard to (POSIX file "%s")' % path.replace('"', '\\"')]
-    elif shutil.which("powershell.exe"):
-        win = subprocess.run(["wslpath", "-w", path], capture_output=True, text=True).stdout.strip() if shutil.which("wslpath") else path
-        cmd = ["powershell.exe", "-NoProfile", "-Command", "Set-Clipboard -LiteralPath '%s'" % win.replace("'", "''")]
-    elif shutil.which("xclip"):
-        cmd = None
-        proc = subprocess.run(["xclip", "-selection", "clipboard", "-t", "text/uri-list"], input="file://%s\n" % path, text=True,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-        emit({"ok": proc.returncode == 0, "tool": "xclip"}, 0 if proc.returncode == 0 else 2)
-    else:
-        emit({"error": "no tool to put a file on the clipboard (osascript, powershell or xclip)"}, 2)
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    emit({"ok": proc.returncode == 0, "tool": cmd[0], "stderr": proc.stderr.strip()[:200]}, 0 if proc.returncode == 0 else 2)
-
-
-def cmd_clip(args):
-    """Put a file's text on the OS clipboard, so page content goes to the browser without passing through the model."""
-    if args.file_ref:
-        _clip_file_ref(args.file)
-    text = Path(args.file).read_text(encoding="utf-8")
-    candidates = []
-    if sys.platform == "darwin":
-        candidates.append(["pbcopy"])
-    if shutil.which("powershell.exe") or sys.platform.startswith("win"):
-        path = args.file
-        if shutil.which("wslpath"):
-            path = subprocess.run(["wslpath", "-w", args.file], capture_output=True, text=True).stdout.strip()
-        candidates.append(["powershell.exe", "-NoProfile", "-Command",
-                           "Set-Clipboard -Value (Get-Content -Raw -Encoding UTF8 -LiteralPath '%s')" % path.replace("'", "''")])
-    candidates += [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
-    for cmd in candidates:
-        if not shutil.which(cmd[0]):
-            continue
-        feed = None if cmd[0] == "powershell.exe" else text.encode("utf-8")
-        # xclip and xsel leave a background process holding the clipboard: don't wait on its pipes.
-        # pbcopy decodes by locale, so force UTF-8 or arrows and dots come out garbled.
-        env = dict(os.environ, LC_CTYPE="UTF-8") if cmd[0] == "pbcopy" else None
-        try:
-            proc = subprocess.run(cmd, input=feed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=10)
-        except subprocess.TimeoutExpired:
-            continue
-        if proc.returncode == 0:
-            emit({"ok": True, "tool": cmd[0], "chars": len(text)})
-    emit({"error": "no clipboard tool found (pbcopy, powershell, wl-copy, xclip or xsel)"}, 2)
-
-
 # ---------------------------------------------------------------- svg-theme
 
 LIGHT_DARK_RE = re.compile(r"light-dark\(\s*((?:[^(),]|\([^()]*\))+?)\s*,\s*((?:[^(),]|\([^()]*\))+?)\s*\)")
@@ -2173,8 +2120,6 @@ def cmd_svg_theme(args):
     repo = Path(args.repo).resolve()
     state_path = repo / DOCS_DIR / ".docgen" / "state.json"
     state = load_json(state_path) if state_path.exists() else {}
-    # The files in docs/ stay adaptive: GitLab shows them too. A Docmost that needs always-light gets
-    # light copies made at sync time (sync-plan), so the repo never depends on one viewer's quirks.
     mode = args.mode or "adaptive"
     apps = [args.app] if args.app else sorted(state.get("apps", {}))
     done = []
@@ -2287,13 +2232,14 @@ def cmd_migrate(args):
                 pages[new] = pages.pop(old)
                 report["page_keys"][old] = new
         # 3.0: the Dev Guide lives in GitLab only. Forget its pages without asking; nothing in Docmost is touched.
-        images = state.get("docmost", {}).get("images", {})
         for key in [k for k in list(pages) if k == "%s/dev" % app_id or k.startswith("%s/dev/" % app_id)]:
             pages.pop(key)
             report["dev_pages_dropped"] = report.get("dev_pages_dropped", 0) + 1
-            for digest in [h for h, v in images.items() if v.get("page") == key]:
-                images.pop(digest)
-    if report["page_keys"] or report.get("dev_pages_dropped"):
+    # 3.2: sync uses Docmost's HTTP endpoints; what the browser sync had calibrated means nothing now
+    stale = [k for k in ("method", "image_method", "diagram_theme", "list_numbers", "image_reuse", "images") if k in state.get("docmost", {})]
+    for key in stale:
+        state["docmost"].pop(key)
+    if report["page_keys"] or report.get("dev_pages_dropped") or stale:
         save_json(state_path, state)
     emit(report)
 
@@ -2436,116 +2382,45 @@ def _readme_plan(repo):
 
 # ---------------------------------------------------------------- sync
 
-NUMBERED_ITEM_RE = re.compile(r"^(\s*)(\d+)\.\s+")
-
-
-def _image_hash(path):
-    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).is_file() else None
-
-
 MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
 
 
-def _upload_copy(image, theme, work):
-    """The file to upload for one diagram: the repo's own, or a light copy when Docmost's toggle doesn't reach images."""
-    if theme != "light" or not image.name.endswith(".drawio.svg") or not image.is_file():
-        return image
-    copy = work / "images" / image.name
-    copy.parent.mkdir(parents=True, exist_ok=True)
-    copy.write_text(apply_theme(image.read_text(encoding="utf-8"), "light"), encoding="utf-8")
-    return copy
-
-
-def _prepare_markdown(path, bold_numbers=False, uploaded=None, theme="adaptive", work=None, links=None):
-    """Strip docgen anchors and the H1; swap drawio images for upload placeholders, or, when the same
-    file was already uploaded to Docmost (`uploaded`: content hash → url), for a link to that upload.
+def _prepare_markdown(path, links):
+    """A guide file as Docmost should get it: without docgen markers and the H1 (Docmost shows the page title
+    separately). A diagram's target becomes the file's content hash, so the text changes when the diagram does.
     `links(target, source)` turns a markdown link target into a Docmost URL, "" for plain text, or None to leave it.
-    Returns (text, [abs image paths to upload], [(name, hash)] of every image in page order, links left as text)."""
-    images, order = [], []
-    out = []
-    pending = []
-    title_dropped = False
-    in_fence = False
+    Returns (text, {hash: diagram file}, [missing diagram files], [links left as text])."""
+    diagrams, missing, pending, out = {}, [], [], []
+    title_dropped = in_fence = False
+
+    def swap(match):
+        svg = (Path(path).parent / match.group(1)).resolve()
+        if not svg.is_file():
+            missing.append(match.group(1))
+            return match.group(0)
+        digest = "sha256:" + hashlib.sha256(svg.read_bytes()).hexdigest()
+        diagrams[digest] = svg
+        return "%s(%s)" % (match.group(0)[:-len(match.group(1)) - 2], digest)
+
+    def link(match):
+        url = links(match.group(2), Path(path))
+        if url is None:
+            return match.group(0)
+        if url == "":
+            pending.append(match.group(2))
+            return match.group(1)
+        return "[%s](%s)" % (match.group(1), url)
+
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
-        if bold_numbers and not in_fence:
-            # Docmost renumbered lists from 1 at calibration: keep arrow numbers as plain bold text
-            line = NUMBERED_ITEM_RE.sub(lambda m: "%s**%s.** " % (m.group(1), m.group(2)), line)
         if ANCHOR_RE.match(line.strip()) or re.match(r"^<!--\s*/?(docgen:(render|flow)|app-docs:keep)\b", line.strip()):
             continue
         if not title_dropped and line.startswith("# "):
-            title_dropped = True  # Docmost shows the page title separately
+            title_dropped = True
             continue
-
-        def swap(match):
-            image = _upload_copy((Path(path).parent / match.group(1)).resolve(), theme, work)
-            digest = _image_hash(image)
-            order.append((image.name, digest))
-            if uploaded and digest in uploaded:
-                return "![%s](%s)" % (image.stem, uploaded[digest]["url"])
-            images.append(str(image))
-            return "[[diagram:%s]]" % image.name
-
-        def link(match):
-            url = links(match.group(2), Path(path)) if links else None
-            if url is None:
-                return match.group(0)
-            if url == "":
-                pending.append(match.group(2))
-                return match.group(1)
-            return "[%s](%s)" % (match.group(1), url)
-        line = IMAGE_RE.sub(swap, line)
-        out.append(line if in_fence else MD_LINK_RE.sub(link, line))
-    return "\n".join(out).strip() + "\n", images, order, pending
-
-
-PASTE_JS = r"""(async () => {
-  // Generated by docs_tool.py sync-plan. Replaces the page title and body of the open Docmost page.
-  const title = %(title)s;
-  const markdown = %(markdown)s;
-  const images = %(images)s;
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const paste = (el, dt) => el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
-  const editors = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  if (editors.length < 2) return JSON.stringify({ok: false, error: 'expected title + body editors, found ' + editors.length});
-  const [titleEl, body] = [editors[0], editors[editors.length - 1]];
-  titleEl.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, title);
-  await sleep(300);
-  body.focus(); document.execCommand('selectAll');
-  const text = new DataTransfer(); text.setData('text/plain', markdown); paste(body, text);
-  await sleep(1500);
-  const report = [];
-  for (const img of images) {
-    const token = '[[diagram:' + img.name + ']]';
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-    let node = null, hit = -1;
-    while ((node = walker.nextNode()) && (hit = node.textContent.indexOf(token)) < 0) {}
-    if (!node) { report.push(img.name + ': placeholder not found'); continue; }
-    const range = document.createRange(); range.setStart(node, hit); range.setEnd(node, hit + token.length);
-    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
-    await sleep(200); document.execCommand('delete');
-    const bytes = Uint8Array.from(atob(img.b64), c => c.charCodeAt(0));
-    const files = new DataTransfer(); files.items.add(new File([bytes], img.name, {type: img.mime})); paste(body, files);
-    await sleep(3000);
-    report.push(img.name + ': pasted');
-  }
-  const out = body.innerText;
-  return JSON.stringify({ok: true, body_chars: out.length,
-    literal_markdown: /^(#{1,6} |\|\s*-{3})/m.test(out),
-    leftover_placeholders: (out.match(/\[\[diagram:/g) || []).length,
-    images: report, img_elements: body.querySelectorAll('img').length});
-})()
-"""
-
-
-def _paste_js(title, text, images):
-    import base64
-    payload = [{"name": Path(i).name, "mime": "image/svg+xml",
-                "b64": base64.b64encode(Path(i).read_bytes()).decode()} for i in images if Path(i).is_file()]
-    return PASTE_JS % {"title": json.dumps(title, ensure_ascii=False),
-                       "markdown": json.dumps(text, ensure_ascii=False),
-                       "images": json.dumps(payload)}
+        out.append(line if in_fence else MD_LINK_RE.sub(link, IMAGE_RE.sub(swap, line)))
+    return "\n".join(out).strip() + "\n", diagrams, missing, pending
 
 
 def _title(path, fallback):
@@ -2578,90 +2453,9 @@ def _subpage_title(title, app_name):
     return title
 
 
-PREPARE_JS = r"""(() => {
-  // Sets the page title, then focuses the body and selects all of it, ready for a clipboard paste.
-  const title = %(title)s;
-  const eds = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  if (eds.length < 2) return JSON.stringify({ok: false, error: 'expected title + body editors, found ' + eds.length});
-  const [t, b] = [eds[0], eds[eds.length - 1]];
-  t.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, title);
-  b.focus(); document.execCommand('selectAll');
-  return JSON.stringify({ok: true});
-})()
-"""
-
-IMAGES_JS = r"""(() => {
-  // Lists the image addresses in the page body, in order, for sync-record --image-urls.
-  const eds = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  const body = eds[eds.length - 1];
-  return JSON.stringify([...body.querySelectorAll('img')].map(i => i.getAttribute('src')));
-})()
-"""
-
-CHECK_JS = r"""(() => {
-  // Reports what the open page body holds, so sync can confirm instead of waiting on timers.
-  const expect = %(expect)s;
-  const eds = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  const body = eds[eds.length - 1];
-  if (!body) return JSON.stringify({ok: false, error: 'no editor'});
-  const text = body.innerText;
-  const imgs = [...body.querySelectorAll('img')];
-  const uploaded = imgs.filter(i => /^https?:|^\//.test(i.getAttribute('src') || '') && !/^blob:|^data:/.test(i.src)).length;
-  const headings = body.querySelectorAll('h1,h2,h3,h4,h5,h6').length;
-  const lists = body.querySelectorAll('ol').length;
-  const placeholders = (text.match(/\[\[diagram:/g) || []).length;
-  const literal = /^(#{1,6} |\|\s*-{3})/m.test(text);
-  const ok = !literal && placeholders <= expect.placeholders_left && uploaded >= expect.images && headings >= expect.headings;
-  return JSON.stringify({ok, body_chars: text.length, headings, ordered_lists: lists, images_uploaded: uploaded,
-                         images_total: imgs.length, placeholders, literal_markdown: literal, title: (eds[0] || {}).innerText});
-})()
-"""
-
-PLACE_JS = r"""(() => {
-  // Selects and deletes one diagram placeholder, leaving the cursor where the image goes.
-  const token = %(token)s;
-  const eds = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  const body = eds[eds.length - 1];
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  let node = null, hit = -1;
-  while ((node = walker.nextNode()) && (hit = node.textContent.indexOf(token)) < 0) {}
-  if (!node) return JSON.stringify({ok: false, error: 'placeholder not found'});
-  body.focus();
-  const range = document.createRange(); range.setStart(node, hit); range.setEnd(node, hit + token.length);
-  const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
-  document.execCommand('delete');
-  return JSON.stringify({ok: true});
-})()
-"""
-
-IMAGE_JS = r"""(() => {
-  // Fallback only: pastes one image from base64 at the cursor (used when clipboard and file upload don't work).
-  const img = %(image)s;
-  const eds = [...document.querySelectorAll('.ProseMirror[contenteditable="true"]')];
-  const body = eds[eds.length - 1];
-  const bytes = Uint8Array.from(atob(img.b64), c => c.charCodeAt(0));
-  const files = new DataTransfer(); files.items.add(new File([bytes], img.name, {type: img.mime}));
-  body.dispatchEvent(new ClipboardEvent('paste', {clipboardData: files, bubbles: true, cancelable: true}));
-  return JSON.stringify({ok: true});
-})()
-"""
-
-
-def _heading_count(markdown):
-    count, in_fence = 0, False
-    for line in markdown.splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-        elif not in_fence and re.match(r"^#{1,6} ", line):
-            count += 1
-    return count
-
-
 # ---------------------------------------------------------------- workspace (several repos in one parent folder)
 
 WORKSPACE_FILE = ".app-docs-workspace.json"
-# Docmost facts that are the same for every repo synced to one Docmost: calibrated once per workspace
-CALIBRATION_KEYS = ("root_url", "method", "image_method", "diagram_theme", "list_numbers", "image_reuse")
 
 
 def find_workspace(repo):
@@ -2674,17 +2468,6 @@ def find_workspace(repo):
             if any((folder / r["path"]).resolve() == repo for r in workspace.get("repos", [])):
                 return folder, workspace
     return None, None
-
-
-def docmost_settings(repo, state):
-    """The repo's Docmost settings. Inside a workspace, the workspace's calibration wins: it's the latest one
-    for that Docmost, while a repo keeps whatever was true when it was last synced."""
-    settings = dict(state.get("docmost", {}))
-    _, workspace = find_workspace(repo)
-    for key in CALIBRATION_KEYS:
-        if (workspace or {}).get("docmost", {}).get(key) is not None:
-            settings[key] = workspace["docmost"][key]
-    return settings
 
 
 def _op_pages(repo, state):
@@ -2758,140 +2541,93 @@ def _link_resolver(repo):
     return resolve
 
 
-def _sync_source(path):
-    """(state, pages, work folder, save) for what sync works on: a repo (its state.json and its User Guide
-    pages) or a workspace folder, whose one page is the Data Guide; the folder isn't a repo, so its
-    Docmost page and calibration are kept in the workspace file."""
-    path = Path(path).resolve()
-    state_file = path / DOCS_DIR / ".docgen" / "state.json"
-    if not state_file.exists() and (path / WORKSPACE_FILE).is_file():
-        workspace = load_json(path / WORKSPACE_FILE)
-        guide = path / "data-guide.md"
+class SyncSource:
+    """What sync publishes from one folder, and what it remembers about it. The folder is a repo (its User Guides;
+    state.json) or a workspace folder (its one Data Guide page; the workspace file, since the folder isn't a repo)."""
 
-        def save_workspace(state):
-            workspace["docmost"] = state["docmost"]
-            save_json(path / WORKSPACE_FILE, workspace)
-        return ({"docmost": workspace.get("docmost", {})}, [("data-guide", None, "Data Guide", guide)] if guide.is_file() else [],
-                path / ".app-docs-work" / "sync", save_workspace)
-    state = load_json(state_file)
-    return state, _op_pages(path, state), path / DOCS_DIR / ".docgen" / ".work" / "sync", lambda s: save_json(state_file, s)
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+        self.name = self.path.name
+        self.file = self.path / DOCS_DIR / ".docgen" / "state.json"
+        self.in_git = self.file.exists()
+        if not self.in_git:
+            self.file = self.path / WORKSPACE_FILE
+        self.recorded = False       # did this run record a page?
 
+    @property
+    def root_url(self):
+        """The Docmost space or parent page. In a workspace, the workspace's value wins: it's the latest one."""
+        shared = (find_workspace(self.path)[1] or {}).get("docmost", {}).get("root_url")
+        return shared or self._docmost().get("root_url")
 
-def cmd_sync_plan(args):
-    repo = Path(args.repo).resolve()
-    state, source_pages, work, _ = _sync_source(repo)
-    docmost = docmost_settings(repo, state)
-    synced = docmost.get("pages", {})
-    bold_numbers = docmost.get("list_numbers") == "bold"
-    theme = docmost.get("diagram_theme") or "adaptive"
-    # an image uploaded once (on any page) is linked from every other page, unless calibration found that broken
-    uploaded = {} if docmost.get("image_reuse") == "off" else docmost.get("images", {})
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    links = _link_resolver(repo)
-    pages = []
+    def set_root_url(self, url):
+        def change(docmost):
+            docmost["root_url"] = url
+        self._update(self.file, change)
+        folder, _ = find_workspace(self.path)
+        if folder:
+            self._update(folder / WORKSPACE_FILE, change)
 
-    def add(key, parent, title, source=None):
-        text, images, order, pending = _prepare_markdown(source, bold_numbers, uploaded, theme, work, links) if source else ("", [], [], [])
-        # Title is part of the hash, so a renamed page is re-synced even when its body didn't change.
-        # Resolved links are in the text, so a page whose link target got synced since is re-synced too.
-        digest = hashlib.sha256((title + "\n" + text).encode())
-        for image in images:
-            digest.update(Path(image).read_bytes() if Path(image).is_file() else b"missing")
-        base = work / key.replace("/", "__").replace(":", "_")
-        prepared = base.with_suffix(".md")
-        prepared.write_text(text, encoding="utf-8")
-        files = {"prepared_file": str(prepared)}
-        for name, template, values in (("prepare_js", PREPARE_JS, {"title": json.dumps(title, ensure_ascii=False)}),
-                                       ("check_js", CHECK_JS, {"expect": json.dumps({"images": len(images), "placeholders_left": 0,
-                                                                                    "headings": _heading_count(text)})}),
-                                       ("images_js", IMAGES_JS, {}),
-                                       ("paste_js", None, None), ("paste_text_js", None, None)):
-            path = base.with_suffix("." + name.replace("_", "."))
-            body = _paste_js(title, text, images if name == "paste_js" else []) if template is None else (template % values if values else template)
-            path.write_text(body, encoding="utf-8")
-            files[name] = str(path)
-        (base.parent / (base.name + ".order.json")).write_text(json.dumps(order), encoding="utf-8")
-        image_list = []
-        for n, image in enumerate(images, start=1):
-            name = Path(image).name
-            place = base.with_suffix(".place%d.js" % n)
-            place.write_text(PLACE_JS % {"token": json.dumps("[[diagram:%s]]" % name)}, encoding="utf-8")
-            entry = {"name": name, "path": image, "place_js": str(place)}
-            if Path(image).is_file():
-                fallback = base.with_suffix(".image%d.js" % n)
-                fallback.write_text(IMAGE_JS % {"image": json.dumps({"name": name, "mime": "image/svg+xml",
-                                    "b64": base64.b64encode(Path(image).read_bytes()).decode()})}, encoding="utf-8")
-                entry["image_js"] = str(fallback)
-            image_list.append(entry)
-        entry = {"key": key, "parent": parent, "title": title, "existing_url": synced.get(key, {}).get("url"),
-                 "container": source is None, "images": image_list, "images_linked": len(order) - len(images),
-                 "links_pending": pending, "content_hash": "sha256:" + digest.hexdigest()}
-        entry.update(files)
-        entry["changed"] = synced.get(key, {}).get("content_hash") != entry["content_hash"]
-        pages.append(entry)
+    def pages(self):
+        """Every page, parents first. `changed`: its title, text, links or diagrams differ from what was published.
+        Raises ValueError when two files map to the same page."""
+        known = self._docmost().get("pages", {})
+        links = _link_resolver(self.path)
+        out = []
+        for key, parent, title, guide in self._guides():
+            text, diagrams, missing, pending = _prepare_markdown(guide, links) if guide else ("", {}, [], [])
+            page = known.get(key, {})
+            digest = "sha256:" + hashlib.sha256((title + "\n" + text).encode()).hexdigest()
+            out.append({"key": key, "title": title, "url": page.get("url"), "parent": parent,
+                        "parent_url": known.get(parent, {}).get("url") if parent else None,
+                        "markdown": text, "diagrams": diagrams, "missing_diagrams": missing, "uploads": page.get("uploads", {}),
+                        "links_pending": pending, "content_hash": digest, "changed": page.get("content_hash") != digest})
+        keys = [p["key"] for p in out]
+        duplicates = sorted({k for k in keys if keys.count(k) > 1})
+        if duplicates:
+            raise ValueError("two files map to the same Docmost page (same first section anchor): %s. Fix the docs "
+                             "(validate reports anchor-duplicate) before syncing" % ", ".join(duplicates))
+        return out
 
-    for key, parent, title, source in source_pages:
-        add(key, parent, title, source)
-    keys = [p["key"] for p in pages]
-    duplicates = sorted({k for k in keys if keys.count(k) > 1})
-    if duplicates:
-        emit({"error": "two files map to the same Docmost page (same first section anchor): %s. Fix the docs (validate reports anchor-duplicate) before syncing." % ", ".join(duplicates)}, 2)
-    planned = {key for key, _, _, _ in source_pages}
-    orphans = [{"key": k, "url": v.get("url")} for k, v in sorted(synced.items()) if k not in planned and v.get("url")]
-    emit({"root_url": docmost.get("root_url"),
-          "method": docmost.get("method"),
-          "image_method": docmost.get("image_method"),
-          "diagram_theme": theme,
-          "list_numbers": docmost.get("list_numbers"),
-          "image_reuse": docmost.get("image_reuse"),
-          "pages": pages,
-          "to_sync": sum(1 for p in pages if p["changed"]),
-          "links_pending": sum(len(p["links_pending"]) for p in pages),
-          "orphans": orphans})
+    def orphans(self):
+        """{key: URL} of published pages that have no document any more."""
+        planned = {key for key, _, _, _ in self._guides()}
+        return {k: v["url"] for k, v in sorted(self._docmost().get("pages", {}).items()) if k not in planned and v.get("url")}
 
+    def record(self, page, url, uploads, published=True):
+        """Remember a page's URL and its uploaded diagrams ({hash: address}); `published` also marks its text as sent."""
+        def change(docmost):
+            entry = docmost.setdefault("pages", {}).setdefault(page["key"], {})
+            entry.update(url=url, uploads=uploads)
+            if published:
+                entry["content_hash"] = page["content_hash"]
+                entry["synced_sha"] = git(self.path, "rev-parse", "HEAD", check=False).strip() or None   # none for the workspace page
+                entry["synced_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        self._update(self.file, change)
+        self.recorded = True
 
-def cmd_sync_record(args):
-    repo = Path(args.repo).resolve()
-    state, _, work, save = _sync_source(repo)
-    docmost = state.setdefault("docmost", {})
-    calibration = {}
-    for key in CALIBRATION_KEYS:
-        value = getattr(args, key)
-        if value:
-            docmost[key] = calibration[key] = value
-    if args.image_reuse == "off":
-        docmost.pop("images", None)
-    if calibration:
-        # the same Docmost serves every repo of a workspace: the next repo starts calibrated
-        folder, workspace = find_workspace(repo)
-        if workspace is not None:
-            workspace.setdefault("docmost", {}).update(calibration)
-            save_json(folder / WORKSPACE_FILE, workspace)
-    if args.remove_key:
-        docmost.setdefault("pages", {}).pop(args.remove_key, None)
-        # images uploaded on that page go with it: the next page that needs them uploads them again
-        docmost["images"] = {h: v for h, v in docmost.get("images", {}).items() if v.get("page") != args.remove_key}
-    if args.key and args.image_urls:
-        order_file = work / (args.key.replace("/", "__").replace(":", "_") + ".order.json")
-        order = json.loads(order_file.read_text()) if order_file.exists() else []
-        urls = json.loads(args.image_urls)
-        if len(urls) == len(order):
-            for (name, digest), url in zip(order, urls):
-                if digest and url and not url.startswith(("blob:", "data:")) and digest not in docmost.get("images", {}):
-                    docmost.setdefault("images", {})[digest] = {"url": url, "page": args.key, "name": name}
-        else:
-            print(json.dumps({"warning": "page has %d images, plan has %d: image addresses not recorded" % (len(urls), len(order))}))
-    if args.key and not args.remove_key:
-        page = docmost.setdefault("pages", {}).setdefault(args.key, {})
-        if args.url:
-            page["url"] = args.url
-        if args.content_hash:
-            page["content_hash"] = args.content_hash
-        page["synced_sha"] = git(repo, "rev-parse", "HEAD", check=False).strip() or None   # none for the workspace page
-        page["synced_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    save(state)
-    emit({"ok": True})
+    def forget(self, key):
+        self._update(self.file, lambda docmost: docmost.get("pages", {}).pop(key, None))
+        self.recorded = True
+
+    def unfinished_apps(self):
+        """Apps whose docs aren't done: their pages aren't published."""
+        return sorted(a for a, v in load_json(self.file).get("apps", {}).items() if v.get("stage") != "done")
+
+    def _guides(self):
+        if self.in_git:
+            return _op_pages(self.path, load_json(self.file))
+        guide = self.path / "data-guide.md"
+        return [("data-guide", None, "Data Guide", guide)] if guide.is_file() else []
+
+    def _docmost(self):
+        return load_json(self.file).get("docmost", {})
+
+    @staticmethod
+    def _update(path, change):
+        state = load_json(path)     # read again: a workspace file is shared by several sources
+        change(state.setdefault("docmost", {}))
+        save_json(path, state)
 
 
 # ---------------------------------------------------------------- main
@@ -2899,7 +2635,7 @@ def cmd_sync_record(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("meta", "detect", "drift", "sync-plan", "migrate", "readme-plan", "upgrade-plan", "data-guide"):
+    for name in ("meta", "detect", "drift", "migrate", "readme-plan", "upgrade-plan", "data-guide"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
     p = sub.add_parser("author")
@@ -2910,19 +2646,6 @@ def main():
     p = sub.add_parser("validate")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p = sub.add_parser("sync-record")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--key")
-    p.add_argument("--url")
-    p.add_argument("--content-hash")
-    p.add_argument("--root-url")
-    p.add_argument("--method")
-    p.add_argument("--diagram-theme", choices=["adaptive", "light"])
-    p.add_argument("--list-numbers", choices=["native", "bold"])
-    p.add_argument("--image-method", choices=["clipboard-file", "file-upload", "paste-script"])
-    p.add_argument("--remove-key", help="forget a page (after it was archived or deleted)")
-    p.add_argument("--image-urls", help="images_js output for --key: records each uploaded image's address for reuse")
-    p.add_argument("--image-reuse", choices=["ok", "off"], help="calibration result: can pages link to an image uploaded on another page")
     p = sub.add_parser("facts-snapshot")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
@@ -2997,9 +2720,6 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--name", required=True)
     p.add_argument("--dir", required=True)
-    p = sub.add_parser("clip")
-    p.add_argument("file")
-    p.add_argument("--file-ref", action="store_true", help="copy the file itself (for image paste), not its text")
     p = sub.add_parser("svg-theme")
     p.add_argument("--repo", default=".")
     p.add_argument("--app")
@@ -3010,7 +2730,7 @@ def main():
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
                 "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
-                "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin, "clip": cmd_clip, "sync-plan": cmd_sync_plan, "sync-record": cmd_sync_record,
+                "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin,
                 "flow-pick": cmd_flow_pick, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:
         handlers[args.cmd](args)

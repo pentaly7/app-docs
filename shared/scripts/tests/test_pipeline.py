@@ -432,7 +432,7 @@ class Workspace(unittest.TestCase):
         shop_state = json.loads((self.root / "shop/docs/.docgen/state.json").read_text())
         self.assertEqual(shop_state["apps"]["shop"]["stage"], "done")
 
-    def test_a_workspace_run_builds_one_data_guide_and_sync_lists_it_first(self):
+    def test_a_workspace_run_builds_one_data_guide(self):
         action = drive(self.root, pipe(self.root, "start", "--unattended"), FakeAgents())
         self.assertEqual(action["action"], "done", action)
         guide = (self.root / "data-guide.md").read_text()
@@ -442,8 +442,6 @@ class Workspace(unittest.TestCase):
         self.assertIn("Data Guide for the whole workspace", action["say"])
         shop_guide = (self.root / "shop/docs/shop/operator-guide.md").read_text()
         self.assertIn("**Data Guide**", shop_guide, "a service's own section points at the shared page")
-        targets = pipe(self.root, "targets")
-        self.assertEqual(targets["next"], str(self.root.resolve()), "the Data Guide page is synced first")
 
     def test_other_repos_are_given_as_gitlab_links(self):
         action = pipe(self.root, "start", "--unattended")

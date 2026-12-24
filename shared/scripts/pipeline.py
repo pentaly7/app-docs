@@ -1635,7 +1635,7 @@ def report_text(run, spend):
         lines.append("Spend: no session transcripts found (%s)" % spend.get("error", "")[:120])
     lines.append("Nothing was committed: review the diff under docs/ (and state.json) and commit.")
     if changed:
-        lines.append("To publish the User Guides to Docmost, run `/app-docs:sync` in a **new** conversation.")
+        lines.append("To publish the User Guides to Docmost, run `/app-docs:sync`.")
     return "\n".join(lines)
 
 
@@ -1722,52 +1722,6 @@ def cmd_next(args):
     print(json.dumps(next_action(path, run), ensure_ascii=False, indent=1))
 
 
-def cmd_targets(args):
-    """What a sync would do, per repo and app, without page contents: repos in run order (callees first, so
-    most cross-service links resolve on the first pass), pages to create or update, links still waiting for
-    their target page, orphans, and whether Docmost is calibrated yet. `next` is the one repo to sync in this
-    conversation: every browser call re-sends the conversation, so each repo gets a fresh one."""
-    kind, repos = discover(args.root)
-    root = Path(args.root).resolve() if kind == "workspace" else repos[0]
-    if kind == "workspace":
-        repos, _ = sync_workspace(root, repos)
-    out, root_url, calibrated, checks = [], None, False, set()
-    if kind == "workspace" and (root / "data-guide.md").is_file():
-        plan = tool(root, "sync-plan")
-        root_url = plan.get("root_url")
-        out.append({"repo": str(root), "apps": {"data-guide": {"pages": 1, "to_sync": plan["to_sync"], "links_pending": 0}},
-                    "orphans": plan["orphans"], "not_done": [], "workspace_page": True})
-    for repo in repos:
-        if not state_path(repo).exists():
-            out.append({"repo": str(repo), "skip": "not documented: run /app-docs:generate first"})
-            continue
-        tool(repo, "migrate")
-        try:
-            plan = tool(repo, "sync-plan")
-        except RuntimeError as error:
-            out.append({"repo": str(repo), "error": str(error)})
-            continue
-        root_url = root_url or plan.get("root_url")
-        calibrated = calibrated or bool(plan.get("method") and plan.get("image_method"))
-        settings = dt.docmost_settings(repo, load_state(repo))
-        if not settings.get("diagram_theme") and any(p["images"] or p["images_linked"] for p in plan["pages"]):
-            checks.add("diagram theme")
-        if not settings.get("list_numbers"):
-            checks.add("list numbers")
-        apps = {}
-        for page in plan["pages"]:
-            entry = apps.setdefault(page["key"].split("/", 1)[0], {"pages": 0, "to_sync": 0, "links_pending": 0})
-            entry["pages"] += 1
-            entry["to_sync"] += 1 if page["changed"] else 0
-            entry["links_pending"] += len(page["links_pending"])
-        out.append({"repo": str(repo), "apps": apps, "orphans": plan["orphans"],
-                    "not_done": sorted(a for a, v in load_state(repo).get("apps", {}).items() if v.get("stage") != "done")})
-    work = [r["repo"] for r in out if "apps" in r and (r["orphans"] or any(a["to_sync"] for a in r["apps"].values()))]
-    print(json.dumps({"kind": kind, "root": str(root), "root_url": root_url, "calibrated": calibrated,
-                      "checks": sorted(checks) or ["none"], "next": work[0] if work else None, "after": work[1:], "repos": out,
-                      "to_sync": sum(a["to_sync"] for r in out for a in r.get("apps", {}).values())}, ensure_ascii=False, indent=1))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1791,10 +1745,8 @@ def main():
     p.add_argument("--error")
     p = sub.add_parser("next")
     p.add_argument("--root", default=".")
-    p = sub.add_parser("targets")
-    p.add_argument("--root", default=".")
     args = parser.parse_args()
-    handlers = {"targets": cmd_targets, "start": cmd_start, "answer": cmd_answer, "apps": cmd_apps, "done": cmd_done, "next": cmd_next}
+    handlers = {"start": cmd_start, "answer": cmd_answer, "apps": cmd_apps, "done": cmd_done, "next": cmd_next}
     try:
         handlers[args.cmd](args)
     except Stop as stop:

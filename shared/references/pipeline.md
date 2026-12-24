@@ -53,7 +53,7 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 - Don't pass one agent's summary to another, above all not to the goldfish reviewer: its value is that it starts fresh. You don't need to read the summaries closely either.
 - Wait for every agent. Never stop or cancel one, and never launch a task twice. Taking a long time is normal.
 - Lost track (the conversation was compacted, a command failed halfway)? `PIPE next` prints the current action without changing anything.
-- Don't commit or push. Don't sync: every browser call in this conversation would re-send the whole run. The report ends with the line about syncing in a new conversation.
+- Don't commit or push. Don't sync: the user reads the docs first. The report ends with the line about syncing.
 
 ## 4. What the script does (for maintainers)
 
@@ -127,12 +127,12 @@ Repos run **callees first**: a service another one calls is documented before it
   "repos": [{"path": "db-service"}, {"path": "group/wallet"}, {"path": "shop"}],
   "calls": {"shop": ["wallet"], "wallet": ["db-service"], "db-service": []},
   "calls_source": "guessed",
-  "docmost": {"root_url": "…", "method": "clipboard-markdown", "image_method": "file-upload", "diagram_theme": "adaptive", "list_numbers": "native", "image_reuse": "ok"}
+  "docmost": {"root_url": "…"}
 }
 ```
 
 - `repos`: in run order, rewritten on every run.
 - `calls`: guessed again on every run. To fix a wrong guess, edit it and set `"calls_source": "manual"`; the script then keeps it.
 - `docmost.pages.data-guide`: the Data Guide page (§7).
-- `docmost`: the sync calibration, shared by every repo synced to that Docmost, so only the first repo's sync calibrates (sync skill: one repo per conversation, in `repos` order). Each repo's `state.json` keeps its own copy and its own page URLs.
+- `docmost.root_url`: the Docmost space or parent page for every repo of the workspace. Each repo's `state.json` keeps its own copy and its own page URLs.
 - The run in progress is kept beside it in `.app-docs-run.json`; for a single repo, in `docs/.docgen/.work/run.json`.

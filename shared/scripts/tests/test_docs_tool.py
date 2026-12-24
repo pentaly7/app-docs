@@ -266,35 +266,9 @@ class Migrate(unittest.TestCase):
             run(repo.path, "migrate", "--repo", str(repo.path), code=0)
             pages = json.loads(state_file.read_text())["docmost"]["pages"]
             self.assertEqual(pages, {"pay": {"url": "u0"}, "pay/op": {"url": "u1"}}, "Dev Guide pages are dropped in 3.0")
-            plan = run(repo.path, "sync-plan", "--repo", str(repo.path), code=0)[1]
-            self.assertEqual({p["key"]: p["existing_url"] for p in plan["pages"]}, {"pay": "u0"}, "the app page is the User Guide")
-            self.assertEqual(plan["orphans"], [{"key": "pay/op", "url": "u1"}])
-        finally:
-            repo.cleanup()
-
-
-class Sync(unittest.TestCase):
-    def test_orphans_and_remove_key(self):
-        repo, _ = documented_repo()
-        try:
-            state_file = repo.path / "docs/.docgen/state.json"
-            state = json.loads(state_file.read_text())
-            state["docmost"] = {"pages": {"gone-app": {"url": "u9"}}}
-            state_file.write_text(json.dumps(state))
-            plan = run(repo.path, "sync-plan", "--repo", str(repo.path), code=0)[1]
-            self.assertEqual(plan["orphans"], [{"key": "gone-app", "url": "u9"}])
-            run(repo.path, "sync-record", "--repo", str(repo.path), "--remove-key", "gone-app", code=0)
-            self.assertEqual(run(repo.path, "sync-plan", "--repo", str(repo.path))[1]["orphans"], [])
-        finally:
-            repo.cleanup()
-
-    def test_prepared_files_exist(self):
-        repo, _ = documented_repo()
-        try:
-            page = next(p for p in run(repo.path, "sync-plan", "--repo", str(repo.path))[1]["pages"] if p["key"] == "pay")
-            for name in ("prepared_file", "prepare_js", "check_js", "paste_js"):
-                self.assertTrue(Path(page[name]).is_file(), name)
-            self.assertNotIn("docgen:section", Path(page["prepared_file"]).read_text())
+            source = docs_tool.SyncSource(repo.path)
+            self.assertEqual({p["key"]: p["url"] for p in source.pages()}, {"pay": "u0"}, "the app page is the User Guide")
+            self.assertEqual(source.orphans(), {"pay/op": "u1"})
         finally:
             repo.cleanup()
 
@@ -515,8 +489,7 @@ class Rendering(unittest.TestCase):
 
     def test_sync_drops_render_markers(self):
         self.tool("assemble", "--app-state", self.state, code=0)
-        page = next(p for p in self.tool("sync-plan")["pages"] if p["key"] == "pay")
-        text = Path(page["prepared_file"]).read_text()
+        text = docs_tool.SyncSource(self.repo.path).pages()[0]["markdown"]
         self.assertNotIn("docgen:", text)
         self.assertIn("| `WALLET_URL` |", text)
 

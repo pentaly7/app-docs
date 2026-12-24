@@ -195,21 +195,6 @@ class WorkspaceGuide(unittest.TestCase):
         self.assertIn("Setelah diubah (`svc-b`): panggil endpoint reload.", text)
         self.assertIn("### Versi menurut `svc-b`", text)
 
-    def test_sync_plans_and_records_the_workspace_page(self):
-        root = Path(tempfile.mkdtemp())
-        try:
-            (root / docs_tool.WORKSPACE_FILE).write_text(json.dumps({"repos": [], "docmost": {"root_url": "https://docmost.example.com/s/x"}}))
-            (root / "data-guide.md").write_text("# Data Guide\n\nIsi.\n")
-            plan = run(root, "sync-plan", "--repo", str(root), code=0)[1]
-            self.assertEqual([(p["key"], p["title"], p["changed"]) for p in plan["pages"]], [("data-guide", "Data Guide", True)])
-            run(root, "sync-record", "--repo", str(root), "--key", "data-guide", "--url", "https://docmost.example.com/p/1",
-                "--content-hash", plan["pages"][0]["content_hash"], code=0)
-            page = json.loads((root / docs_tool.WORKSPACE_FILE).read_text())["docmost"]["pages"]["data-guide"]
-            self.assertEqual(page["url"], "https://docmost.example.com/p/1")
-            self.assertFalse(run(root, "sync-plan", "--repo", str(root), code=0)[1]["pages"][0]["changed"])
-        finally:
-            shutil.rmtree(root)
-
 
 if __name__ == "__main__":
     unittest.main()

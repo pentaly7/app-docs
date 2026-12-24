@@ -32,14 +32,11 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
   },
   "docmost": {
     "root_url": "https://docmost.example.com/s/engineering",
-    "method": "paste-markdown",
-    "diagram_theme": "adaptive",
-    "list_numbers": "native",
-    "image_method": "clipboard-file",
     "pages": {
       "payment-api": {
         "url": "https://docmost.example.com/s/engineering/p/payment-api-x1y2",
         "content_hash": "sha256:…",
+        "uploads": {"sha256:…": "/api/files/…/create.flow.drawio.svg"},
         "synced_sha": "a1b2c3d4…",
         "synced_at": "2026-11-15T08:00:00+07:00"
       }
@@ -57,16 +54,13 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `diagram_version`: the diagram rules the diagrams were last drawn with. When it differs from the plugin's, the next run redraws the diagrams only (text untouched).
 - `story_version`: the sequence-story rules the stories were last written with. When it differs from the plugin's, the next run re-reads the code and rewrites only the stories.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
-- `docmost.diagram_theme`: `adaptive` (default) or `light`, decided by the first sync's calibration. It only changes the copies sync uploads: the `.drawio.svg` files in `docs/` stay adaptive, because GitLab shows them too.
 - `humanizer_version`: the humanizer rules the operator guides were last polished with. When it differs from the plugin's, the next run re-humanizes only.
 - `split_all`: true when the repo has more than 10 apps (conventions §10).
 - `docmost.pages` holds **User Guide pages only**; the Dev Guide is read in GitLab. Keys follow the doc's structure, not its file paths, so splitting a doc or renaming a file keeps the same Docmost page (and its URL, history and comments):
   - `<app-id>`: the app's page. Its body is the User Guide (single mode) or the User Guide's top `00-index.md` (split mode; empty without one).
   - `<app-id>/op/<first-anchor-id>`: one split-mode file, keyed by the first section anchor in it, under the app page.
   `docs_tool.py migrate` converts keys from plugin versions before 2.9 (file paths) and drops `<app-id>/dev…` keys from 2.x without touching Docmost. `docmost` stays `{}` until the first sync.
-- Inside a workspace, `root_url`, `method`, `image_method`, `diagram_theme`, `list_numbers` and `image_reuse` are also kept in the workspace file (`pipeline.md` §8), and the workspace's values win: one calibration serves every repo synced to that Docmost. Each repo keeps its own copy, so a sync from that repo alone still works.
-- `docmost.list_numbers`: `native` or `bold` (calibration found Docmost renumbers lists, so numbers are written as `**5.**`).
-- `docmost.image_method`: how diagrams got into pages last time: `clipboard-file`, `file-upload` or `paste-script` (sync skill).
+- Inside a workspace, `docmost.root_url` is also kept in the workspace file (`pipeline.md` §8), and the workspace's value wins. Each repo keeps its own copy, so a sync from that repo alone still works.
 - `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer or draw.io skill is reported.
 
 ## `apps/<app-id>.json`
@@ -120,7 +114,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `flows[].external`: the flow calls another system (diagrams §1); only then does it get a sequence diagram and story. Missing means true (docs from before 2.10.2).
 - `flows[].group`: flows documented by one flow agent together because they share most of their code; at most 8, and set on every flow, picked or not (conventions §9). A group is also a chunk. Missing means one group for all.
 - `stage_at`: when `stage` last changed, written by `docs_tool.py stage`.
-- `docmost.images`: content hash of each uploaded diagram → `{url, page, name}`, so other pages link to the upload instead of uploading again. Dropped when that page is archived or deleted. `docmost.image_reuse`: `off` when calibration found links to another page's image don't show.
+- `docmost.pages.<key>.content_hash`: the title and text as last published, with each diagram's hash in the text. A page without it exists in Docmost but its text wasn't sent completely; the next sync sends it. `uploads`: the diagrams on that page, by content hash, so an update doesn't upload an unchanged one again.
 - `flows[].subflows_owned` / `subflows_used`: shared sub-flow ids (`shared.<sub-id>` diagrams). Exactly one important flow owns each; its agent draws it.
 - `flows[].label` must appear verbatim in both docs. The validator checks this.
 - Section keys: `dev:<section-id>` or `op:<section-id>`, matching the anchors.

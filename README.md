@@ -13,7 +13,7 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 |---|---|
 | `/app-docs:generate [drawio] [fsm] [max-apps N]` | Main command. Fresh docs for new apps, drift update for documented ones, plugin upgrades only when you accept them (with a token estimate), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [drawio] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
-| `/app-docs:sync [docmost-url]` | One-way sync of one repo's User Guides to Docmost through your logged-in Chrome. In a workspace folder it syncs the next repo that needs it; each repo gets a new conversation. The URL is saved after the first run. |
+| `/app-docs:sync [docmost-url]` | One-way sync of the User Guides to Docmost, by script: no browser, no page text through the model. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, tech stack, quick start, configuration, structure diagram, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 
 Skills this plugin uses:
@@ -30,7 +30,7 @@ Skills this plugin uses:
 | Data-flow diagram, with one group per storage type (database, file storage, object storage, cache) | `data-flow`, both docs |
 | State diagram per state machine, plus an overview (with `fsm`) | `state-machine`, both docs |
 
-Colored by component kind and outcome, with a legend. Long decision conditions go into a Note beside a short diamond label. Every `.drawio.svg` carries a light and a dark palette and follows the viewer's dark mode. The first Docmost sync checks that it follows Docmost's own toggle; if it doesn't, sync uploads always-light copies and the files in `docs/` stay adaptive for GitLab. The validator checks that each one exists, is editable, is a single page, is colored and has a legend. Full rules: `shared/references/diagrams.md`.
+Colored by component kind and outcome, with a legend. Long decision conditions go into a Note beside a short diamond label. Every `.drawio.svg` carries a light and a dark palette and follows the viewer's dark mode, in GitLab and in Docmost. The validator checks that each one exists, is editable, is a single page, is colored and has a legend. Full rules: `shared/references/diagrams.md`.
 
 ## Install
 
@@ -43,13 +43,13 @@ claude plugin install app-docs@app-docs
 
 - git, Python 3.8+ (the scripts are stdlib-only)
 - draw.io mode: the draw.io skill installed, plus the draw.io desktop CLI and Graphviz
-- sync: Claude Code running locally (CLI with `--chrome`, or the desktop app), with Chrome and the Claude in Chrome extension, logged in to Docmost
+- sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
 
 ## Models
 
 | Who | Model | Why |
 |---|---|---|
-| Your session (the orchestrator) for generate, update and sync | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
+| Your session (the orchestrator) for generate and update | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
 | app-documenter, flow-documenter, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
 | goldfish-reviewer | **Opus** | The quality check: a fresh reader comparing the docs with the code. Keep it on Opus. |
 
@@ -88,9 +88,9 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 - **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents and syncs callees before their callers, so cross-service links work on the first pass. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
 - **Links between services:** in the markdown, a GitLab link to the other repo's guide (it works in GitLab). Sync turns a User Guide link into the other service's Docmost page once that page exists, and plain text until then.
 - **Questions once:** uncommitted changes, upgrades and the like are asked once for the whole run, not per repo.
-- **Sync one repo per conversation:** every browser call re-sends the whole conversation, so each repo gets a new one. Run `/app-docs:sync` from the parent folder and it picks the next repo (callees first); at the end it tells you which repo is next. A link that waits for a later repo resolves when its repo is synced again.
+- **One sync for all repos:** run `/app-docs:sync` from the parent folder. Links between services, in both directions, are real links after that one run.
 - **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one page directly under the root URL.
-- **One calibration:** the first sync calibrates Docmost and the workspace file keeps it for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
+- **One Docmost address:** the workspace file keeps the root URL for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
 - A colleague who runs the plugin in their single repo gets a normal single-repo run; links already written stay as they are.
 
 ## How a run works
@@ -113,7 +113,7 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
        facts-diff                     → the humanizer may not change a number, name or status code
        stamp / validate               → per-section provenance; non-LLM checks, reported not blocking
   └─ report: per app, then spend per model since the run started
-  └─ "run /app-docs:sync in a new conversation"
+  └─ "run /app-docs:sync"
 ```
 
 Each agent gets a reading list made for its mode (story and redraw agents skip the writing templates, Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
@@ -157,6 +157,14 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.1.0 (to 3.2.0)
+
+Sync is a script now (`shared/scripts/sync.py`). It uses the HTTP endpoints of Docmost's own web app, so Chrome, the extension, the clipboard and the calibration are gone.
+- **Log in once** per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`. The password isn't saved. The session is, in `~/.app-docs/docmost-sessions.json`, readable by you only; Docmost ends it after 90 days by default. Delete the file to log out.
+- **The first sync updates every page once**, in place, because diagrams are uploaded and recorded in a new way. URLs don't change. `migrate` removes the old sync settings from `state.json`.
+- **New checks:** sync doesn't replace a page that was written from newer code than your checkout, a Data Guide that covers services you don't have, or a page that a person made with the same title. It asks first.
+- `pipeline.py targets`, `docs_tool.py sync-plan`, `sync-record` and `clip` are removed. `sync.py --dry-run` lists what a sync would publish.
 
 ### From 3.0.1 (to 3.1.0)
 
@@ -217,6 +225,6 @@ Template version 2 changes diagrams, the operator guide's voice and its sections
 ## Known limits
 
 - **Docmost page titles:** each app's page is titled with the app's name; split sub-pages drop it. The markdown files in GitLab keep their full H1.
-- **Docmost sync is UI automation.** Page text goes through the OS clipboard and a real paste, diagrams through Docmost's image upload. The first sync calibrates both and stops if your Docmost version doesn't support them; a page that fails later triggers one recalibration. A Docmost UI upgrade can still break it.
+- **Docmost sync uses the web app's own endpoints.** They aren't a documented API, so a Docmost upgrade can change them. All of them are in one file, `shared/scripts/docmost.py`. Tested with v0.70.0 and v0.95.0.
 - **Docmost inline comments don't survive a sync.** Each sync replaces the page body, so comments attached to text in it are lost or detached. URLs, page history and the page tree are kept. Keep notes in separate pages, or propose changes as a merge request on the markdown.
 - **Call order is a guess** from config files. A wrong guess only delays some cross-service links to the next sync; fix it in the workspace file.
