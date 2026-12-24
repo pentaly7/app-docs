@@ -5,7 +5,7 @@ A Claude Code plugin that writes and maintains two documents for every app in a 
 - **Dev Guide**: software-engineering English, with a GitLab permalink (`path:line`, pinned to the commit the text was written from) for every process. Sections: what the app is, structure, setup, startup, app flow, data flow, dev notes, glossary.
 - **User Guide** (for operators): titled in English, written in semiformal Bahasa Indonesia (no slang, no "Anda"/"kamu", tech terms in English), humanized with humanizer-indonesia as the last step, no code references. Sections: setup, cara aplikasi bekerja, app flow, data flow, troubleshooting, log message index, alerts and monitoring, owners and escalation, a data guide (SQL to change master and config tables by hand), glossary.
 
-Docs are written to `/docs`, with every table and list rendered by script from one facts file per app, reviewed by a fresh-context "goldfish" agent (the Elephant-Goldfish pattern), and checked by a non-LLM validator. The User Guide is synced one-way to Docmost for operators; developers read the Dev Guide in GitLab.
+Docs are written to `/docs`, with every table and list rendered by script from one facts file per app, reviewed against the code by fresh-context agents (the Elephant-Goldfish pattern), and checked by a non-LLM validator. The User Guide is synced one-way to Docmost for operators; developers read the Dev Guide in GitLab.
 
 ## Commands
 
@@ -53,7 +53,8 @@ claude plugin install app-docs@app-docs
 |---|---|---|
 | Your session (the orchestrator) for generate and update | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
 | app-documenter, flow-documenter, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
-| goldfish-reviewer | **Opus** | The quality check: a fresh reader comparing the docs with the code. Keep it on Opus. |
+| goldfish-reviewer | **Opus** | The quality check where an error costs money or data: full flows, the data guide, and every serious error once more after its fix. Keep it on Opus. |
+| section-reviewer | Sonnet | The same check for the other sections. A serious finding sends the section to Opus. |
 
 The skill setting switches the model for the run's turn. If the final report's "Main session model" line says Opus anyway, run `/model sonnet` before the next run.
 
@@ -81,7 +82,7 @@ An app with more than 10 flows asks you which are full:
 - **Plugin's pick:** the rule above. **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
 - **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short section.
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
-- **Chunks:** when the flow sections cost more than about 400k tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed by Opus and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
+- **Chunks:** when the flow sections cost more than about 400k tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
 
 ## The data guide
@@ -119,8 +120,11 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
          flow-documenter (Sonnet) × N → one per group of flows sharing code: sections, diagrams, story, flow facts
          data-documenter (Sonnet)     → (data chunk) tables → you confirm them → the data facts
          assemble / render            → fragments into the guides; every table and list rendered from the facts
-         goldfish-reviewer (Opus)     → fresh context: the chunk's sections vs. code
+         goldfish-reviewer (Opus)     → fresh context: full flows and the data guide vs. code
+         section-reviewer (Sonnet)    → fresh context: the other sections; a serious finding → Opus reads that section
          doc-fixer (Sonnet)           → applies findings, reading only the code lines each one cites
+         goldfish-reviewer (Opus)     → checks only the serious errors again; still wrong → one more fix and check,
+                                        then the section is published with a warning
          devreview / devfix           → you: questions, and with chunks (always for data) your review; notes applied
        operator-humanizer (Sonnet)    → humanizer-indonesia on the User Guide sections changed in this run
        facts-diff                     → the humanizer may not change a number, name or status code
@@ -130,6 +134,8 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
 ```
 
 **Code index (Go and Java).** Before the agents start, a script reads the syntax trees of the repo, in seconds and without a model. It lists the entry points (HTTP routes, sockets, message listeners, schedules, background threads, menus), what chooses the code for a message (a switch, an if-chain, a map, a config file, a database table), and the tables in SQL text. Each flow agent gets the exact line ranges that run for its flow, in call order, so agents search less and read ranges, not whole files. The index can miss calls made by reflection or injection, so agents still check the code. See it for your repo: `python3 shared/scripts/code_index.py show --repo <repo>`. Other languages work as before, without an index.
+
+**Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning (in Docmost too), and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the guide or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
 
 Each agent gets a reading list made for its mode (story and redraw agents skip the writing templates, Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
 
@@ -172,6 +178,13 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.5.0 (to 3.6.0)
+
+Nothing is redone.
+- **Cheaper review:** Opus reads only full flows and the data guide; Sonnet reads the rest. Reviewers get the exact lines of each section and of its code, and read the small diagram specs, not the drawings.
+- **A second check:** Opus checks every serious error again after its fix. An error that stays is published with a warning, and wrong SQL isn't published (see "How a run works").
+- **Diagram specs are committed** now, in `docs/.docgen/specs/<app>/`, so any developer's computer can change one box of a diagram. The next run moves the ones on your computer there. Commit them.
 
 ### From 3.4.0 (to 3.5.0)
 

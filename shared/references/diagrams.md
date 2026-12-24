@@ -48,7 +48,7 @@ What the script guarantees, so you don't have to:
 - **Labels:** every line label is moved along its own line to a spot that doesn't touch a shape, another label or another line. Sideways lines get room for their label.
 - **All:** the colors in section 8 and a legend of exactly the kinds used.
 
-Write each spec to `docs/.docgen/.work/specs/<app-id>/<diagram-id>.json` (`<diagram-id>` = the file name without `.drawio.svg`, section 3). Then, in draw.io mode, run **one** command for all of yours:
+Write each spec to `docs/.docgen/specs/<app-id>/<diagram-id>.json`, which is committed: reviewers read it instead of the drawing, and the next change starts from it (`<diagram-id>` = the file name without `.drawio.svg`, section 3). Then, in draw.io mode, run **one** command for all of yours:
 
 ```
 python3 <Shared>/scripts/docs_tool.py diagrams --repo <repo> --app <app-id> --only <your prefixes> < /dev/null
@@ -70,7 +70,8 @@ docs/<app-id>/diagrams/
   shared.<sub-id>.drawio.svg           # sub-flow reused by 2+ flows
   <flow-id>.seq.drawio.svg             # sequence diagram        [checked: ".seq." in name]
   <machine-id>.state.drawio.svg        # state diagram (fsm)     [checked: ".state." in name]
-  (specs, .drawio sources, previews)   → docs/.docgen/.work/
+  (specs)                              → docs/.docgen/specs/<app-id>/
+  (.drawio sources, previews)          → docs/.docgen/.work/
   state-overview.drawio.svg            # how machines drive each other (fsm, 2+ machines)
 ```
 

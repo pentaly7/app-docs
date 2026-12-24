@@ -19,7 +19,7 @@ This is the main command. It works out what each app needs, so running it again 
 | App `done`, but its code changed since its sections' commits | Update the stale sections |
 | New app found in the repo | Fresh docs for it |
 | The plugin's template, diagram, story or humanizer rules are newer than the repo's | Ask first, with a token estimate. Yes → extend, regenerate, redraw, restory or re-humanize. No → only real drift is fixed |
-| An app with more than 10 flows | You pick which flows get a full section (the plugin's rule, all, or patterns such as `0200/*`), and can save the choice. The others get a short section or a row of the flow index. With many sections to write, you can work in chunks: one flow group at a time, each reviewed by Opus and then by you |
+| An app with more than 10 flows | You pick which flows get a full section (the plugin's rule, all, or patterns such as `0200/*`), and can save the choice. The others get a short section or a row of the flow index. With many sections to write, you can work in chunks: one flow group at a time, each reviewed by an agent and then by you |
 | Every app | A data guide in the User Guide: the master and config tables you confirm, with SQL to add, change, delete and deactivate rows (added to documented apps without asking) |
 | An agent can't tell something from the code | It asks you at the next stop; your answers are kept in `docs/.docgen/answers/` |
 | Run from a folder of repos (a workspace) | All of the above for every repo, callees first, in one run, plus one Data Guide page for all services in the folder |

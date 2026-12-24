@@ -112,6 +112,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
 - In split mode, `docs.dev` and `docs.operator` are folders (`docs/payment-api/dev/`).
 - `flows[].kind`: `http` | `grpc` | `consumer` | `cron` | `cli` | `page` | `iso8583` | `other`.
+- `open_errors` (app state, top level): serious review findings that two corrections didn't solve: `id`, `section`, `docs` (`dev`, `op`), `text` (`en`, `id`), `evidence`, and for the data guide `no_sql` (the changes whose SQL isn't published). **Scripts own it** (`review_rules.py`). A review of the rewritten section replaces it; after a correction by hand, `docs_tool.py close-error` takes it away.
 - `flows[].effects`: what the flow does: any of `money`, `irreversible`, `external`, `write`, `logic`, or `[]` (conventions §9). Written by the app agent for every flow; a flow agent corrects it. Older docs have `external` (true or false) instead.
 - `flows[].level`: `full` | `short` | `list`. **Scripts own it** (`flow_levels.py`): agents never write or change it. Older docs have `important` (true: full, false: list) until an update touches the app.
 - `flows[].same_as`: the id of the flow whose section documents this one, because it runs the same steps on other data (conventions §9).

@@ -17,6 +17,7 @@ from pathlib import Path
 import docs_tool as dt  # noqa: E402
 import flow_levels  # noqa: E402
 import host  # noqa: E402
+import review_rules  # noqa: E402
 
 BLOCK_RE = re.compile(r'^<!--\s*docgen:render\s+id="([^"]+)"\s*-->\s*$')
 END_RE = re.compile(r"^<!--\s*/docgen:render\s*-->\s*$")
@@ -129,12 +130,54 @@ def _code(value):
     return "`%s`" % value if value and not value.startswith("`") else value
 
 
+ERROR_BLOCK = "open-errors"
+ERROR_TEXT = {"dev": "**Known error:** %s. A review found this, and it isn't corrected yet: check the code before you rely on this section.",
+              "op": "**Bagian ini belum benar:** %s. Jangan dipakai sebagai acuan sebelum diperbaiki. Tanyakan ke developer aplikasi ini."}
+
+
+def _error_lines(app_state, kind, section):
+    """One quote per open error of the section, with an empty line between them."""
+    out = []
+    for error in review_rules.errors_in(app_state, kind, section):
+        out += ["", "> ⚠️ %s" % (ERROR_TEXT[kind] % error["text"]["en" if kind == "dev" else "id"].rstrip("."))]
+    return out[1:]
+
+
+def place_error_blocks(repo, app_state):
+    """Put an open-errors block under the heading of every section that has open errors, and take it out of the others."""
+    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
+        for path in dt._doc_files(repo, app_state.get("docs", {}).get(doc_key, "")):
+            before = path.read_text(encoding="utf-8")
+            text = re.sub(r'<!-- docgen:render id="%s:[^"]*" -->\n(?:(?!<!--).*\n)*<!-- /docgen:render -->\n\n?' % ERROR_BLOCK, "", before)
+            lines = text.split("\n")
+            for i in range(len(lines) - 1, -1, -1):
+                anchor = dt.ANCHOR_RE.match(lines[i].strip())
+                errors = _error_lines(app_state, kind, anchor.group(1)) if anchor else []
+                if errors:
+                    head = i + 1                # past the heading, and the subtitle when there is one
+                    while head < len(lines) and lines[head].startswith(("#", "> generated at ")):
+                        head += 1
+                    lines[head:head] = ["", '<!-- docgen:render id="%s:%s" -->' % (ERROR_BLOCK, anchor.group(1))] + errors + ["<!-- /docgen:render -->"]
+            text = "\n".join(lines)
+            if text != before:
+                host.write_text(path, text)
+
+
+def _without_unsafe_sql(table, app_states):
+    """The table as it may be published: a change whose SQL has an open error in any of these apps gives the reason."""
+    unsafe = {op: e for state in app_states for op, e in review_rules.unsafe_sql(state, table.get("name", "?")).items()}
+    return dict(table, unsafe_sql={op: _id_text(e["text"]).rstrip(".") for op, e in unsafe.items()}) if unsafe else table
+
+
 def render_block(block_id, facts, ctx, section):
     """Lines for one block. Raises KeyError for an unknown block id."""
     dev = ctx.kind == "dev"
     t = ctx.text
     none, unknown = NONE[ctx.kind], UNKNOWN[ctx.kind]
     name, _, flow = block_id.partition(":")
+
+    if name == ERROR_BLOCK:
+        return _error_lines(ctx.app_state, ctx.kind, flow)
 
     if block_id == "config":
         rows = []
@@ -256,7 +299,7 @@ def render_block(block_id, facts, ctx, section):
         out = []
         for table in tables:
             users = [(None, [labels.get(f, f) for f in table.get("read_by", [])], t(table.get("refresh")))]
-            out += data_table_lines(table, (facts.get("data") or {}).get("dialect"), users,
+            out += data_table_lines(_without_unsafe_sql(table, [ctx.app_state]), (facts.get("data") or {}).get("dialect"), users,
                                     facts.get("manual", {}).get("values", {}), ctx.unknown("values"), level=3)
         return out[:-1] if out and out[-1] == "" else out
 
@@ -331,6 +374,10 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
     ops = table.get("ops") or {}
     for op, title in OP_TITLES:
         body = ops.get(op)
+        if op in table.get("unsafe_sql", {}):
+            out += ["**%s:** SQL untuk langkah ini tidak ditampilkan karena pemeriksaan menemukan kesalahan yang belum diperbaiki: %s. "
+                    "Minta developer aplikasi ini memperbaikinya dulu." % (title, table["unsafe_sql"][op]), ""]
+            continue
         if body is None:
             out += ["**%s:** tidak bisa. %s" % (title, _id_text(table.get("no_deactivate"))), ""]
             continue
@@ -366,7 +413,7 @@ def workspace_data_guide(services):
     inconsistent = 0
     for name in sorted(by_table):
         entries = by_table[name]
-        base = dict(entries[0][1], columns=[])
+        base = dict(_without_unsafe_sql(entries[0][1], [svc["app_state"] for svc, _ in entries]), columns=[])
         seen = set()
         for _, tb in entries:          # every column any service knows; the first service's description wins
             for c in tb.get("columns", []):
@@ -402,6 +449,10 @@ def workspace_data_guide(services):
         if notes:
             inconsistent += 1
             body[2:2] = ["> ⚠️ **Tidak konsisten:** %s." % "; ".join(notes), ""]
+        about = [e for svc, _ in entries for e in review_rules.errors_in(svc["app_state"], "op", dt.DATA_SECTION)
+                 if name in {use["table"].split(".")[-1].upper() for use in e["no_sql"]}]
+        for error in reversed(about):
+            body[2:2] = ["> ⚠️ %s" % (ERROR_TEXT["op"] % _id_text(error["text"]).rstrip(".")), ""]
         lines += body
         for group in list(versions.values())[1:]:
             svc, tb = group[0]
@@ -554,7 +605,7 @@ def _first_paragraph(lines):
             if para:
                 break
             continue
-        if line.lstrip().startswith(("|", "!", "```", "<!--", "#")):
+        if line.lstrip().startswith(("|", "!", "```", "<!--", "#", ">")):
             if para:
                 break
             continue

@@ -62,6 +62,7 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
 }
 ```
 
+- An error that the review couldn't get corrected isn't in this file: it's in the app state (`open_errors`), and the renderer leaves the SQL it touches out of the guides.
 - `flow_details[].similar`: one entry per flow in the brief's `similar` list (`flow`: its id) with everything that differs from this flow: tables, fields, checks, response. The renderer adds label and code link.
 - `storage[].kind`: `database` | `file` | `object` | `cache` | `queue` | `other` (the same kinds as the data-flow diagram).
 - `common_errors[].symptom`: a log text or a symptom. Plain text that isn't a log message goes in as a bilingual object instead.

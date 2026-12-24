@@ -42,8 +42,9 @@ docs/
 │   ├── state.json            # global index (see state-schema.md)  — committed
 │   ├── apps/<app-id>.json    # per-app section map               — committed
 │   ├── facts/<app-id>.json   # every table and list, as data      — committed (facts-schema.md)
+│   ├── specs/<app-id>/       # what each draw.io diagram is drawn from — committed
 │   ├── .gitignore            # contains: .work/
-│   └── .work/                # briefs, fragments, specs, reviews  — not committed
+│   └── .work/                # briefs, fragments, reviews         — not committed
 └── <app-id>/
     ├── dev-guide.md          # single mode
     ├── operator-guide.md     # single mode
@@ -145,6 +146,13 @@ Both docs:
 ```markdown
 > 🗑️ **Removed in `<short-sha>`** (<YYYY-MM-DD>): <one line on what replaced it, or "no replacement">.
 > 🖼️ **Diagram possibly outdated:** code changed in `<short-sha>`; rerun with draw.io to redraw.
+```
+
+Written by a script, never by an agent, when two corrections didn't solve a serious review finding (app state `open_errors`):
+
+```markdown
+> ⚠️ **Known error:** <what is wrong>. …                 (Dev Guide)
+> ⚠️ **Bagian ini belum benar:** <apa yang salah>. …     (User Guide)
 ```
 
 - Removed sections stay in the doc, marked. Never delete them.

@@ -25,6 +25,7 @@ Subcommands (all print JSON to stdout):
   check-fragment  a flow agent's self-check of its fragment before it finishes
   usage-spend real token spend of a run, from Claude Code's transcripts
   stamp       per-section dirty flag and subtitle, and file contents so drift survives squash merges
+  close-error take an open error out of the guides, after a person corrected it
   render      fill the tables and lists in both guides from docs/.docgen/facts/<app>.json
   owners      owners and escalation target for one app (CODEOWNERS, else git history)
   upgrade-plan  what a plugin upgrade would redo, with a rough token estimate
@@ -1519,6 +1520,11 @@ def _work(repo, *parts):
     return Path(repo) / DOCS_DIR / ".docgen" / ".work" / Path(*parts)
 
 
+def _specs(repo, app_id):
+    """The specs that an app's diagrams are drawn from: committed, so any computer can change one box of a diagram."""
+    return Path(repo) / DOCS_DIR / ".docgen" / "specs" / app_id
+
+
 def _flow_numbering(app_state):
     """Heading numbers and split-mode file names for the flows that have a section, in index order."""
     out, n = {}, 0
@@ -1569,7 +1575,7 @@ def cmd_briefs(args):
     written = []
     for group, flows in groups.items():
         brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
-                 "spec_dir": _work(repo, "specs", app_id).relative_to(repo).as_posix(),
+                 "spec_dir": _specs(repo, app_id).relative_to(repo).as_posix(),
                  "flows": [{"flow": f, "level": flow_levels.level(f), "numbers": numbering[f["id"]],
                             "code": _code_behind(index, f.get("entry")),
                             "similar": [{"flow": s["id"], "label": s.get("label"), "code": _code_behind(index, s.get("entry"))}
@@ -1590,7 +1596,7 @@ def cmd_diagrams(args):
     """Lay out, export and check every diagram spec of an app (or those starting with --only) in one call.
     Exports a PNG only for flagged diagrams, so an agent looks at those and nothing else."""
     repo = Path(args.repo).resolve()
-    specs = sorted(_work(repo, "specs", args.app).glob("*.json"))
+    specs = sorted(_specs(repo, args.app).glob("*.json"))
     if args.only:
         prefixes = tuple(args.only.split(","))
         specs = [p for p in specs if p.stem.startswith(prefixes)]
@@ -1933,6 +1939,53 @@ def cmd_data_guide(args):
     emit(dict(stats, path=str(root / "data-guide.md")))
 
 
+def cmd_close_error(args):
+    """A person corrected the text or the facts: take the warning, and the hidden SQL, of these open errors away."""
+    import docs_render
+    repo = Path(args.repo).resolve()
+    app_state = load_json(args.app_state)
+    known = app_state.get("open_errors", [])
+    unknown = set(args.ids) - {e["id"] for e in known}
+    if unknown:
+        emit({"error": "no open error %s; open: %s" % (", ".join(sorted(unknown)), ", ".join(e["id"] for e in known) or "none")}, 2)
+    app_state["open_errors"] = [e for e in known if e["id"] not in args.ids]
+    save_json(args.app_state, app_state)
+    docs_render.place_error_blocks(repo, app_state)
+    docs_render.render_app(repo, app_state)
+    emit({"closed": args.ids, "open": [e["id"] for e in app_state["open_errors"]]})
+
+
+def review_sections(repo, app_state, keys):
+    """What a reviewer needs to find these sections and their code without searching: [{section, file, lines, files,
+    specs}], and for a flow its level, its similar flows and the code behind its entry."""
+    repo = Path(repo).resolve()
+    index = _code_index(repo)
+    flows = {f["id"]: f for f in app_state.get("flows", [])}
+    docs = {"dev": [Doc(p, repo) for p in _doc_files(repo, app_state["docs"]["dev"])], "op": [Doc(p, repo) for p in _doc_files(repo, app_state["docs"]["operator"])]}
+    out = []
+    for key in keys:
+        kind, sid = key.split(":", 1)
+        for doc in docs[kind]:
+            text = doc.section_text(sid)
+            if text is None:
+                continue
+            start = next(i for i, s in doc.anchors if s == sid) + 1
+            item = {"section": key, "file": doc.rel, "lines": "%d-%d" % (start, start + text.count("\n")),
+                    "files": app_state.get("sections", {}).get(key, {}).get("files", [])}
+            diagrams = [Path(image).name[:-len(".drawio.svg")] for image in IMAGE_RE.findall(text)]
+            if diagrams:
+                specs = {name: _specs(repo, app_state["app_id"]) / (name + ".json") for name in diagrams}
+                item["specs"] = [(spec if spec.exists() else repo / DOCS_DIR / app_state["app_id"] / "diagrams" / (name + ".drawio.svg")).relative_to(repo).as_posix()
+                                 for name, spec in specs.items()]
+            flow = flows.get(sid.split("/", 1)[1]) if sid.startswith("app-flow/") else None
+            if flow:
+                item.update(level=flow_levels.level(flow), effects=flow.get("effects"), code=_code_behind(index, flow.get("entry")),
+                            similar=[{"flow": s["id"], "code": _code_behind(index, s.get("entry"))} for s in flow_levels.similar(flow, app_state["flows"])])
+            out.append(item)
+            break
+    return out
+
+
 def cmd_render(args):
     """Fill every docgen:render block in both guides from docs/.docgen/facts/<app>.json."""
     import docs_render
@@ -2193,7 +2246,7 @@ def cmd_migrate(args):
     references, and Docmost page keys based on doc structure instead of file paths."""
     repo = Path(args.repo).resolve()
     state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    report = {"titles": [], "subtitles": 0, "links": 0, "page_keys": {}, "notes": []}
+    report = {"titles": [], "subtitles": 0, "links": 0, "page_keys": {}, "specs": [], "notes": []}
     if not state_path.exists():
         emit(report)
     state = load_json(state_path)
@@ -2201,6 +2254,11 @@ def cmd_migrate(args):
     if base is None:
         report["notes"].append("no 'origin' remote: code references left as plain text")
     for app_id in sorted(state.get("apps", {})):
+        old_specs = _work(repo, "specs", app_id)        # where they were before 3.6.0, not committed
+        if old_specs.is_dir() and not _specs(repo, app_id).exists():
+            _specs(repo, app_id).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old_specs), str(_specs(repo, app_id)))
+            report["specs"].append(_specs(repo, app_id).relative_to(repo).as_posix())
         app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
         if not app_file.exists():
             continue
@@ -2705,6 +2763,10 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
     p.add_argument("--flows", required=True, help="comma-separated ids of the flows for the full level")
+    p = sub.add_parser("close-error")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app-state", required=True)
+    p.add_argument("ids", nargs="+", help="ids of `open_errors` in the app state, such as E1")
     p = sub.add_parser("data-assemble")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
@@ -2751,7 +2813,7 @@ def main():
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
                 "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
                 "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin,
-                "flow-pick": cmd_flow_pick, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
+                "flow-pick": cmd_flow_pick, "close-error": cmd_close_error, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:
         handlers[args.cmd](args)
     except (RuntimeError, OSError, KeyError, ValueError) as exc:

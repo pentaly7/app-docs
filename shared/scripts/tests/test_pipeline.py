@@ -123,8 +123,9 @@ class FakeAgents:
 
     def goldfish_reviewer(self, repo, app, prompt):
         out = repo / prompt.split("Write findings to: ", 1)[1].splitlines()[0]
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"findings": [{"severity": "low", "target": "doc"}]}), encoding="utf-8")
+        out.write_text(json.dumps({"findings": [{"severity": "low", "target": "doc", "section": "overview"}]}), encoding="utf-8")
+
+    section_reviewer = goldfish_reviewer
 
     def doc_fixer(self, repo, app, prompt):
         pass
@@ -188,7 +189,7 @@ class WholeRun(unittest.TestCase):
         agents = FakeAgents()
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
         self.assertEqual(action["action"], "done", action)
-        self.assertEqual([k for k, _ in agents.calls], ["app-documenter", "flow-documenter", "goldfish-reviewer", "doc-fixer",
+        self.assertEqual([k for k, _ in agents.calls], ["app-documenter", "flow-documenter", "goldfish-reviewer", "section-reviewer", "doc-fixer",
                                                        "data-documenter", "data-documenter", "goldfish-reviewer", "doc-fixer", "operator-humanizer"])
         app = self.state()["apps"]["shop"]
         self.assertEqual(app["stage"], "done")
@@ -222,8 +223,8 @@ class WholeRun(unittest.TestCase):
         self.assertEqual([k for k, _ in agents.calls][:2], ["app-documenter", "flow-documenter"])
         self.assertIn("Mode: update", prompts[0])
         self.assertIn('"stale_sections"', prompts[0])
-        review = next(p for p in prompts if "Review scope:" in p)
-        self.assertNotIn("all sections", review)
+        plan = next(p for p in prompts if "Sections to review" in p).split("diagram specs: ", 1)[1].splitlines()[0]
+        self.assertEqual([s["section"] for s in json.loads((self.root / plan).read_text(encoding="utf-8"))["sections"]], ["op:data-guide"], "only what changed")
         self.assertIn("shop  ✅ update", action["say"])
 
     def test_prompts_carry_the_reading_list_for_their_mode(self):

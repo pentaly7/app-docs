@@ -30,9 +30,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import code_index  # noqa: E402
+import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import flow_levels  # noqa: E402
 import host  # noqa: E402
+import review_rules  # noqa: E402
 import setup_check  # noqa: E402
 
 SHARED = HERE.parent
@@ -42,15 +44,15 @@ RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
 # Steps of each job. "app" and "flows" (and "redraw", both at once) are agent steps; "data", "review", "fix",
-# "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
+# "recheck", "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
 # script only. In a job with chunks, "flows" (or "data") to "devfix" runs once per chunk (pipeline §5).
-FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "devreview", "devfix", "humanize", "finish"]
+FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
     "fresh": FLOW_JOB,
     "update": FLOW_JOB,
     "regenerate": FLOW_JOB,
-    "data": ["data", "assemble", "review", "fix", "devreview", "devfix", "humanize", "finish"],
-    "extend": ["app", "assemble", "review", "fix", "humanize", "finish"],
+    "data": ["data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"],
+    "extend": ["app", "assemble", "review", "fix", "recheck", "humanize", "finish"],
     "facts": ["app", "finish"],
     "redraw": ["redraw", "assemble", "humanize", "finish"],
     "restory": ["flows", "assemble", "humanize", "finish"],
@@ -310,7 +312,7 @@ def preflight(repo, run):
         ensure_ignore(repo)
         migrated = tool(repo, "migrate")
         counts = {k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in migrated.items()
-                  if k in ("titles", "subtitles", "links", "page_keys", "dev_pages_dropped") and v}
+                  if k in ("titles", "subtitles", "links", "page_keys", "dev_pages_dropped", "specs") and v}
         if counts:
             info["notes"].append("migrate: %s" % ", ".join("%s %s" % (v, k) for k, v in counts.items()))
         if (Path(repo) / dt.DOCS_DIR / ".docgen" / "bin").exists() or (Path(repo) / dt.DOCS_DIR / ".docgen" / "gitlab-ci.app-docs.yml").exists():
@@ -565,7 +567,7 @@ def start_next_job(repo, app_id, state=None):
         job["fsm_new"] = True
     app.pop("legacy", None)
     app.update(job=job, step=STEPS[job["name"]][0], stage="working", stage_at=now(), job_started=now(), flows_done=[])
-    for key in ("stage_error", "flows_todo", "chunks", "chunk", "chunked"):
+    for key in ("stage_error", "flows_todo", "chunks", "chunk", "chunked", "fix_round"):
         app.pop(key, None)
     if job["name"] == "data":
         app.update(chunks=[{"name": DATA_CHUNK}], chunk=0)
@@ -715,19 +717,34 @@ def flow_prompt(repo, made, mode, run, fsm):
                       "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm, made["short_only"]))])
 
 
-def review_prompt(repo, app_id, scope, chunk=None):
+def review_prompt(repo, app_id, keys, out, doubts=None):
+    """`keys`: the sections to review. `doubts`: findings of the first reviewer that sent these sections on."""
+    app_state = dt.load_json(app_file(repo, app_id))
+    plan = in_work(repo, "review", app_id, "%s-plan.json" % Path(out).stem)
+    dt.save_json(plan, {"sections": dt.review_sections(repo, app_state, keys)})
+    full = any(flow_levels.level(f) == "full" for f in app_state.get("flows", []) if "dev:app-flow/%s" % f["id"] in keys)
+    data = review_rules.DATA_KEY in keys
+    reading = ["review.md", "conventions.md §1, §5–9%s" % (", §13" if data else "")]
+    reading += (["diagrams.md §7", "diagrams-flow.md"] if full else []) + (["facts-schema.md (data)"] if data else [])
+    reading += ["state-machines.md"] if any(":state-machine" in k for k in keys) else []
     lines = locations(repo) + [
-             "App state: %s" % rel(repo, app_file(repo, app_id)),
-             "Review scope: %s" % ("all sections" if scope is None else ", ".join(scope)),
-             "Write findings to: %s" % (WORK / ("review-%s.json" % app_id)).as_posix()]
-    if chunk is not None and chunk["name"] == DATA_CHUNK:
-        lines.append("Focus: the data guide only (facts `data` and the User Guide's data-guide section), as your instructions' Data guide part says.")
-    return "\n".join(lines)
+        "Mode: review", "App state: %s" % rel(repo, app_file(repo, app_id)), "Facts: docs/.docgen/facts/%s.json" % app_id,
+        "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading),
+        "Sections to review, each with its place, its code and its diagram specs: %s" % rel(repo, plan)]
+    if doubts:
+        lines.append("Suspected errors in these sections, from a quicker reviewer (check each; report the ones that hold as your own findings): %s" % rel(repo, doubts))
+    return "\n".join(lines + ["Write findings to: %s" % rel(repo, out)])
 
 
-def fixer_prompt(repo, app_id, dev_review=False):
-    source = ("Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix() if dev_review
-              else "Findings: %s" % (WORK / ("review-%s.json" % app_id)).as_posix())
+def recheck_prompt(repo, app_id, errors, out):
+    return "\n".join(locations(repo) + [
+        "Mode: recheck", "App state: %s" % rel(repo, app_file(repo, app_id)), "Facts: docs/.docgen/facts/%s.json" % app_id,
+        "Errors to check: %s" % rel(repo, errors), "Write results to: %s" % rel(repo, out)])
+
+
+def fixer_prompt(repo, app_id, findings=None):
+    """`findings`: the file to apply; without it, the dev's review."""
+    source = "Findings: %s" % rel(repo, findings) if findings else "Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix()
     return "\n".join(locations(repo) + [
                       "App state: %s" % rel(repo, app_file(repo, app_id)), source])
 
@@ -929,14 +946,18 @@ def ensure_chunk_start(repo, app_id):
 
 
 def review_scope(repo, app_id, job):
-    """What the goldfish reviews: the job's scope for a job's first chunk (or a job without chunks), the
-    sections a later chunk changed, and for the data chunk its section alone (its review has one focus)."""
+    """The section keys to review: the job's scope for a job's first chunk (or a job without chunks), the
+    sections a later chunk changed, and for the data chunk its section alone (its review has one focus). A data guide
+    that the job's data chunk writes again waits for that chunk."""
     app = load_state(repo)["apps"][app_id]
     chunk = current_chunk(app)
     if chunk is not None and chunk["name"] == DATA_CHUNK:
         return ["op:%s" % dt.DATA_SECTION]
     if chunk is None or app.get("chunk", 0) == 0:
-        return scope(repo, app_id, job)
+        keys = scope(repo, app_id, job)
+        keys = sorted(app_snapshot(repo, app_id)) if keys is None else keys
+        later = any(c["name"] == DATA_CHUNK for c in app.get("chunks") or [])
+        return [k for k in keys if not (later and k == review_rules.DATA_KEY)]
     before = dt.load_json(Path(repo) / WORK / ("sections-chunk-%s.json" % app_id)).get("sections", {})
     return sorted(k for k, v in app_snapshot(repo, app_id).items() if before.get(k) != v)
 
@@ -1059,45 +1080,83 @@ def step_assemble(run, repo, app_id, job):
     return "next"
 
 
-def step_review(run, repo, app_id, job):
-    sc = review_scope(repo, app_id, job)
-    if sc is not None and not sc:
-        return "next"
-    tasks = step_tasks(run, repo, app_id, "review")
-    findings = Path(repo) / WORK / ("review-%s.json" % app_id)
-    if not tasks:
-        if findings.exists():
-            findings.unlink()                 # a review from an earlier job must not count as this one
-        add_task(run, repo, app_id, "goldfish-reviewer", review_prompt(repo, app_id, sc, current_chunk(load_state(repo)["apps"][app_id])), "review", job_seq=task_seq(repo, app_id),
-                 description="%s: review" % app_id)
-        return "wait"
-    if any(t["status"] in ("queued", "running") for t in tasks):
-        return "wait"
+def review_file(repo, app_id, name="findings"):
+    """`findings`: what the review of the current chunk found, {"sections": [...], "findings": [...]}; `open-1`, …: the
+    high findings that a second check found still wrong."""
+    return in_work(repo, "review", app_id, "%s.json" % name)
+
+
+def read_result(path, key):
+    """The list a reviewer wrote, or None when it wrote nothing usable."""
     try:
-        data = dt.load_json(findings)
-        assert isinstance(data.get("findings"), list)
-    except (OSError, ValueError, AssertionError):
-        fail_app(run, repo, app_id, "the review wrote no findings file (%s); the next run reviews again" % (WORK / findings.name).as_posix())
+        found = dt.load_json(path).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return found if isinstance(found, list) else None
+
+
+def step_review(run, repo, app_id, job):
+    """Each reviewer gets its sections (review_rules.assignments); sections where Sonnet found something serious go to
+    Opus once more. Ends with one findings file for the chunk."""
+    first, second = step_tasks(run, repo, app_id, "review"), step_tasks(run, repo, app_id, "review-2")
+    merged = review_file(repo, app_id)
+
+    def add(agent, keys, step, number, doubts=None):
+        out = review_file(repo, app_id, "%s-%d" % (step, number))
+        out.unlink(missing_ok=True)                 # one from an earlier job must not count as this one
+        add_task(run, repo, app_id, agent, review_prompt(repo, app_id, keys, out, doubts), step, job_seq=task_seq(repo, app_id), out=str(out),
+                 sections=keys, description="%s: review %d sections" % (app_id, len(keys)))
+    if not first:
+        merged.unlink(missing_ok=True)
+        planned = review_rules.assignments(review_scope(repo, app_id, job), dt.load_json(app_file(repo, app_id)).get("flows", []))
+        for number, (agent, keys) in enumerate(planned, 1):
+            add(agent, keys, "review", number)
+        return "wait" if planned else "next"
+    if any(t["status"] in ("queued", "running") for t in first + second):
+        return "wait"
+    found = {id(t): read_result(t["out"], "findings") for t in first + second}
+    if None in found.values():
+        fail_app(run, repo, app_id, "a review wrote no findings file; the next run reviews again")
         return "failed"
-    counts = {}
-    for f in data["findings"]:
-        counts[f.get("severity", "?")] = counts.get(f.get("severity", "?"), 0) + 1
-    report_of(run, repo, app_id)["review"] = {"findings": len(data["findings"]), "by_severity": counts}
+    quick = [f for t in first if t["agent"] == review_rules.QUICK for f in found[id(t)]]
+    doubtful = review_rules.doubtful(quick, [k for t in first if t["agent"] == review_rules.QUICK for k in t["sections"]])
+    if doubtful and not second:
+        doubts = review_file(repo, app_id, "doubts")
+        dt.save_json(doubts, {"findings": review_rules.high(quick)})
+        add(review_rules.DEEP, doubtful, "review-2", 1, doubts)
+        return "wait"
+    deep = [f for t in first + second if t["agent"] == review_rules.DEEP for f in found[id(t)]]
+    findings = review_rules.merge(deep, quick, doubtful)
+    dt.save_json(merged, {"sections": [k for t in first for k in t["sections"]], "findings": findings})
+    review = report_of(run, repo, app_id).setdefault("review", {"findings": 0, "by_severity": {}})
+    review["findings"] += len(findings)
+    for f in findings:
+        severity = f.get("severity", "?")
+        review["by_severity"][severity] = review["by_severity"].get(severity, 0) + 1
     return "next"
 
 
+def fix_round(repo, app_id):
+    """(number, findings file, findings) of the fix that the app is at. The first round has every finding, the next ones
+    only the serious ones that are still wrong."""
+    number = load_state(repo)["apps"][app_id].get("fix_round") or 1
+    path = review_file(repo, app_id, "findings" if number == 1 else "open-%d" % (number - 1))
+    return number, path, (read_result(path, "findings") or [])
+
+
 def step_fix(run, repo, app_id, job):
-    findings = Path(repo) / WORK / ("review-%s.json" % app_id)
-    if not findings.exists() or not dt.load_json(findings).get("findings"):
+    number, path, findings = fix_round(repo, app_id)
+    if not findings:
         return "next"
-    tasks = step_tasks(run, repo, app_id, "fix")
+    step = "fix" if number == 1 else "fix-%d" % number
+    tasks = step_tasks(run, repo, app_id, step)
     if not tasks:
-        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id), "fix", job_seq=task_seq(repo, app_id), description="%s: apply review" % app_id)
+        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id, path), step, job_seq=task_seq(repo, app_id), description="%s: apply review" % app_id)
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
         return "wait"
     if any(t["status"] == "failed" for t in tasks):
-        add_problem(run, repo, app_id, "doc-fixer failed: findings not applied (%s)" % (WORK / findings.name).as_posix())
+        add_problem(run, repo, app_id, "doc-fixer failed: findings not applied (%s)" % rel(repo, path))
     state_rel = rel(repo, app_file(repo, app_id))
     keep_restore(run, repo, app_id)
     tool(repo, "render", "--app-state", state_rel)
@@ -1106,6 +1165,45 @@ def step_fix(run, repo, app_id, job):
         diff = tool(repo, "facts-diff", "--app-state", state_rel, "--before", str(draft))
         if diff.get("changes"):
             report_of(run, repo, app_id)["fix_changed_facts"] = ["%s:%s lost %s, added %s" % (c["doc"], c["section"], c["lost"], c["added"]) for c in diff["changes"]][:10]
+    return "next"
+
+
+def step_recheck(run, repo, app_id, job):
+    """Opus checks only the serious findings after their fix. Still wrong: fixed and checked once more, then published
+    with a warning."""
+    merged = review_file(repo, app_id)
+    if not merged.exists():
+        return "next"
+    number, _, findings = fix_round(repo, app_id)
+    serious = review_rules.high(findings)
+    still_open = []
+    if serious:
+        step = "recheck" if number == 1 else "recheck-%d" % number
+        tasks = step_tasks(run, repo, app_id, step)
+        if not tasks:
+            errors, out = review_file(repo, app_id, "errors-%d" % number), review_file(repo, app_id, step)
+            dt.save_json(errors, {"errors": serious})
+            out.unlink(missing_ok=True)
+            add_task(run, repo, app_id, review_rules.DEEP, recheck_prompt(repo, app_id, errors, out), step, job_seq=task_seq(repo, app_id), out=str(out),
+                     description="%s: check %d serious errors again" % (app_id, len(serious)))
+            return "wait"
+        if any(t["status"] in ("queued", "running") for t in tasks):
+            return "wait"
+        results = read_result(tasks[-1]["out"], "results")
+        if results is None:
+            fail_app(run, repo, app_id, "the second check wrote no results file; the next run checks again")
+            return "failed"
+        still_open = review_rules.still_open(serious, results)
+        if still_open and number < review_rules.ROUNDS:
+            dt.save_json(review_file(repo, app_id, "open-%d" % number), {"findings": still_open})
+            set_app(repo, app_id, step="fix", fix_round=number + 1)
+            return "again"
+    app_state = dt.load_json(app_file(repo, app_id))
+    review_rules.record_open(app_state, dt.load_json(merged)["sections"], still_open, docs_render.load_facts(repo, app_id))
+    dt.save_json(app_file(repo, app_id), app_state)
+    docs_render.place_error_blocks(Path(repo), app_state)
+    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
+    set_app(repo, app_id, fix_round=None)
     return "next"
 
 
@@ -1460,10 +1558,13 @@ def step_devreview(run, repo, app_id, job):
         docs = dt.load_json(app_file(repo, app_id)).get("docs", {})
         what = ("the data guide (the User Guide's data-guide section, %s)" % docs.get("operator") if chunk["name"] == DATA_CHUNK else
                 "flow group `%s` (%s) in %s and %s" % (chunk["name"], ", ".join(chunk.get("flows", [])), docs.get("dev"), docs.get("operator")))
-        findings = report_of(run, repo, app_id).get("review", {}).get("findings", 0)
+        findings = len(read_result(review_file(repo, app_id), "findings") or [])
+        warned = {k.split(":", 1)[1] for k in read_result(review_file(repo, app_id), "sections") or []}
+        errors = [e for e in dt.load_json(app_file(repo, app_id)).get("open_errors", []) if e["section"] in warned]
         asks.insert(0, {"id": "review:" + base, "header": "Review", "unattended": "approve",
-                        "question": "%s: %s is written, and the Opus review's %d findings are applied. Read it, then approve it, or give notes: type them, "
-                                    "or write them in %s and choose Notes in file. Notes are applied before the next chunk." % (app_id, what, findings, notes_file.as_posix()),
+                        "question": "%s: %s is written, and the review's %d findings are applied. %sRead it, then approve it, or give notes: type them, "
+                                    "or write them in %s and choose Notes in file. Notes are applied before the next chunk."
+                                    % (app_id, what, findings, "".join("Still wrong, and marked in the guides: %s " % e["text"]["en"] for e in errors), notes_file.as_posix()),
                         "options": [{"value": "approve", "label": "Approve"},
                                     {"value": "notes", "label": "Notes", "description": "Type them", "text": True},
                                     {"value": "file", "label": "Notes in file", "description": notes_file.as_posix()}]})
@@ -1495,7 +1596,7 @@ def step_devfix(run, repo, app_id, job):
         return "next"
     tasks = step_tasks(run, repo, app_id, "devfix")
     if not tasks:
-        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id, dev_review=True), "devfix", job_seq=task_seq(repo, app_id),
+        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id), "devfix", job_seq=task_seq(repo, app_id),
                  description="%s: apply your review" % app_id)
         return "wait"
     if any(t["status"] in ("queued", "running") for t in tasks):
@@ -1513,7 +1614,7 @@ def step_devfix(run, repo, app_id, job):
 
 
 STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, "redraw": step_redraw,
-                 "assemble": step_assemble, "review": step_review, "fix": step_fix, "devreview": step_devreview,
+                 "assemble": step_assemble, "review": step_review, "fix": step_fix, "recheck": step_recheck, "devreview": step_devreview,
                  "devfix": step_devfix, "humanize": step_humanize, "finish": step_finish}
 
 
@@ -1572,13 +1673,9 @@ def recover(run):
                 add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, mode, run, bool(app.get("fsm"))), task["step"],
                          job_seq=task.get("job_seq"), flows=b["flows"], description="%s: flows %s (resumed)" % (app_id, ",".join(b["flows"])[:40]))
             continue
-        if task["agent"] == "goldfish-reviewer":
-            try:
-                if isinstance(dt.load_json(Path(repo) / WORK / ("review-%s.json" % app_id)).get("findings"), list):
-                    complete(run, task_id)
-                    continue
-            except (OSError, ValueError):
-                pass
+        if task.get("out") and any(read_result(task["out"], key) is not None for key in ("findings", "results")):
+            complete(run, task_id)
+            continue
         task["status"] = "queued"       # app agents, the fixer and the humanizer pick up their own partial work
 
 
@@ -1687,7 +1784,16 @@ def report_text(run, spend):
                 row.append("  Validator: %d failures" % len(r["validator"]))
                 row += ["    - %s" % v for v in r["validator"][:5]]
             if r.get("review"):
-                row.append("  Goldfish: %d findings %s" % (r["review"]["findings"], json.dumps(r["review"]["by_severity"])))
+                row.append("  Review: %d findings %s" % (r["review"]["findings"], json.dumps(r["review"]["by_severity"])))
+            errors = app_state.get("open_errors", [])
+            for e in errors:
+                hidden = sorted({"%s (%s)" % (use["table"], ", ".join(use["ops"])) for use in e.get("no_sql", [])})
+                row.append("  ⚠️ %s, still wrong after %d fixes, published with a warning in %s: %s%s%s" % (
+                    e["id"], review_rules.ROUNDS, e["section"], e["text"]["en"], " Code: `%s`." % e["evidence"] if e.get("evidence") else "",
+                    " SQL not published: %s." % "; ".join(hidden) if hidden else ""))
+            if errors:
+                row.append("  To take a warning away after you corrected the guide or the facts: `%s`" % host.terminal_command(
+                    TOOL, "close-error", "--repo", key, "--app-state", app_file(key, app_id), errors[0]["id"]))
             if r.get("fix_changed_facts"):
                 row.append("  Fix changed facts: %s" % "; ".join(r["fix_changed_facts"][:3]))
             if r.get("warnings"):
@@ -1728,7 +1834,8 @@ def retry_failed(run, repos):
         for app_id, app in (state or {}).get("apps", {}).items():
             if app.get("stage") == "failed" and app.get("job"):
                 app["stage"] = "working"
-                steps = {"redraw": ("redraw-app", "flows"), "data": ("data-tables", "data-write")}.get(app.get("step"), (app.get("step"),))
+                steps = {"redraw": ("redraw-app", "flows"), "data": ("data-tables", "data-write"), "review": ("review", "review-2"),
+                         "recheck": ("recheck", "recheck-2")}.get(app.get("step"), (app.get("step"),))
                 for task in run["tasks"].values():
                     if task["repo"] == str(repo) and task["app"] == app_id and (task["status"] == "failed" or task["step"] in steps):
                         task["status"], task["job_seq"] = "retried", None

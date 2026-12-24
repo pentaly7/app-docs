@@ -541,7 +541,7 @@ class Rendering(unittest.TestCase):
         self.assertIn("| `POST /pay` | Create a payment |", readme)
 
     def test_diagrams_without_drawio_flags_everything(self):
-        specs = self.repo.path / "docs/.docgen/.work/specs/pay"
+        specs = self.repo.path / "docs/.docgen/specs/pay"
         specs.mkdir(parents=True)
         shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
         out = self.tool("diagrams", "--app", "pay", "--drawio", "/nonexistent/drawio")
@@ -551,7 +551,7 @@ class Rendering(unittest.TestCase):
     def test_diagrams_with_drawio_flags_only_problems(self):
         if not shutil.which("dot"):
             self.skipTest("Graphviz not installed")
-        specs = self.repo.path / "docs/.docgen/.work/specs/pay"
+        specs = self.repo.path / "docs/.docgen/specs/pay"
         specs.mkdir(parents=True)
         shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
         fake = self.repo.path / "fake-drawio"

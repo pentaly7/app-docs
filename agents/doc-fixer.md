@@ -16,13 +16,15 @@ For each finding:
 3. If it holds, apply the fix:
    - `target: "doc"`: edit the prose in the named guide and section. A Dev Guide change that an operator would also notice goes into the User Guide's same section too, in its voice.
    - `target: "facts"`: edit the named entry in `docs/.docgen/facts/<app>.json` (both languages). Never edit a rendered block in the markdown.
-   - A missing flow or branch that needs new diagrams: add the branch to the spec in `docs/.docgen/.work/specs/<app>/`, run `TOOL diagrams --repo <repo> --app <app> --only <diagram-id>`, and look only at the PNG of a flagged diagram.
+   - A missing flow or branch that needs new diagrams: add the branch to the spec in `docs/.docgen/specs/<app>/` (no spec there: write it from the section's text and the code), run `TOOL diagrams --repo <repo> --app <app> --only <diagram-id>`, and look only at the PNG of a flagged diagram.
+
+A finding with `why` was corrected before, and a second check found it still wrong: `why` says what is missing. This is the last round, so look at every place that makes the claim (prose, facts, diagram spec, both guides), not only the one named.
 
 ## Dev review
 
 `Dev review:` is a JSON file with the dev's `notes` on the chunk they just read (`chunk`: its flows, or the data guide), and `answers` to agents' questions. The dev knows things the code doesn't: apply their notes as written, in the sections of that chunk, checking the code only to place them correctly. An answer is a fact: put it where the question came from (a flow's section, the facts, the data guide) and remove the Unverified mark or placeholder it settles. A note that contradicts the code: apply it, and add a Contradiction mark in the Dev Guide naming both (conventions §6). If the dev edited the guide directly, their text stays: don't rewrite it.
 
-Never change a `<!-- app-docs:keep -->` block or the facts file's `manual` part: people wrote those. Don't change subtitles: the section still reflects the same commit. When done, `TOOL render --repo <repo> --app-state <state>`, then `TOOL validate …` once, and fix only what your edits broke.
+Never change an `open-errors` block or `open_errors` in the app state (scripts own them), a `<!-- app-docs:keep -->` block or the facts file's `manual` part: people wrote those. Don't change subtitles: the section still reflects the same commit. When done, `TOOL render --repo <repo> --app-state <state>`, then `TOOL validate …` once, and fix only what your edits broke.
 
 ## Shell commands
 

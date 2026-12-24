@@ -50,7 +50,7 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 
 - Don't read application code, and don't open the agents' output files. Agents read code in their own context; the script checks their output.
 - Don't run `docs_tool.py` yourself, and don't edit `docs/`, `state.json` or the run file. The script does all of that, in order.
-- Don't pass one agent's summary to another, above all not to the goldfish reviewer: its value is that it starts fresh. You don't need to read the summaries closely either.
+- Don't pass one agent's summary to another, above all not to a reviewer: its value is that it starts fresh. You don't need to read the summaries closely either.
 - Wait for every agent. Never stop or cancel one, and never launch a task twice. Taking a long time is normal.
 - Lost track (the conversation was compacted, a command failed halfway)? `PIPE next` prints the current action without changing anything.
 - Don't commit or push. Don't sync: the user reads the docs first. The report ends with the line about syncing.
@@ -67,7 +67,7 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 
 Then `next` advances every app as far as script steps go, queues agent tasks, and launches up to **3 at a time** across all repos, in run order. More at once doesn't use fewer tokens; it only reaches a usage limit sooner, with more work cut off when it does.
 
-Recovery: a task still `running` when `start` runs again (the session ended, a usage limit hit) is checked on disk. A flow agent whose fragment `state.json` exists finished; flows still missing get a new brief with only those flows. A goldfish whose findings file is complete finished. Other agents are launched again and pick up their own partial work. A failed app resumes at the step that failed.
+Recovery: a task still `running` when `start` runs again (the session ended, a usage limit hit) is checked on disk. A flow agent whose fragment `state.json` exists finished; flows still missing get a new brief with only those flows. A reviewer whose result file is complete finished. Other agents are launched again and pick up their own partial work. A failed app resumes at the step that failed.
 
 ## 5. Jobs and steps
 
@@ -75,11 +75,11 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 
 | Job | When | Steps |
 |---|---|---|
-| `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → devreview → devfix → humanize → finish |
+| `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
 | `update` | drift, or FSM newly enabled | app (`update`) → pick → per chunk: flows (stale or new ones, and ones whose level changed) or data (when its section is stale) → … as fresh |
 | `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every flow with a section, and the data chunk |
-| `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → devreview → devfix → humanize → finish |
-| `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → humanize → finish |
+| `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
+| `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → recheck → humanize → finish |
 | `facts` | accepted upgrade, or template 3 with drift | app (`facts`) → finish |
 | `redraw` | accepted upgrade, same diagram mode | app and flows (`redraw`) at once → assemble → humanize → finish |
 | `restory` | accepted upgrade | flows (`story`) → assemble → humanize → finish |
@@ -91,13 +91,17 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 
 **Levels.** `flow_levels.py` gives every flow its level from the `effects` that the app agent stated (conventions §9): full (at most 15 by the rule), short, or a row of the index. On an update, flows keep their level and only new flows get one. The scripts own `level`: what an agent writes there is undone. A flow agent whose brief has only short flows gets no diagram rules in its reading list. The report names risky flows that have a short section.
 
-**Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (Opus, scoped to that chunk; the data chunk with its own focus) → fix → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Sync only takes `done` apps, so a guide that is part-way through its chunks is never synced.
+**Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (scoped to that chunk) → fix → recheck → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Sync only takes `done` apps, so a guide that is part-way through its chunks is never synced.
 
 **Devreview.** After a chunk: the agents' questions, and with chunks (and always for the data chunk) the dev's review: approve, notes typed, or notes in `docs/.docgen/review/<app>-<chunk>.md`. Answers are saved to `docs/.docgen/answers/<app>.json`; notes and answers go to the doc-fixer (devfix) before the next chunk; the notes file is deleted after. Unattended: approved, questions left for later, both in the report.
 
 **Data.** The data agent lists the tables the app uses and the stored procedures it calls (`.work/data-<app>-tables.json`); the dev confirms the master and config tables and gives procedure sources or continues without; the agent writes `.work/data/<app>/`; `data-assemble` masks card numbers, merges `data` into the facts, places the section and sets the app's template to 5. No tables → no writer, a section that says so.
 
 **Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`, `regenerate` and `rehumanize`). An empty scope skips review, fix and humanizer.
+
+**Review.** `review_rules.py` gives each section to a reviewer: full flows and the data guide to goldfish-reviewer (Opus), the rest to section-reviewer (Sonnet), at most 20 sections each. A User Guide section whose Dev Guide twin is reviewed is left out. Each reviewer gets a plan (`.work/review/<app>/`) with the lines of its sections, the code behind each flow and the diagram specs. Sections where Sonnet has a `high` finding go to Opus once more, and its findings replace Sonnet's high ones.
+
+**Recheck.** After the fix, Opus checks only the `high` findings. Still wrong → one more fix and check of those. Still wrong after that → `open_errors` in the app state: a warning under the section's subtitle in the guides (so also in Docmost), a line in the report, and in the data guide the SQL of the wrong change is left out. `docs_tool.py close-error` takes a warning away after a correction by hand; a later review of the rewritten section does it too.
 
 **Code index.** `code_index.py` reads the Go and Java syntax trees (seconds, no model). The app agent and the data agent get the overview (`.work/index/<app>.md`: entry points, selections, tables); each flow in a brief gets `code`, the line ranges behind its entry in call order. By hand: `code_index.py show --repo <repo>`, `code_index.py trace --repo <repo> <file>:<line>`. A new way to register entry points goes into `code_java.py` or `code_go.py` (syntax), or `entries()` in `code_index.py` (meaning), with an example in `tests/fixtures/`.
 
@@ -106,11 +110,11 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 ## 6. Checks between agents
 
 - **Keep blocks:** `keep-snapshot` before the first agent touches an app in a run; `keep-restore` after every agent that writes the guides, and after assemble. Restored blocks are reported: an agent that drops them needs its prompt checked.
-- **Agent output:** app-documenter must leave a readable app state with flows and both guides (`facts`: template 4; `extend`: the named sections). A flow is done only when its fragment `state.json` exists. The goldfish must leave a findings file. Anything missing fails the app at that step, or, for flows, is reported and left as a placeholder (the validator flags `flow-not-assembled`).
+- **Agent output:** app-documenter must leave a readable app state with flows and both guides (`facts`: template 4; `extend`: the named sections). A flow is done only when its fragment `state.json` exists. A reviewer must leave a findings (or results) file. Anything missing fails the app at that step, or, for flows, is reported and left as a placeholder (the validator flags `flow-not-assembled`).
 - **Assemble:** fragments into the guides, facts and app state; `render --refresh-owners` once per run (the owners snapshot), then a facts snapshot (`draft`).
 - **Fix:** `render`, then `facts-diff` against the draft. Fixes may change facts, so this is reported, not blocked ("Fix changed facts").
 - **Humanizer:** `humanize-plan` (nothing to polish → no agent), a facts snapshot, the agent, `render`, then `facts-diff --only op --strict`. Any change gets one more humanizer pass with the `changes` list ("put back exactly these facts"); still changed → validator failure `humanizer-fact-changed`. Never a loop.
-- **Finish:** `svg-theme` (diagrams in `docs/` always adaptive), `stamp`, `validate`. Validator failures don't block; they go in the report with the goldfish counts, fact changes, guide mismatches and restored keep blocks.
+- **Finish:** `svg-theme` (diagrams in `docs/` always adaptive), `stamp`, `validate`. Validator failures don't block; they go in the report with the review counts, open errors, fact changes, guide mismatches and restored keep blocks.
 - **Report:** one block per app, failures first, then `usage-spend` since the run started: output, cache reads, cache writes and uncached input per model, and the main session's model.
 
 ## 7. Workspaces
