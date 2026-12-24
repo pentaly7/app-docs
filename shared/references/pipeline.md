@@ -61,8 +61,9 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 1. `docs_tool.py meta`; warnings for a missing `origin` remote, an unpushed HEAD, a repo on a Windows drive under WSL.
 2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: titles, subtitles, code links, Docmost page keys; it drops 2.x Dev Guide page keys).
 3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill, draw.io and Graphviz (`setup_check.py` tries them: the run stops before any agent when one doesn't work, or continues with Mermaid when it's unattended). `skill-pin` reports a changed skill.
-4. Planning (§5): new apps to classify, `drift`, `upgrade-plan`, and the jobs of each app.
-5. Questions, asked once for the whole run: uncommitted changes, plugin upgrades (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now, not now, stop.
+4. The code parser (tree-sitter), when a repo has Go or Java code: missing → stop with the install command, or continue without an index when unattended.
+5. Planning (§5): new apps to classify, `drift`, `upgrade-plan`, and the jobs of each app.
+6. Questions, asked once for the whole run: uncommitted changes, plugin upgrades (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now, not now, stop.
 
 Then `next` advances every app as far as script steps go, queues agent tasks, and launches up to **3 at a time** across all repos, in run order. More at once doesn't use fewer tokens; it only reaches a usage limit sooner, with more work cut off when it does.
 
@@ -95,6 +96,8 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 **Data.** The data agent lists the tables the app uses and the stored procedures it calls (`.work/data-<app>-tables.json`); the dev confirms the master and config tables and gives procedure sources or continues without; the agent writes `.work/data/<app>/`; `data-assemble` masks card numbers, merges `data` into the facts, places the section and sets the app's template to 5. No tables → no writer, a section that says so.
 
 **Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`, `regenerate` and `rehumanize`). An empty scope skips review, fix and humanizer.
+
+**Code index.** `code_index.py` reads the Go and Java syntax trees (seconds, no model). The app agent and the data agent get the overview (`.work/index/<app>.md`: entry points, selections, tables); each flow in a brief gets `code`, the line ranges behind its entry in call order. By hand: `code_index.py show --repo <repo>`, `code_index.py trace --repo <repo> <file>:<line>`. A new way to register entry points goes into `code_java.py` or `code_go.py` (syntax), or `entries()` in `code_index.py` (meaning), with an example in `tests/fixtures/`.
 
 **Reading lists.** The script puts each agent's reading list in its prompt, per mode (`reading_list` in pipeline.py): story and redraw agents don't get the writing templates, Mermaid runs don't get the draw.io spec rules, FSM rules only with FSM on.
 

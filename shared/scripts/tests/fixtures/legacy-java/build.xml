@@ -1,0 +1,7 @@
+<project name="voucher-gateway" default="jar">
+  <target name="jar">
+    <jar destfile="dist/voucher-gateway.jar">
+      <manifest><attribute name="Main-Class" value="voucher.Main"/></manifest>
+    </jar>
+  </target>
+</project>

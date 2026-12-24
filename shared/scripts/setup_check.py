@@ -3,6 +3,7 @@
 
     python3 setup_check.py            what every run needs
     python3 setup_check.py drawio     also what `drawio` runs need
+    python3 setup_check.py install    install the code parser (tree-sitter) for the current user
 
 `generate` and `update` run the same checks before they start any agent, so a missing program costs no tokens.
 """
@@ -11,12 +12,15 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_index  # noqa: E402
 import host  # noqa: E402
 
 SAMPLE = ('<mxfile><diagram name="t"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
           '<mxCell id="2" value="ok" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>'
           '</root></mxGraphModel></diagram></mxfile>')
+PARSER_PACKAGES = ["tree-sitter>=0.23,<1", "tree-sitter-go>=0.23,<1", "tree-sitter-java>=0.23,<1"]
 FIX = {
+    "code parser": "run in a terminal: `%s`" % host.terminal_command(Path(__file__).resolve(), "install"),
     "git": "`brew install git` (macOS), `sudo apt install git` (WSL, Ubuntu), `winget install Git.Git` (Windows)",
     "Python": "install Python 3.8 or later: python.org, or `winget install Python.Python.3.13` (Windows)",
     "Graphviz": "`brew install graphviz` (macOS), `sudo apt install graphviz` (WSL, Ubuntu), `winget install Graphviz.Graphviz` (Windows)",
@@ -33,6 +37,26 @@ def base_problems():
     if not _works(["git", "--version"]):
         found.append(("git", "not found"))
     return found
+
+
+def parser_problems():
+    """The same for repos with Go or Java code, whose code index needs tree-sitter."""
+    try:
+        code_index.load_parsers()
+    except code_index.ParserMissing as error:
+        return [("code parser", "not installed for Python %d.%d (%s)" % (sys.version_info[0], sys.version_info[1], error))]
+    return []
+
+
+def install_parser():
+    """Put tree-sitter in the plugin's own folder. Returns pip's exit code."""
+    target = host.python_libraries()
+    target.mkdir(parents=True, exist_ok=True)
+    code = host.subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "--target", str(target)] + PARSER_PACKAGES).returncode
+    if code:
+        print("\nThe installation failed. The parser needs Python 3.9 or later. If Python has no pip: `sudo apt install python3-pip` (WSL, Ubuntu). "
+              "Behind a company proxy, set HTTPS_PROXY or pip's index-url first.")
+    return code
 
 
 def drawio_problems(skill):
@@ -70,11 +94,13 @@ def _works(command, **options):
 
 def main():
     host.print_utf8()
-    if sys.argv[1:] not in ([], ["drawio"]):
+    if sys.argv[1:] not in ([], ["drawio"], ["install"]):
         sys.exit(__doc__)
+    if sys.argv[1:] == ["install"] and install_parser():
+        sys.exit(1)
     import pipeline     # here, because pipeline imports this module
-    names, found = ["Python", "git"], base_problems()
-    if sys.argv[1:]:
+    names, found = ["Python", "git", "code parser"], base_problems() + parser_problems()
+    if sys.argv[1:] == ["drawio"]:
         names += ["draw.io skill", "Graphviz", "draw.io"]
         found += drawio_problems(pipeline.find_skill(Path.cwd(), "*drawio*"))
     for name in names:

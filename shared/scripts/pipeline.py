@@ -29,6 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import code_index  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import host  # noqa: E402
 import setup_check  # noqa: E402
@@ -265,13 +266,19 @@ def find_skill(repo, name):
 
 
 def environment(repos, drawio_asked, unattended):
-    """Diagram mode and outside skills, once per run. Stops when draw.io was asked for and can't work here."""
+    """Diagram mode and outside skills, once per run. Stops when the code parser is missing,
+    or when draw.io was asked for and can't work here."""
     env = {"diagram_mode": "mermaid", "drawio_skill": None, "humanizer_skill": None, "notes": []}
     humanizer = find_skill(repos[0], "humanizer-indonesia")
     env["humanizer_skill"] = str(humanizer) if humanizer else None
     if not humanizer:
         env["notes"].append("humanizer-indonesia not installed: using the plugin's fallback rules. Install: "
                             "`git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`")
+    found = setup_check.parser_problems() if any(code_index.has_code(r) for r in repos) else []
+    if found and not unattended:
+        raise Stop("Nothing was started. The code index, which saves the agents most of their searching, needs a parser.\n%s" % setup_check.explain(found))
+    if found:
+        env["notes"].append("no code index, so the agents searched the code themselves:\n%s" % setup_check.explain(found))
     if drawio_asked:
         skill = find_skill(repos[0], "*drawio*")
         found = setup_check.drawio_problems(skill)
@@ -662,6 +669,8 @@ def app_prompt(repo, app_id, job, run):
         drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
         lines.append("Drift: %s" % json.dumps(drift, ensure_ascii=False))
         lines.append("Template changed: %s   FSM newly enabled: %s" % ("yes" if job["name"] == "regenerate" else "no", "yes" if job.get("fsm_new") else "no"))
+    if mode in ("app", "update"):
+        lines.append(index_line(repo, app_id, app.get("root")))
     if mode == "extend":
         lines.append("Add these sections and nothing else: %s" % json.dumps(job.get("sections"), ensure_ascii=False))
     if job.get("reinventoried"):
@@ -671,6 +680,20 @@ def app_prompt(repo, app_id, job, run):
     lines.append("Questions for the dev: %s" % (WORK / "questions" / app_id / "app.json").as_posix())
     lines.append("Write: per your mode. Return a summary of 10 lines or fewer.")
     return "\n".join(lines)
+
+
+def index_line(repo, app_id, root):
+    """Write the app's code index for its agents. Returns the prompt line that points at it."""
+    try:
+        text = code_index.CodeIndex(repo).overview(root or ".") if code_index.has_code(repo) else ""
+    except code_index.ParserMissing:
+        text = ""
+    if not text:
+        return "Code index: none"
+    path = Path(repo) / WORK / "index" / ("%s.md" % app_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    host.write_text(path, text)
+    return "Code index: %s" % rel(repo, path)
 
 
 def answers_line(repo, app_id):
@@ -714,6 +737,7 @@ def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
                  "conventions.md §7, §13; facts-schema.md (Rules, data); operator-guide-template.md (Data guide)"),
              "Questions for the dev: %s" % (WORK / "questions" / app_id / ("data-%s.json" % mode)).as_posix()]
     if mode == "tables":
+        lines.append(index_line(repo, app_id, app.get("root")))
         lines.append("Write the table list to: %s" % (WORK / ("data-%s-tables.json" % app_id)).as_posix())
     else:
         lines += ["Tables (confirmed by the dev): %s" % ", ".join(tables),

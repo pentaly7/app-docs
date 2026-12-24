@@ -11,14 +11,14 @@ Your prompt gives you the mode, the repo root, the app, the `Shared folder`, git
 
 ## Mode: tables
 
-Find every table the app reads or writes, and every stored procedure it calls. Start from the DDL if the repo has it (`*.sql`, migration folders, `schema.sql`), then the code: SQL strings, sqlc query files, ORM entities and mappers (JPA `@Table`, MyBatis XML, GORM models), repository classes. Grep; don't open every file.
+Find every table the app reads or writes, and every stored procedure it calls. Start from the DDL if the repo has it (`*.sql`, migration folders, `schema.sql`), then the code: SQL strings, sqlc query files, ORM entities and mappers (JPA `@Table`, MyBatis XML, GORM models), repository classes. The code index in your prompt already lists the tables in the SQL text of Go and Java code, with where each is read and written: start from it, then grep for what it can't see (ORM entities, mapper XML, `.sql` files). Don't open every file.
 
 For each table decide `role`:
 - `master`: reference data people maintain (products, packages, billers, BIN ranges, fees, routing).
 - `config`: settings the app reads (parameters, switches, endpoints, limits).
 - `transaction`, `log`, `queue`, `other`: everything else.
 
-The strongest signal: the app **reads the table and never writes it** (no INSERT/UPDATE/DELETE, no ORM save), so someone else does. A table loaded at startup or into a cache is almost always master or config. Give a short `why` with the evidence.
+The strongest signal: the app **reads the table and never writes it** (no INSERT/UPDATE/DELETE, no ORM save), so someone else does. A table loaded at startup or into a cache is almost always master or config. Give a short `why` with the evidence. A table that decides which class or handler runs (the index's "Handlers chosen by data") is always `config`, and so important that its guide must say which class names the code accepts.
 
 A stored procedure (`CALL`, `{call …}`, `EXECUTE`, `@Procedure`, `SimpleJdbcCall`, `PKG.PROC(...)`): its name and where it's called (`path:line`).
 

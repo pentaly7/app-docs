@@ -103,3 +103,9 @@ def terminal_command(script, *args):
         # starts with a bare word: PowerShell prints a quoted path instead of running it
         return " ".join(["py -3" if shutil.which("py") else "python"] + ['"%s"' % a if " " in str(a) else str(a) for a in (script,) + args])
     return " ".join(shlex.quote(str(a)) for a in (sys.executable, script) + args)
+
+
+def python_libraries():
+    """The plugin's own folder for Python packages, per user and Python version: a system Python often refuses
+    `pip install`, and the packages hold compiled code for one version."""
+    return Path.home() / ".app-docs" / ("python%d.%d" % sys.version_info[:2])

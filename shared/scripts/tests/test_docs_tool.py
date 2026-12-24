@@ -16,6 +16,10 @@ HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "docs_tool.py"
 sys.path.insert(0, str(HERE.parent))
 import docs_tool  # noqa: E402
+import host  # noqa: E402
+
+# Many tests run the scripts with an empty home folder, where the code parser isn't installed.
+os.environ["PYTHONPATH"] = str(host.python_libraries())
 
 REMOTE = "git@gitlab.example.com:team/shop.git"
 WEB = "https://gitlab.example.com/team/shop"

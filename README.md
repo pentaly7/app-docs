@@ -42,6 +42,7 @@ claude plugin install app-docs@app-docs
 ## Requirements
 
 - git, Python 3.8+ (the scripts are stdlib-only)
+- repos with Go or Java code: Python 3.9+ and the tree-sitter parser. Install it once per computer, in a terminal: `python3 shared/scripts/setup_check.py install`. It goes to `~/.app-docs/`, not into your Python
 - draw.io mode: the draw.io skill, the draw.io desktop app and Graphviz
 - macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`, or `setup_check.py drawio` for draw.io mode: it tries each program and says how to install what is missing
 - sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
@@ -117,6 +118,8 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
   └─ "run /app-docs:sync"
 ```
 
+**Code index (Go and Java).** Before the agents start, a script reads the syntax trees of the repo, in seconds and without a model. It lists the entry points (HTTP routes, sockets, message listeners, schedules, background threads, menus), what chooses the code for a message (a switch, an if-chain, a map, a config file, a database table), and the tables in SQL text. Each flow agent gets the exact line ranges that run for its flow, in call order, so agents search less and read ranges, not whole files. The index can miss calls made by reflection or injection, so agents still check the code. See it for your repo: `python3 shared/scripts/code_index.py show --repo <repo>`. Other languages work as before, without an index.
+
 Each agent gets a reading list made for its mode (story and redraw agents skip the writing templates, Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
 
 Fact checks (no LLM): numbers with units, backtick names and status codes are compared before and after the humanizer (any change fails, and the humanizer gets one retry), before and after the fix step (reported), and between the two guides (mismatches reported for you to decide). Log messages and metric names in the User Guide must exist in the code.
@@ -158,6 +161,13 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.3.0 (to 3.4.0)
+
+Nothing is redone.
+- **Install the code parser once per computer** if you have Go or Java repos: `python3 shared/scripts/setup_check.py install`. Without it, `generate` and `update` stop and show this command; an unattended run continues without the index.
+- **Code index:** the app, flow and data agents start from a script's map of the code instead of searching for it (see "How a run works").
+- **Java apps built with Ant** (`build.xml`) are found now. Before, `generate` didn't see them.
 
 ### From 3.2.0 (to 3.3.0)
 

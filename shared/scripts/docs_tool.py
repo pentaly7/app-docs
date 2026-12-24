@@ -88,6 +88,7 @@ MARKERS = {
     "pom.xml": "java",
     "build.gradle": "java",
     "build.gradle.kts": "java",
+    "build.xml": "java",        # Ant
     "composer.json": "php",
     "package.json": "js",
 }
@@ -1514,6 +1515,21 @@ def _flow_numbering(app_state):
     return out
 
 
+def _code_index(repo):
+    """The code index, or None for a repo without Go or Java code and on a computer without the parser."""
+    import code_index
+    try:
+        return code_index.CodeIndex(repo) if code_index.has_code(repo) else None
+    except code_index.ParserMissing:
+        return None
+
+
+def _code_behind(index, entry):
+    """The line ranges that run for a flow's entry (path:line), or None when the index can't tell."""
+    match = re.match(r"^(.+?):(\d+)", entry or "")
+    return index.trace(match.group(1), int(match.group(2))) if index and match else None
+
+
 def cmd_briefs(args):
     """One brief per flow group (the app agent groups flows that share most of their code), so one agent
     reads a shared core once. Derived from the app state and facts; the orchestrator never writes them."""
@@ -1533,11 +1549,13 @@ def cmd_briefs(args):
     for flow in app_state.get("flows", []):
         if flow["id"] in wanted and flow["id"] in numbering and flow.get("status", "active") == "active":
             groups.setdefault(flow.get("group") or "all", []).append(flow)
+    index = _code_index(repo)
     written = []
     for group, flows in groups.items():
         brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
                  "spec_dir": _work(repo, "specs", app_id).relative_to(repo).as_posix(),
                  "flows": [{"flow": f, "numbers": numbering[f["id"]],
+                            "code": _code_behind(index, f.get("entry")),
                             "subflows_owned": f.get("subflows_owned", []),
                             "subflows_used": {sub: owned.get(sub) for sub in f.get("subflows_used", [])},
                             "fragment_dir": _work(repo, "fragments", app_id, f["id"]).relative_to(repo).as_posix(),

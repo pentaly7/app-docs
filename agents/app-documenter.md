@@ -19,7 +19,17 @@ In draw.io mode, read the draw.io skill's `SKILL.md` only if the `diagrams` comm
 
 ### 1. Map the app from its entry points inward
 
-Large repos don't fit in context, so read deliberately:
+Large repos don't fit in context, so read deliberately.
+
+**Start from the code index** your prompt names (a script wrote it from the syntax trees, for Go and Java). It lists the entry points with their line ranges, the switches and if-chains that hand a request to its code (one line per value), handlers whose class name comes from data, config files that name classes, the tables in SQL text, and libraries without source here. Use it like this:
+- Don't grep for what it already lists. Open the ranges it gives, confirm each flow, and drop what isn't one (a switch on a log level, a callback that only reloads a file).
+- A selection by message type, code or menu number: usually one flow per value or group of values. Use the branch's first line as the flow's `entry` (`path:line`), so the flow agent gets exactly that branch.
+- `NEVER REACHED` on a branch is a defect in the app: a gotcha in the Dev Guide.
+- **Handlers chosen by data:** list the classes that fit as the possible handlers, name the table or config file and the column or key, and ask the dev for its rows (conventions §14). The code can't tell which ones are active.
+- **Libraries without source here:** say "source not available" for what happens inside them. Don't guess it.
+- It misses what reflection, injection and generated code hide. Something registers entry points in a way it doesn't show → search for that way, as below.
+
+Without an index ("none"), or for other languages:
 - Entry points: `main` packages, the Spring Boot application class, `public/index.php` and route files, `artisan` commands, `package.json` scripts, the router/pages folder, scheduler and queue registrations, CLI registrations.
 - **Every flow** (conventions §9): grep for registrations (`router.`, `@GetMapping`, `Route::`, `app.get(`, `HandleFunc`, `@KafkaListener`, `cron`, `schedule`, `createBrowserRouter`, `pages/`…) instead of opening every file. For each: label, kind, entry `path:line`, a purpose. You don't trace important flows' branches: their flow agent does.
 - **ISO 8583 apps:** one flow per MTI and processing code the app routes (conventions §9), found where it switches on the MTI and DE 3. When that routing comes from a database table, list what you find and ask the dev for the table's export (conventions §14).
