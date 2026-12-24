@@ -116,14 +116,14 @@ class FlowPick(unittest.TestCase):
             state_file.write_text(json.dumps(state), encoding="utf-8")
             run(repo.path, "assemble", "--repo", str(repo.path), "--app-state", str(state_file), code=0)
             out = run(repo.path, "flow-pick", "--repo", str(repo.path), "--app-state", str(state_file), "--flows", "list,refund", code=0)[1]
-            self.assertEqual(out["important"], 2)
+            self.assertEqual(out["levels"], {"full": 2, "short": 0, "list": 1})
             self.assertIn("op:app-flow/create", out["removed_sections"], "a section of a flow no longer picked goes")
             guide = (repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
             self.assertNotIn('id="app-flow/create"', guide)
             self.assertLess(guide.index('docgen:flow id="refund"'), guide.index('docgen:flow id="list"'), "index order")
             self.assertLess(guide.index('docgen:flow id="list"'), guide.index('docgen:section id="data-flow"'), "inside app-flow")
-            flows = {f["id"]: f["important"] for f in json.loads(state_file.read_text(encoding="utf-8"))["flows"]}
-            self.assertEqual(flows, {"create": False, "refund": True, "list": True})
+            flows = {f["id"]: f["level"] for f in json.loads(state_file.read_text(encoding="utf-8"))["flows"]}
+            self.assertEqual(flows, {"create": "list", "refund": "full", "list": "full"})
         finally:
             repo.cleanup()
 

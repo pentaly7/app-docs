@@ -66,7 +66,7 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 <!-- docgen:render id="flow-index" -->
 <!-- /docgen:render -->
 
-<!-- docgen:flow id="create-payment" -->
+<!-- docgen:flow id="flows" -->
 
 <!-- docgen:section id="state-machine" -->
 ## Status dan Perubahannya          ← hanya jika app memakai fsm dan state machine ditemukan (state-machines.md §6)

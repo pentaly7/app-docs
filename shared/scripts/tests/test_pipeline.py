@@ -76,8 +76,8 @@ class FakeAgents:
         (repo / "docs" / app / "dev-guide.md").write_text(doc("Dev Guide", dev_ids), encoding="utf-8")
         (repo / "docs" / app / "operator-guide.md").write_text(doc("User Guide", op_ids), encoding="utf-8")
         sections = {"%s:%s" % (k, s): {"sha": sha, "files": ["handler.go"], "status": "active"} for k, ids in (("dev", dev_ids), ("op", op_ids)) for s in ids}
-        flows = [{"id": "create", "label": "POST /pay", "important": True, "group": "core", "entry": "handler.go:3"}]
-        flows += [{"id": "iso-%02d" % n, "label": "0200/0110%02d" % n, "important": n < 10, "group": "core" if n < 6 else "batch",
+        flows = [{"id": "create", "label": "POST /pay", "effects": ["money"], "group": "core", "entry": "handler.go:3"}]
+        flows += [{"id": "iso-%02d" % n, "label": "0200/0110%02d" % n, "effects": ["external"] if n < 10 else [], "group": "core" if n < 6 else "batch",
                    "entry": "handler.go:%d" % (3 + n)} for n in range(1, self.flows)]
         if self.questions:
             ask = repo / prompt.split("Questions for the dev: ", 1)[1].splitlines()[0]
@@ -320,9 +320,9 @@ class WithTheDev(unittest.TestCase):
         self.assertEqual(action["action"], "done", action)
         self.assertEqual([q.split(":", 1)[0] for q in asked],
                          ["pick", "remember", "chunks", "review", "review", "tables", "proc", "review"])
-        flows = {f["id"]: f["important"] for f in self.app_state()["flows"]}
-        self.assertFalse(flows["create"], "POST /pay doesn't match 0200/*")
-        self.assertEqual(sum(flows.values()), 11)
+        flows = {f["id"]: f["level"] for f in self.app_state()["flows"]}
+        self.assertEqual(flows.pop("create"), "short", "POST /pay doesn't match 0200/*")
+        self.assertEqual(set(flows.values()), {"full"})
         saved = json.loads((self.root / "docs/.docgen/state.json").read_text(encoding="utf-8"))["apps"]["shop"]["flow_pick"]
         self.assertEqual((saved["rule"], len(saved["known"])), ("0200/*", 12))
         kinds = [k for k, _ in agents.calls]
@@ -348,7 +348,7 @@ class WithTheDev(unittest.TestCase):
         self.assertEqual(action["action"], "done", action)
         self.assertEqual(asked[0].split(":", 1)[0], "new")
         self.assertNotIn("pick", [q.split(":", 1)[0] for q in asked])
-        self.assertFalse({f["id"]: f["important"] for f in self.app_state()["flows"]}["iso-12"])
+        self.assertEqual({f["id"]: f["level"] for f in self.app_state()["flows"]}["iso-12"], "list")
 
     def test_an_answered_question_sends_the_app_agent_back_once(self):
         agents = FakeAgents(questions=["Routing for 0200 is read from a table: can you give an export of it?"])

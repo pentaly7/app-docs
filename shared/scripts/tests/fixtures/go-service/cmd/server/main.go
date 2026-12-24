@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"time"
 
 	"example.com/voucher/internal/handler"
 	"example.com/voucher/internal/service"
@@ -21,6 +22,10 @@ func main() {
 	orders := v1.Group("/vouchers")
 	orders.POST("", auth, h.Create)
 	orders.GET("/:code", h.Get)
+	master := handler.NewMaster(&store.Merchants{}, &store.Products{})
+	v1.POST("/merchants", master.CreateMerchant)
+	v1.POST("/products", master.CreateProduct)
+	v1.POST("/notify", master.Notify)
 	r.GET("/health", func(c *gin.Context) {
 		c.String(200, "ok")
 	})
@@ -30,16 +35,29 @@ func main() {
 		r.Post("/reload", h.Reload)
 	})
 	http.HandleFunc("GET /version", version)
+	http.HandleFunc("GET /count", count(vouchers))
 
 	jobs := cron.New()
 	jobs.AddFunc("@daily", vouchers.Expire)
 
 	w := worker.New(vouchers)
 	go w.Run()
+	go func() {
+		for {
+			vouchers.Expire()
+			time.Sleep(time.Minute)
+		}
+	}()
 	r.Run()
 }
 
 func auth(c *gin.Context) {}
+
+func count(vouchers *service.Vouchers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(vouchers.Find(r.URL.Query().Get("code"))))
+	}
+}
 
 func version(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("1"))

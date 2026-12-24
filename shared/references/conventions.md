@@ -11,7 +11,7 @@ Every agent and script in this plugin follows this file. The validator (`docs_to
 6. Marks (dev doc only, with two exceptions)
 7. Secrets
 8. Unknown deployment facts
-9. Flows: important vs. listed
+9. Flows and their levels
 10. When to split a doc
 11. Owners and escalation
 12. Links to other apps
@@ -28,7 +28,7 @@ Every agent and script in this plugin follows this file. The validator (`docs_to
 | Language | Software-engineering English | Semiformal Bahasa Indonesia: natural, no slang, no "Anda" and no "kamu", no em/en dashes. Tech terms stay English. Business/domain terms stay in their original form. Humanized as the last writing step with humanizer-indonesia (`humanizer.md`). |
 | Code refs | `path:line` for every process **[checked]** | Never a file path or line number **[checked]**. Env var names, table/queue/topic names, URLs, log commands and CLI commands are allowed and encouraged. |
 | Marks | Unverified, contradiction, security finding, removed, diagram-outdated | Only removed and diagram-outdated. Uncertain behavior is simply left out. |
-| Diagrams | Structure, startup, flowchart + sequence per important flow, data-flow, all colored with a legend (`diagrams.md`) | The same files: structure and startup go in `how-it-works` |
+| Diagrams | Structure, startup, flowchart + sequence per full flow, data-flow, all colored with a legend (`diagrams.md`) | The same files: structure and startup go in `how-it-works` |
 
 Both docs describe the same code at the same commit. If they disagree, one of them is wrong. The validator compares the facts in each section that exists in both guides (numbers with units such as `30s` or `5 menit`, `ALL_CAPS` keys such as `PAYMENT_TIMEOUT_MS`, HTTP status codes) and warns on any fact the User Guide has and the Dev Guide doesn't **[checked, warning]**. It doesn't fix them: the final report lists each mismatch for a person to decide.
 
@@ -176,7 +176,7 @@ Agents copy keep blocks unchanged; a script puts back any that a rewrite dropped
 
 Don't guess a team or a channel for alerts or escalation: the rendered tables print their own placeholder until someone fills `manual` in the facts file.
 
-## 9. Flows: important vs. listed
+## 9. Flows and their levels
 
 A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/topic consumer, scheduled job, CLI command, (frontend) a page/route, or an **ISO 8583 message**.
 
@@ -184,20 +184,25 @@ A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/to
 - **Routing in a table:** when the link from MTI and processing code to a handler is in a database table (a `TRX_TYPE` row naming a class), the code alone can't list the flows. List the handlers you find, say in your summary that the list may be incomplete, and ask the dev for an export of that table (§14). Don't guess rows.
 
 - Every detected flow appears in **both** docs and in `apps/<app-id>.json` **[checked]**.
-- **Important** flows get a full subsection with steps, a flowchart and a sequence diagram **[checked]**. The rest go in a table in the `app-flow` index (dev: flow, purpose, `path:line`; operator: flow, purpose, what to check when it fails).
-- Choose importance from the code alone. Rank higher when a flow:
-  - moves money or changes balances
-  - does auth or permissions
-  - writes to a datastore or publishes events
-  - calls external systems
-  - fans out to many internal calls
-  - is a scheduled/batch job (failures are silent)
-  - is on the main user journey (frontend)
+- Every flow has one of three **levels**. A script gives the level (`flow_levels.py`); you never write it:
 
-  Lower: health/metrics endpoints, static pages, thin CRUD reads. As a rule of thumb, an app with 10 or fewer flows documents all of them fully. Larger apps fully document roughly the top third, at least 10, and list the rest. Grouping in the index follows the code's own modules/domains.
+  | Level | In the guides | Which flows |
+  |---|---|---|
+  | `full` | A section with steps, a flowchart, and a sequence diagram with its story when it calls another system **[checked]** | Flows with a risk: they move money, make a change that a person can't easily reverse, or call another system. At most 15 per app, riskiest first; the dev can change the list |
+  | `short` | A section with steps and errors, no diagram (`flow-template.md`, Short sections) **[checked]** | Every other flow that has an effect |
+  | `list` | A row of the flow index (dev: flow, purpose, `path:line`; operator: flow, purpose, what to check when it fails) | Plain reads, health checks, metrics, static pages, and flows documented in a similar flow's section |
 
-- **The dev's pick.** An app with more than 10 flows: after the app agent's ranking, the pipeline asks the dev which flows get a full section: the agent's ranking, all of them, or patterns (`payment/*` on entry paths, `0200/*` on labels). The dev can save the choice (`state.json → apps.<id>.flow_pick`); later runs then ask only about new flows. `docs_tool.py flow-pick` makes the guides match: placeholders for the picked flows, sections of flows no longer picked removed. Your ranking is a suggestion; the pick decides.
-- **Groups for every flow.** Give **every** flow a `group`, not only the important ones, so a flow the dev picks later lands with the code it shares. A group holds at most 8 flows: split a larger shared core by module. A group is also a chunk: in chunk mode, one group is written, reviewed and shown to the dev at a time.
+- **Effects.** The level follows from each flow's `effects`, which the app agent takes from the code alone:
+  - `money`: moves money, changes a balance or a limit, or decides on a payment
+  - `irreversible`: a change that a person can't easily reverse: a message or email to a customer, a file or message to a partner, a delete, a settlement or closed period
+  - `external`: calls another system (diagrams §1). Its own database, cache or files don't count
+  - `write`: any other change to stored data
+  - `logic`: changes nothing, but decides or computes something a reader must understand (login, a price, a permission check)
+  - none (`[]`): only reads and returns
+- **Similar flows.** Flows that run the same steps on other data (create, update or delete of ten master tables) are documented once: the clearest one is the lead, and each of the others gets `same_as: "<lead's id>"`. The lead's section has a table that says what is different in each (`similar:<flow-id>`). Same steps means the same validations, order and error exits, not only the same HTTP verb. Flows with different risks are never similar: a script separates them again.
+- **The dev's pick.** An app with more than 10 flows: the pipeline asks the dev which flows are full: the rule's list, all of them, or patterns (`payment/*` on entry paths, `0200/*` on labels). The dev can save the choice (`state.json → apps.<id>.flow_pick`); later runs then ask only about new flows. `docs_tool.py flow-pick` makes the guides match: placeholders for flows with a section, sections of flows that lost theirs removed.
+- Grouping in the index follows the code's own modules/domains.
+- **Groups for every flow.** Give **every** flow a `group`, so a flow that gets a section later lands with the code it shares. A group holds at most 8 flows: split a larger shared core by module. A group is also a chunk: in chunk mode, one group is written, reviewed and shown to the dev at a time.
 
 ## 10. When to split a doc
 

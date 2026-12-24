@@ -65,8 +65,8 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 <!-- docgen:render id="flow-index" -->
 <!-- /docgen:render -->
 
-<One placeholder line per important flow, in index order. The flow agent writes the section (flow-template.md), and `docs_tool.py assemble` puts it here.>
-<!-- docgen:flow id="create-payment" -->
+<One placeholder line, exactly as below. A script replaces it with one line per flow that gets a section; flow agents write those (flow-template.md), and `docs_tool.py assemble` puts them here.>
+<!-- docgen:flow id="flows" -->
 
 <!-- docgen:section id="state-machine" -->
 ## State machines          ← only when the app has fsm on and a machine was found (state-machines.md §6)

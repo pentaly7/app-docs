@@ -14,8 +14,8 @@ Subcommands (all print JSON to stdout):
   keep-snapshot / keep-restore  hand-written <!-- app-docs:keep --> blocks survive every rewrite
   humanize-plan  every User Guide paragraph and table string in scope for the humanizer, with hints
   facts-set   apply the humanizer's edits to the facts file's Indonesian text in one call
-  briefs      one brief per important flow for the flow agents
-  flow-pick   make exactly the chosen flows important, with placeholders and sections to match
+  briefs      one brief per group of flows for the flow agents
+  flow-pick   give every flow its level (full, short, list), with placeholders and sections to match
   data-assemble  merge the data agent's tables into the facts and the User Guide's data-guide section
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
@@ -49,6 +49,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import flow_levels  # noqa: E402
 import host  # noqa: E402
 
 TEMPLATE_VERSION = 5
@@ -791,11 +792,13 @@ def _drawio_problems(path):
 
 
 def flow_section_problems(text, prefix, flow):
-    """Diagram and story rules for one important flow's section (diagrams-flow.md §4–5). A sequence
-    diagram and its story are required only for flows that call another system (`external`)."""
+    """Diagram and story rules for one flow's section (diagrams-flow.md §4–5). A sequence diagram and its
+    story are required only for full flows that call another system. A short section has no diagram."""
     sid = "app-flow/%s" % flow["id"]
+    if flow_levels.level(flow) == "short":
+        return [] if prefix != "dev" or CODE_REF_RE.search(text) else [("flow-code-missing", "section '%s' has no file:line reference" % sid)]
     kinds = {kind for kind, _ in _diagrams_in(text)}
-    needed = {"flowchart", "sequence"} if flow.get("external", True) else {"flowchart"}
+    needed = {"flowchart", "sequence"} if flow_levels.calls_another_system(flow) else {"flowchart"}
     missing = needed - kinds
     if missing:
         return [("diagram-missing", "section '%s' has no %s" % (sid, " or ".join(sorted(missing))))]
@@ -929,6 +932,12 @@ def cmd_check_fragment(args):
     flow = dict(flow, **part.get("flow", {}))
     files = FileAtCommit(repo)
     problems = []
+    similar = flow_levels.similar(flow, app_state.get("flows", []))
+    details = load_json(frag / "facts.json").get("flow_details", {}).get(frag.name, {}) if (frag / "facts.json").exists() else {}
+    told = {s.get("flow") for s in details.get("similar", []) if all((s.get("difference") or {}).get(lang) for lang in ("en", "id"))}
+    if (frag / "dev.md").exists():
+        for other in (s for s in similar if s["id"] not in told):
+            problems.append({"file": "facts.json", "rule": "similar-missing", "message": "flow_details.%s.similar has no difference (en, id) for `%s`" % (frag.name, other["id"])})
     for kind in ("dev", "op"):
         path = frag / ("%s.md" % kind)
         if not path.exists():
@@ -939,6 +948,9 @@ def cmd_check_fragment(args):
         for rule, message in flow_section_problems(text, kind, flow):
             problems.append({"file": path.name, "rule": rule, "message": message})
         section = part.get("sections", {}).get("%s:app-flow/%s" % (kind, frag.name), {})
+        entries = {s["entry"].split(":", 1)[0] for s in similar if s.get("entry")}
+        if section and not entries <= set(section.get("files", [])):
+            problems.append({"file": "state.json", "rule": "similar-files", "message": "files of %s lacks %s" % (kind, ", ".join(sorted(entries - set(section.get("files", [])))))})
         sha = section.get("sha") or "HEAD"
         for i, line in enumerate(text.splitlines(), start=1):
             for m in CODE_REF_RE.finditer(line):
@@ -1001,11 +1013,11 @@ def cmd_validate(args):
         for flow in app_state.get("flows", []):
             if flow.get("label") and flow["label"] not in full_text:
                 fail(doc_list[0].rel, 0, "flow-missing", "flow '%s' (%s) not mentioned" % (flow["id"], flow["label"]))
-            if flow.get("important") and flow.get("status", "active") == "active":
+            if flow_levels.has_section(flow) and flow.get("status", "active") == "active":
                 sid = "app-flow/%s" % flow["id"]
                 text = next((d.section_text(sid) for d in doc_list if d.section_text(sid) is not None), None)
                 if text is None:
-                    fail(doc_list[0].rel, 0, "flow-section-missing", "important flow '%s' has no section" % flow["id"])
+                    fail(doc_list[0].rel, 0, "flow-section-missing", "%s flow '%s' has no section" % (flow_levels.level(flow), flow["id"]))
                     continue
                 for rule, message in flow_section_problems(text, prefix, flow):
                     fail(doc_list[0].rel, 0, rule, message)
@@ -1188,7 +1200,7 @@ def cmd_validate(args):
         warnings.append("no flows recorded in app state")
 
     payload = {"ok": not failures, "failures": failures, "warnings": warnings,
-               "stats": {"flows": len(ids), "important": sum(1 for f in app_state.get("flows", []) if f.get("important")),
+               "stats": {"flows": len(ids), "levels": flow_levels.counts(app_state.get("flows", [])),
                          "sections": len(sections)}}
     emit(payload, 0 if not failures else 1)
 
@@ -1415,6 +1427,10 @@ def _table_strings(facts, block_id):
                 for k, value in enumerate(column.get("values", [])):
                     if isinstance(value.get("meaning"), dict) and value["meaning"].get("id"):
                         out.append(("%s.columns[%d].values[%d].meaning.id" % (base, j, k), value["meaning"]["id"]))
+    if name == "similar" and flow:
+        for i, item in enumerate(facts.get("flow_details", {}).get(flow, {}).get("similar", [])):
+            if isinstance(item.get("difference"), dict) and item["difference"].get("id"):
+                out.append(("flow_details.%s.similar[%d].difference.id" % (flow, i), item["difference"]["id"]))
     if name == "if-failed" and flow:
         for i, e in enumerate(facts.get("flow_details", {}).get(flow, {}).get("errors", [])):
             for field in ("when", "cause", "check"):
@@ -1504,11 +1520,11 @@ def _work(repo, *parts):
 
 
 def _flow_numbering(app_state):
-    """Heading numbers and split-mode file names for important flows, in index order."""
+    """Heading numbers and split-mode file names for the flows that have a section, in index order."""
     out, n = {}, 0
     for flow in app_state.get("flows", []):
         # removed flows keep their section (with a Removed mark), so they keep their number too
-        if flow.get("important"):
+        if flow_levels.has_section(flow):
             n += 1
             out[flow["id"]] = {"dev": "5.%d" % n, "op": "3.%d" % n,
                                "file": "05-app-flow/%02d-%s.md" % (n, flow["id"]), "op_file": "03-app-flow/%02d-%s.md" % (n, flow["id"])}
@@ -1532,7 +1548,7 @@ def _code_behind(index, entry):
 
 def cmd_briefs(args):
     """One brief per flow group (the app agent groups flows that share most of their code), so one agent
-    reads a shared core once. Derived from the app state and facts; the orchestrator never writes them."""
+    reads a shared core once. A flow's brief also holds the similar flows its section covers. Derived from the app state and facts; the orchestrator never writes them."""
     import docs_render
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
@@ -1554,8 +1570,10 @@ def cmd_briefs(args):
     for group, flows in groups.items():
         brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
                  "spec_dir": _work(repo, "specs", app_id).relative_to(repo).as_posix(),
-                 "flows": [{"flow": f, "numbers": numbering[f["id"]],
+                 "flows": [{"flow": f, "level": flow_levels.level(f), "numbers": numbering[f["id"]],
                             "code": _code_behind(index, f.get("entry")),
+                            "similar": [{"flow": s["id"], "label": s.get("label"), "code": _code_behind(index, s.get("entry"))}
+                                        for s in flow_levels.similar(f, app_state["flows"])],
                             "subflows_owned": f.get("subflows_owned", []),
                             "subflows_used": {sub: owned.get(sub) for sub in f.get("subflows_used", [])},
                             "fragment_dir": _work(repo, "fragments", app_id, f["id"]).relative_to(repo).as_posix(),
@@ -1563,7 +1581,8 @@ def cmd_briefs(args):
                            for f in flows]}
         path = out_dir / ("%s.json" % group)
         save_json(path, brief)
-        written.append({"brief": path.relative_to(repo).as_posix(), "flows": [f["id"] for f in flows]})
+        written.append({"brief": path.relative_to(repo).as_posix(), "flows": [f["id"] for f in flows],
+                        "short_only": all(flow_levels.level(f) == "short" for f in flows)})
     emit({"briefs": written})
 
 
@@ -1636,19 +1655,17 @@ def _cut_section(lines, section_id):
 
 
 def cmd_flow_pick(args):
-    """Make exactly the given active flows important, the dev's choice: they get full sections, every
-    other flow stays a row of the flow index. The guides follow, so the assembler and the validator
-    see one consistent picture: in single mode one placeholder per picked flow without a section, in
-    index order, where the first placeholder was (else at the end of app-flow); a section of a flow no
-    longer picked is removed from both guides and the app state (split mode: its file)."""
+    """Give every active flow its level: full for the given ids, short or list for the others by the rule
+    (flow_levels.py). The guides follow, so the assembler and the validator see one consistent picture:
+    in single mode one placeholder per flow that needs a section and has none, in index order, where the
+    first placeholder was (else at the end of app-flow); a section of a flow that is now only a row of the
+    index is removed from both guides and the app state (split mode: its file)."""
     repo = Path(args.repo).resolve()
     app_state_path = Path(args.app_state)
     app_state = load_json(app_state_path)
-    picked = {f for f in args.flows.split(",") if f}
-    active = [f for f in app_state.get("flows", []) if f.get("status", "active") == "active"]
-    for flow in active:
-        flow["important"] = flow["id"] in picked
-    dropped = [f["id"] for f in active if not f["important"]]
+    flow_levels.set_levels(app_state.get("flows", []), {f for f in args.flows.split(",") if f})
+    active = flow_levels.active(app_state.get("flows", []))
+    dropped = [f["id"] for f in active if not flow_levels.has_section(f)]
     sections = app_state.get("sections", {})
     removed = []
     for kind, doc_key in (("dev", "dev"), ("op", "operator")):
@@ -1671,11 +1688,11 @@ def cmd_flow_pick(args):
             flow_area = [i for i, sid in anchors if sid == "app-flow" or sid.startswith("app-flow/")]
             first = next((i for i, _ in anchors if flow_area and i > max(flow_area) and i not in flow_area), len(lines))
         present = {m.group(1) for l in lines for m in [ANCHOR_RE.match(l.strip())] if m}
-        wanted = ['<!-- docgen:flow id="%s" -->' % f["id"] for f in active if f["important"] and "app-flow/%s" % f["id"] not in present]
+        wanted = ['<!-- docgen:flow id="%s" -->' % f["id"] for f in active if flow_levels.has_section(f) and "app-flow/%s" % f["id"] not in present]
         lines[first:first] = wanted + ([""] if wanted else [])
         host.write_text(target, "\n".join(lines))
     save_json(app_state_path, app_state)
-    emit({"important": sum(1 for f in active if f["important"]), "removed_sections": removed})
+    emit({"levels": flow_levels.counts(active), "removed_sections": removed})
 
 
 def _rewrite_image_paths(text, target_file, app_dir):
@@ -1812,10 +1829,10 @@ def cmd_assemble(args):
                 facts = docs_render.merge_facts(facts, load_json(frag_dir / "facts.json"), flow_id)
             if (frag_dir / "state.json").exists():
                 part = load_json(frag_dir / "state.json")
-                app_state.setdefault("sections", {}).update(part.get("sections", {}))
-                for flow in app_state.get("flows", []):
-                    if flow["id"] == flow_id:
-                        flow.update(part.get("flow", {}))
+                flow = next((f for f in app_state.get("flows", []) if f["id"] == flow_id), {"id": flow_id})
+                flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
+                record = flow_levels.section_record(flow, app_state.get("flows", []))
+                app_state.setdefault("sections", {}).update({key: dict(entry, **record) for key, entry in part.get("sections", {}).items()})
             done.append(flow_id)
             shutil.rmtree(frag_dir)
         except (OSError, ValueError, KeyError) as error:
@@ -1988,7 +2005,12 @@ def cmd_usage_spend(args):
 # ---------------------------------------------------------------- upgrades and skills
 
 # Rough token costs per unit of work, for the opt-in prompt only. They're estimates, not budgets.
-COST = {"data_app": 80_000, "new_section": 25_000, "facts_app": 40_000, "fresh_app": 150_000, "important_flow": 60_000, "diagram": 12_000, "story": 30_000, "op_section": 4_000}
+COST = {"data_app": 80_000, "new_section": 25_000, "facts_app": 40_000, "fresh_app": 150_000, "full_flow": 60_000, "short_flow": 15_000, "diagram": 12_000, "story": 30_000, "op_section": 4_000}
+
+
+def flows_cost(flows):
+    """Estimated tokens to write these flows' sections."""
+    return sum(COST.get("%s_flow" % flow_levels.level(f), 0) for f in flow_levels.active(flows))
 
 
 def cmd_upgrade_plan(args):
@@ -2024,13 +2046,13 @@ def cmd_upgrade_plan(args):
                             "what": "template %s → %s: move every table and list into a facts file, rendered by script from then on" % (frm, to),
                             "units": "%d apps" % len(ids), "tokens": len(ids) * COST["facts_app"]})
     if regenerate:
-        flows = sum(1 for a in regenerate for f in a.get("flows", []) if f.get("important") and f.get("status", "active") == "active")
+        flows = [f for a in regenerate for f in flow_levels.active(a.get("flows", [])) if flow_levels.has_section(f)]
         pending.append({"action": "regenerate", "apps": [a["app_id"] for a in regenerate],
                         "what": "template → %s: regenerate every section" % TEMPLATE_VERSION,
-                        "units": "%d apps, %d important flows" % (len(regenerate), flows),
-                        "tokens": len(regenerate) * COST["fresh_app"] + flows * COST["important_flow"]})
+                        "units": "%d apps, %d flow sections" % (len(regenerate), len(flows)),
+                        "tokens": len(regenerate) * COST["fresh_app"] + flows_cost(flows)})
     else:
-        flows = sum(1 for a in apps for f in a.get("flows", []) if f.get("important") and f.get("status", "active") == "active")
+        flows = sum(flow_levels.counts(a.get("flows", []))["full"] for a in apps)
         diagrams = sum(1 for a in apps for sec in a.get("sections", {}).values() if sec.get("diagram") in ("drawio", "mermaid"))
         op_sections = sum(1 for a in apps for key in a.get("sections", {}) if key.startswith("op:"))
         if state.get("diagram_version") != DIAGRAM_VERSION:
@@ -2678,11 +2700,11 @@ def main():
     p = sub.add_parser("briefs")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p.add_argument("--flows", help="comma-separated flow ids (default: every important flow)")
+    p.add_argument("--flows", help="comma-separated flow ids (default: every flow with a section)")
     p = sub.add_parser("flow-pick")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p.add_argument("--flows", required=True, help="comma-separated ids of the flows that get a full section")
+    p.add_argument("--flows", required=True, help="comma-separated ids of the flows for the full level")
     p = sub.add_parser("data-assemble")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)

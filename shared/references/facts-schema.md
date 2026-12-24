@@ -55,12 +55,14 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
          "ref": "internal/handler/payment.go:42-60",
          "cause": {"id": "Caller mengirim body tanpa `order_id`."}, "check": {"id": "Periksa payload dari caller."}}
       ],
-      "side_effects": [{"text": {"en": "INSERT into `payments` with status `PENDING`"}, "ref": "internal/repo/payment.go:18-30"}]
+      "side_effects": [{"text": {"en": "INSERT into `payments` with status `PENDING`"}, "ref": "internal/repo/payment.go:18-30"}],
+      "similar": [{"flow": "create-topup", "difference": {"en": "Writes `topups`; no `order_id` check", "id": "Menulis ke tabel `topups`; `order_id` tidak diperiksa"}}]
     }
   }
 }
 ```
 
+- `flow_details[].similar`: one entry per flow in the brief's `similar` list (`flow`: its id) with everything that differs from this flow: tables, fields, checks, response. The renderer adds label and code link.
 - `storage[].kind`: `database` | `file` | `object` | `cache` | `queue` | `other` (the same kinds as the data-flow diagram).
 - `common_errors[].symptom`: a log text or a symptom. Plain text that isn't a log message goes in as a bilingual object instead.
 - `logs`: every WARN-or-higher message on the documented flows, plus the INFO lines that mark success. `message` is the fixed text in the code; the changing parts are written `<name>`. The validator searches the code for it.
@@ -153,6 +155,7 @@ Put each marker pair where the template shows it, with nothing between them; `re
 | `glossary` | glossary | glossary | `glossary` |
 | `notes:gotchas`, `notes:tech-debt` | dev-notes | | `notes` |
 | `notes:unverified`, `notes:contradictions`, `notes:security` | dev-notes | | marks in the Dev Guide |
-| `errors:<flow-id>`, `side-effects:<flow-id>` | each important flow | | `flow_details` |
-| `if-failed:<flow-id>` | | each important flow | `flow_details[].errors` |
+| `errors:<flow-id>`, `side-effects:<flow-id>` | each flow section | | `flow_details` |
+| `if-failed:<flow-id>` | | each flow section | `flow_details[].errors` |
+| `similar:<flow-id>` | the section of a flow with similar flows | same | `flow_details[].similar`, app state `flows` |
 | `data-guide` | | data-guide | `data`, `manual.values` (in a workspace: a pointer to the Data Guide page) |

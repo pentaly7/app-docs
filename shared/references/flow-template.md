@@ -1,6 +1,6 @@
 # Flow section template (written by the flow agent)
 
-You write **one** important flow's section, once for each guide, as two fragment files. `docs_tool.py assemble` puts them into the guides (single or split mode) and fixes the diagram paths. Write image paths as `diagrams/<file>`, exactly as below.
+You write **one** flow's section, once for each guide, as two fragment files. `level` in the brief says which kind: a **full** section (`dev.md` and `op.md` below) or a **short** one (Short sections). `docs_tool.py assemble` puts them into the guides (single or split mode) and fixes the diagram paths. Write image paths as `diagrams/<file>`, exactly as below.
 
 - `dev.md` and `op.md` each start with the section's anchor line, then the heading with the number from your brief, then the subtitle (conventions §3–4).
 - The lists marked `docgen:render` are filled from `facts.json` (`flow_details.<flow-id>`, facts-schema.md). Leave the markers empty.
@@ -71,5 +71,49 @@ You write **one** important flow's section, once for each guide, as two fragment
 
 **Tanda berhasil:** <row baru di tabel `payments` status `PENDING`, log `payment created`>
 <!-- docgen:render id="if-failed:create-payment" -->
+<!-- /docgen:render -->
+```
+
+## Short sections
+
+For a flow with `level: "short"`: what a reader needs when it fails or must change, and nothing else. No flowchart, no sequence diagram, no story. Anchor, heading, subtitle and rendered blocks as in a full section; at most 8 steps, one line each.
+
+`dev.md`:
+
+```markdown
+<!-- docgen:section id="app-flow/update-customer" -->
+### 5.4 Update customer (`PUT /v1/customers/{id}`)
+> …
+
+1. `CustomerHandler.Update` validates the body ([`internal/handler/customer.go:51-70`](…)); 400 when `name` is empty.
+2. `CustomerRepo.Save` updates the row and writes `customer_history` in one transaction ([`internal/repo/customer.go:33-58`](…)).
+
+<!-- docgen:render id="errors:update-customer" -->
+<!-- /docgen:render -->
+
+<!-- docgen:render id="side-effects:update-customer" -->
+<!-- /docgen:render -->
+```
+
+`op.md`:
+
+```markdown
+<!-- docgen:section id="app-flow/update-customer" -->
+### 3.4 Mengubah data customer (`PUT /v1/customers/{id}`)
+> …
+
+<2 sampai 4 kalimat: data apa yang masuk, apa yang diperiksa, tabel apa yang berubah, dan apa yang diterima caller.>
+
+**Tanda berhasil:** <row di tabel `customers` berubah, log `customer updated`>
+<!-- docgen:render id="if-failed:update-customer" -->
+<!-- /docgen:render -->
+```
+
+## Similar flows
+
+When the brief's `similar` list isn't empty, this section also documents those flows. Write the section for its own flow, then put this block at the end of both fragments, and what is different in each of them into `facts.json` (`flow_details.<flow-id>.similar`, facts-schema.md):
+
+```markdown
+<!-- docgen:render id="similar:create-customer" -->
 <!-- /docgen:render -->
 ```

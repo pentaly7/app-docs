@@ -76,8 +76,8 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 | Job | When | Steps |
 |---|---|---|
 | `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → devreview → devfix → humanize → finish |
-| `update` | drift, or FSM newly enabled | app (`update`) → pick → per chunk: flows (stale or new important flows) or data (when its section is stale) → … as fresh |
-| `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every important flow, and the data chunk |
+| `update` | drift, or FSM newly enabled | app (`update`) → pick → per chunk: flows (stale or new ones, and ones whose level changed) or data (when its section is stale) → … as fresh |
+| `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every flow with a section, and the data chunk |
 | `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → devreview → devfix → humanize → finish |
 | `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → humanize → finish |
 | `facts` | accepted upgrade, or template 3 with drift | app (`facts`) → finish |
@@ -87,7 +87,9 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 
 Template jobs come first, then update, data, redraw, restory, rehumanize. When every app of a repo is done, `state.json → template_version` is the lowest app's; after an accepted upgrade the other versions are set to the plugin's.
 
-**Pick.** After the app agent: its questions for the dev (a real answer sends it back once, with the answers, to fix the inventory), then, for an app with more than 10 flows, which flows get a full section (fresh and regenerate; with a saved `flow_pick`, only new flows are asked about), whether to save the choice, and, with more than 10 flows to write in more than one group, whether to work in chunks (with the token estimate). Unattended: the agent's ranking, not saved, no chunks. `docs_tool.py flow-pick` makes the guides match.
+**Pick.** After the app agent: its questions for the dev (a real answer sends it back once, with the answers, to fix the inventory), then, for an app with more than 10 flows, which flows are full (fresh and regenerate; with a saved `flow_pick`, only new flows are asked about), whether to save the choice, and, when the flow sections cost more than about 400k tokens in more than one group, whether to work in chunks. Unattended: the rule's list, not saved, no chunks. `docs_tool.py flow-pick` makes the guides match.
+
+**Levels.** `flow_levels.py` gives every flow its level from the `effects` that the app agent stated (conventions §9): full (at most 15 by the rule), short, or a row of the index. On an update, flows keep their level and only new flows get one. The scripts own `level`: what an agent writes there is undone. A flow agent whose brief has only short flows gets no diagram rules in its reading list. The report names risky flows that have a short section.
 
 **Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (Opus, scoped to that chunk; the data chunk with its own focus) → fix → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Sync only takes `done` apps, so a guide that is part-way through its chunks is never synced.
 

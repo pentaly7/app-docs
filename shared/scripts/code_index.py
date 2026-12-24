@@ -9,6 +9,7 @@ It is a starting point, not the truth: reflection, dependency injection and gene
 tree-sitter, which `setup_check.py install` puts in ~/.app-docs; everything else is the standard library.
 """
 import argparse
+import difflib
 import json
 import os
 import re
@@ -33,6 +34,16 @@ HTTP_CALLS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Get",
 JAVA_HTTP_CALLS = {"get", "post", "put", "delete", "patch"}         # Javalin, Spark: app.get("/x", handler)
 SCHEDULE_CALLS = {"AddFunc", "AddJob", "Every", "schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay"}
 MESSAGE_CALLS = {"Subscribe", "QueueSubscribe", "Consume", "SubscribeSync", "subscribe", "basicConsume"}
+# library types and calls that talk to another system. A name that isn't here only costs a hint: the agent reads the code
+OUTSIDE_TYPES = {"RestTemplate", "RestClient", "WebClient", "HttpClient", "CloseableHttpClient", "HttpURLConnection", "HttpsURLConnection",
+                 "URLConnection", "OkHttpClient", "ManagedChannel", "KafkaTemplate", "KafkaProducer",
+                 "RabbitTemplate", "AmqpTemplate", "JmsTemplate", "MessageProducer", "JavaMailSender", "Transport", "FTPClient", "ChannelSftp",
+                 "S3Client", "AmazonS3", "import net/http:Client", "import google.golang.org/grpc:ClientConn", "import github.com/segmentio/kafka-go:Writer"}
+SOCKETS = {"Socket", "SSLSocket", "SocketChannel"}         # also what accept() returns: only opening one calls out
+OUTSIDE_CALLS = {"import net/http": {"Get", "Post", "PostForm", "Head", "NewRequest", "NewRequestWithContext"}, "import net/smtp": {"SendMail"},
+                 "import net": {"Dial", "DialTimeout", "DialTCP"}, "import google.golang.org/grpc": {"Dial", "DialContext", "NewClient"}}
+SIMILAR = 0.85                  # share of equal calls, in order, that makes two entries look alike
+SIMILAR_CALLS = 4               # fewer calls than this say too little to compare
 HELPER_CALLERS = 8              # called from this many functions: a shared helper, not a step of one flow
 MAX_IMPLEMENTATIONS = 3         # more than this behind one interface call: a selection, not a step
 MAX_STEPS = 60
@@ -294,7 +305,9 @@ class CodeIndex:
                 add(kind, label + (" (%s)" % started[function.owner] if kind == "main" and function.owner in started else ""), function)
             for call in function.calls:
                 self._add_registered(call, function, add)
-                if call.background:
+                if call.background and call.on is None:
+                    add("background", "goroutine", function, call.functions[0].start, call.functions[0].end)
+                elif call.background:
                     for target, _ in self._targets(call, function):
                         if target.endless:
                             add("background", "goroutine", target)
@@ -357,6 +370,8 @@ class CodeIndex:
                 add(kind, label, function, inline[-1].start, inline[-1].end)
         elif named:
             add(kind, label, named[-1])
+        elif kind != "registered" and self._made_by(call, function):
+            add(kind, label, self._made_by(call, function)[-1])
         else:
             for argument in call.arguments:
                 made = self._kind_of(argument, function) if argument != ("self",) else None
@@ -375,6 +390,17 @@ class CodeIndex:
                     for method in self._handler_methods(made.name, function.file):
                         if kind != "http" or method.name == "ServeHTTP":
                             add(kind, label, method)
+
+    def _made_by(self, call, function):
+        """The repo's functions whose result is an argument of the call: mux.HandleFunc("/x", redeem(service))."""
+        out = []
+        for argument in call.arguments:
+            if argument and argument[0] == "function":
+                out += self._facts.functions.get((argument[1], argument[2]), [])
+            elif argument and argument[0] == "call":
+                kind = self._kind_of(argument[1], function)
+                out += self._methods(kind.name, argument[2], function.file) if kind else []
+        return out
 
     def _handler_methods(self, type_name, near):
         """The methods that a type has because of an interface or base type in the repo, or Go's ServeHTTP."""
@@ -454,21 +480,34 @@ class CodeIndex:
 
     # ------------------------------------------------------------ the code behind one entry
 
+    def _function_at(self, path, line):
+        """The innermost function around a line, or None."""
+        return max((f for f in self._functions if f.file == path and f.start <= line <= f.end), key=lambda f: f.start, default=None)
+
     def trace(self, path, line):
         """The code that runs from an entry, or None when no function is there:
         {"start": place, "steps": [{place, function, depth, how}], "helpers": [place], "choices": [...], "more": count}.
         An entry inside a branch of a switch follows only that branch."""
-        inside = [f for f in self._functions if f.file == path and f.start <= line <= f.end]
-        if not inside:
+        function = self._function_at(path, line)
+        if function is None:
             return None
-        function = max(inside, key=lambda f: f.start)
         start, end = function.start, function.end
         branches = [(b.start, b.end) for s in function.selections for b in s.branches]
         branches += [(v.start, v.end) for c in function.calls for v in c.functions if not v.name]
         for low, high in branches:
             if low <= line <= high and high - low < end - start:
                 start, end = low, high
-        steps, helpers, choices, seen, more = [], {}, [], {id(function)}, 0
+        steps, helpers, choices, more = self._reach(function, start, end)
+
+        def place(target):
+            return "%s:%d-%d" % (target.file, target.start, target.end)
+        return {"start": "%s:%d-%d" % (path, start, end), "in_function": "%s %s" % (place(function), function.title),
+                "steps": [{"code": place(target), "function": target.title, "depth": depth, **({"how": how} if how else {})} for target, depth, how in steps],
+                "helpers": ["%s %s" % (place(target), target.title) for target in helpers], "choices": choices, "more": more}
+
+    def _reach(self, function, start, end):
+        """What runs from these lines of a function: ([(function, depth, how)] in call order, [shared helper], [choice], count left out)."""
+        steps, helpers, choices, seen, more = [], [], [], {id(function)}, 0
 
         def follow(current, low, high, depth):
             nonlocal more
@@ -486,17 +525,66 @@ class CodeIndex:
                     if id(target) in seen:
                         continue
                     seen.add(id(target))
-                    place = "%s:%d-%d" % (target.file, target.start, target.end)
                     if id(target) in self._helpers:
-                        helpers[target.title] = place
+                        helpers.append(target)
                     elif len(steps) >= MAX_STEPS:
                         more += 1
                     else:
-                        steps.append({"code": place, "function": target.title, "depth": depth, **({"how": how} if how else {})})
+                        steps.append((target, depth, how))
                         follow(target, target.start, target.end, depth + 1)
         follow(function, start, end, 1)
-        return {"start": "%s:%d-%d" % (path, start, end), "in_function": "%s:%d-%d %s" % (path, function.start, function.end, function.title),
-                "steps": steps, "helpers": ["%s %s" % (p, n) for n, p in helpers.items()], "choices": choices, "more": more}
+        return steps, helpers, choices, more
+
+    # ------------------------------------------------------------ what an entry does, and which entries look alike
+
+    def _does(self, function, start, end):
+        """" · writes A, B · calls out: Socket" for the code behind these lines, or ""."""
+        steps, helpers, _, _ = self._reach(function, start, end)
+        whole = [target for target, _, _ in steps] + helpers + ([function] if (start, end) == (function.start, function.end) else [])
+        writes = sorted({use.table for f in whole for use in f.sql if use.writes})
+        calls = [(f, c) for f in whole for c in f.calls]
+        calls += [(function, c) for c in function.calls if function not in whole and start <= c.line <= end]
+        out = sorted({name for f, call in calls for name in [self._outside(call, f)] if name})
+        return "".join(" · %s %s" % (word, ", ".join(names[:6]) + (" …" if len(names) > 6 else ""))
+                       for word, names in (("writes", writes), ("calls out:", out)) if names)
+
+    def _outside(self, call, function):
+        """The name of the client when a call talks to another system."""
+        if call.on and call.on[0] == "package":
+            return "%s.%s" % (call.on[1].rsplit("/", 1)[-1].split(" ")[-1], call.name) if call.name in OUTSIDE_CALLS.get(call.on[1], ()) else None
+        kind = self._kind_of(call.on, function)
+        if kind is None or kind.name in self._facts.types:
+            return None
+        name = kind.name if ":" in kind.name else kind.name.rsplit(".", 1)[-1]
+        opens = name in SOCKETS and call.name in ("<init>", "connect", "open")
+        return re.split(r"[/:]", name)[-1] if name in OUTSIDE_TYPES or opens else None
+
+    def _call_shape(self, function, start, end):
+        """The calls behind these lines in order, each as its first word: createUser and createProduct are both "create"."""
+        steps, _, _, _ = self._reach(function, start, end)
+        calls = [c for c in function.calls if start <= c.line <= end] + [c for target, _, _ in steps for c in target.calls]
+        return [re.match(r"[A-Z]*[a-z0-9<>_]*", c.name).group(0).lower() for c in calls]
+
+    def similar(self, root="."):
+        """[[entry]]: HTTP and gRPC entries that make the same calls in the same order, on other types or tables."""
+        shapes = []
+        for entry in self.entries(root):
+            if entry["kind"] in ("http", "grpc"):
+                shape = self._call_shape(self._function_at(entry["file"], entry["line"]), entry["line"], entry["end"])
+                if len(shape) >= SIMILAR_CALLS:
+                    shapes.append((entry, shape))
+        groups = []                 # [(first entry, its shape, entries)]
+        for entry, shape in shapes:
+            verb = entry["label"].split(" ")[0]
+            for first, model, members in groups:
+                if first["kind"] == entry["kind"] and (entry["kind"] == "grpc" or first["label"].split(" ")[0] == verb):
+                    match = difflib.SequenceMatcher(None, model, shape, autojunk=False)
+                    if match.real_quick_ratio() >= SIMILAR and match.quick_ratio() >= SIMILAR and match.ratio() >= SIMILAR:
+                        members.append(entry)
+                        break
+            else:
+                groups.append((entry, shape, [entry]))
+        return [members for _, _, members in groups if len(members) > 1]
 
     # ------------------------------------------------------------ text for agents
 
@@ -509,7 +597,9 @@ class CodeIndex:
                 hidden = len(lines) - MAX_LINES
                 parts.append("## %s\n%s%s" % (title, "\n".join("- " + line for line in lines[:MAX_LINES]),
                                               "\n- … and %d more: `code_index.py show`" % hidden if hidden > 0 else ""))
-        part("Entry points", ["%s · %s · %s:%d-%d %s" % (e["kind"], e["label"], e["file"], e["line"], e["end"], e["function"]) for e in self.entries(root)])
+        part("Entry points", ["%s · %s · %s:%d-%d %s%s" % (e["kind"], e["label"], e["file"], e["line"], e["end"], e["function"],
+                                                       self._does(self._function_at(e["file"], e["line"]), e["line"], e["end"])) for e in self.entries(root)])
+        part("Entries that look alike", [" = ".join("`%s`" % e["label"] for e in group) for group in self.similar(root)])
         selections = self.selections(root)
         largest = sorted(selections, key=lambda s: -len(s[1].branches))[:MAX_SELECTIONS]
         for function, selection in (s for s in selections if s in largest):
@@ -517,7 +607,7 @@ class CodeIndex:
             for branch in selection.branches:
                 again = [v for v in branch.values if v in seen]
                 seen |= set(branch.values)
-                lines.append("%s · %d-%d%s" % (", ".join(branch.values), branch.start, branch.end,
+                lines.append("%s · %d-%d%s%s" % (", ".join(branch.values), branch.start, branch.end, self._does(function, branch.start, branch.end),
                                                " · NEVER REACHED: %s is already handled above" % ", ".join(again) if again else ""))
             part("Selection by `%s` in %s · %s:%d" % (selection.subject, function.title, function.file, selection.line), lines)
         part("Handlers chosen by data", ["%s:%d %s loads the class named by `%s`%s%s" % (

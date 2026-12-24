@@ -47,10 +47,10 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
 - `kind`: `backend` | `frontend` | `worker` | `cli` | `library`.
 - `stage`: `pending` (never documented), `working`, `failed` (with a `stage_error` string) or `done`. Only `done` apps are synced and get READMEs.
-- `apps.<id>.flow_pick`: the dev's saved choice of flows with a full section (conventions §9): `rule` (`ranking`, `all`, or the patterns typed), `include` and `exclude` (new flows decided later), `known` (flow ids the dev has seen). Later runs apply it and ask only about flows not in `known`. Edit it, or delete it to be asked again.
+- `apps.<id>.flow_pick`: the dev's saved choice of flows with a full section (conventions §9): `rule` (`ranking`, `all`, or the patterns typed), `include` and `exclude` (flow ids that are always or never full), `known` (flow ids the dev has seen). Later runs apply it and ask only about flows not in `known`. To make one flow full, add its id to `include` (`{"include": ["<flow-id>"]}` is enough when there is no saved choice); the next run rewrites its section. Delete it to be asked again.
 - `chunks`, `chunk`, `chunked`: written by `pipeline.py` while a job runs: the job's chunks (a flow group each, or one for all flows, then `data`), the one it's on, and whether the dev asked for a review stop per chunk.
 - `job`, `step`, `jobs`, `job_started`, `flows_todo`, `flows_done`: written by `pipeline.py` only, while an app has work (pipeline §5). They're what lets a cut-off run resume at the same step; they're removed when the app is `done`. 2.x stages (`app-done`, `drafted`, …) aren't continued: the next run asks to start those apps fresh.
-- `flows_done`: important flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
+- `flows_done`: flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
 - `diagram_version`: the diagram rules the diagrams were last drawn with. When it differs from the plugin's, the next run redraws the diagrams only (text untouched).
 - `story_version`: the sequence-story rules the stories were last written with. When it differs from the plugin's, the next run re-reads the code and rewrites only the stories.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
@@ -85,7 +85,8 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
       "id": "create-payment",
       "label": "POST /v1/payments",
       "kind": "http",
-      "important": true,
+      "effects": ["money", "external"],
+      "level": "full",
       "entry": "services/payment-api/internal/handler/payment.go:42",
       "status": "active",
       "removed_in": null
@@ -111,11 +112,14 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
 - In split mode, `docs.dev` and `docs.operator` are folders (`docs/payment-api/dev/`).
 - `flows[].kind`: `http` | `grpc` | `consumer` | `cron` | `cli` | `page` | `iso8583` | `other`.
-- `flows[].external`: the flow calls another system (diagrams §1); only then does it get a sequence diagram and story. Missing means true (docs from before 2.10.2).
+- `flows[].effects`: what the flow does: any of `money`, `irreversible`, `external`, `write`, `logic`, or `[]` (conventions §9). Written by the app agent for every flow; a flow agent corrects it. Older docs have `external` (true or false) instead.
+- `flows[].level`: `full` | `short` | `list`. **Scripts own it** (`flow_levels.py`): agents never write or change it. Older docs have `important` (true: full, false: list) until an update touches the app.
+- `flows[].same_as`: the id of the flow whose section documents this one, because it runs the same steps on other data (conventions §9).
+- `sections["…:app-flow/<id>"].level`, `.similar`: the level and the similar flows that the section was written for, recorded by the assembler. A section is written again when they no longer match.
 - `flows[].group`: flows documented by one flow agent together because they share most of their code; at most 8, and set on every flow, picked or not (conventions §9). A group is also a chunk. Missing means one group for all.
 - `stage_at`: when `stage` last changed, written by `docs_tool.py stage`.
 - `docmost.pages.<key>.content_hash`: the title and text as last published, with each diagram's hash in the text. A page without it exists in Docmost but its text wasn't sent completely; the next sync sends it. `uploads`: the diagrams on that page, by content hash, so an update doesn't upload an unchanged one again.
-- `flows[].subflows_owned` / `subflows_used`: shared sub-flow ids (`shared.<sub-id>` diagrams). Exactly one important flow owns each; its agent draws it.
+- `flows[].subflows_owned` / `subflows_used`: shared sub-flow ids (`shared.<sub-id>` diagrams). Exactly one full flow owns each; its agent draws it.
 - `flows[].label` must appear verbatim in both docs. The validator checks this.
 - Section keys: `dev:<section-id>` or `op:<section-id>`, matching the anchors.
 - `blobs` / `blobs_at`: written by `docs_tool.py stamp`, never by agents. The git blob id of each file in `files` at the section's commit, so drift compares file contents and still works after a squash merge or rebase removes the commit.

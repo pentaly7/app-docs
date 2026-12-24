@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import docs_tool as dt  # noqa: E402
+import flow_levels  # noqa: E402
 import host  # noqa: E402
 
 BLOCK_RE = re.compile(r'^<!--\s*docgen:render\s+id="([^"]+)"\s*-->\s*$')
@@ -28,7 +29,7 @@ UNKNOWN_AT = {"dev": "_Unknown — not in this repository. Fill it in at `%s` �
               "op": "_Belum diketahui: tidak ada di repository ini. Isi di `%s` → `manual.%s`._"}
 NONE = {"dev": "_None._", "op": "_Tidak ada._"}
 
-# Block ids each guide must contain (template version 4). Per-flow blocks are checked per important flow.
+# Block ids each guide must contain (template version 4). Per-flow blocks are checked per flow with a section.
 REQUIRED = {
     "dev": ["config", "flow-index", "storage", "notes:gotchas", "notes:unverified", "notes:contradictions",
             "notes:security", "notes:tech-debt", "glossary"],
@@ -154,13 +155,16 @@ def render_block(block_id, facts, ctx, section):
 
     if block_id == "flow-index":
         details = facts.get("flows", {})
+        labels = {f["id"]: f.get("label", f["id"]) for f in ctx.app_state.get("flows", [])}
         rows = []
         for f in ctx.app_state.get("flows", []):
             if f.get("status") == "removed":
                 continue
             d = details.get(f["id"], {})
             third = ctx.ref(f.get("entry"), section) if dev else t(d.get("check"))
-            rows.append([_code(f.get("label")), t(d.get("purpose")), third])
+            lead = flow_levels.lead_id(f, ctx.app_state["flows"])
+            same = ("Same steps as %s." if dev else "Langkahnya sama dengan %s.") % _code(labels[lead]) if lead != f["id"] else ""
+            rows.append([_code(f.get("label")), " ".join(x for x in (t(d.get("purpose")), same) if x), third])
         header = ["Flow", "Purpose", "Code"] if dev else ["Flow", "Fungsi", "Jika gagal, periksa"]
         return _table(header, rows, none)
 
@@ -216,6 +220,14 @@ def render_block(block_id, facts, ctx, section):
         key = {"gotchas": "gotchas", "tech-debt": "tech_debt"}[flow]
         items = facts.get("notes", {}).get(key, [])
         return ["- %s%s" % (t(n.get("text")), " (%s)" % ctx.ref(n["ref"], section) if n.get("ref") else "") for n in items] or [none]
+
+    if name == "similar" and flow:
+        about = {s.get("flow"): s for s in facts.get("flow_details", {}).get(flow, {}).get("similar", [])}
+        flows = ctx.app_state.get("flows", [])
+        rows = [[_code(f.get("label", f["id"])), t(about.get(f["id"], {}).get("difference")) or unknown] + ([ctx.ref(f.get("entry"), section)] if dev else [])
+                for f in flow_levels.similar(next((f for f in flows if f["id"] == flow), {"id": flow}), flows)]
+        title = "**Other flows with these steps:**" if dev else "**Flow lain dengan langkah yang sama:**"
+        return [title, ""] + _table(["Flow", "What is different", "Code"] if dev else ["Flow", "Perbedaan"], rows, none)
 
     if name in ("errors", "side-effects", "if-failed") and flow:
         detail = facts.get("flow_details", {}).get(flow, {})
@@ -465,9 +477,10 @@ def render_app(repo, app_state, check=False, refresh_owners=False):
         wanted = list(REQUIRED[kind])
         if kind == "op" and (app_state.get("template_version") or 0) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]:
             wanted.append(dt.DATA_SECTION)
-        for f in app_state.get("flows", []):
-            if f.get("important") and f.get("status", "active") == "active":
-                wanted += ["%s:%s" % (b, f["id"]) for b in PER_FLOW[kind]]
+        for f in flow_levels.active(app_state.get("flows", [])):
+            if flow_levels.has_section(f):
+                blocks = PER_FLOW[kind] + (["similar"] if flow_levels.similar(f, app_state["flows"]) else [])
+                wanted += ["%s:%s" % (b, f["id"]) for b in blocks]
         report["missing_blocks"] += ["%s: %s" % (kind, b) for b in wanted if b not in seen]
     return report
 

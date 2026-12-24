@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import code_index  # noqa: E402
 import docs_tool as dt  # noqa: E402
+import flow_levels  # noqa: E402
 import host  # noqa: E402
 import setup_check  # noqa: E402
 
@@ -59,7 +60,8 @@ APP_MODE = {"fresh": "app", "update": "update", "regenerate": "update", "extend"
 FLOW_MODE = {"fresh": "flow", "update": "flow", "regenerate": "flow", "redraw": "redraw", "restory": "story"}
 WHOLE_GUIDE = {"fresh", "regenerate", "rehumanize"}   # review and humanizer cover every section
 DATA_CHUNK = "data"   # the chunk that writes the data guide; always a job's last
-PICK_LIMIT = 10       # an app with more flows than this lets the dev pick which get a full section (conventions §9)
+PICK_LIMIT = 10       # an app with more flows than this lets the dev pick the full ones (conventions §9)
+CHUNK_TOKENS = 400_000   # flow sections that cost more than this can be written in chunks
 
 
 class Stop(Exception):
@@ -418,7 +420,7 @@ def plan_repo(repo, run):
             if info.get("split_flip") and answers.get("split") == "regenerate-split" and not regenerate:
                 jobs.append(_job("regenerate", split="forced"))
                 regenerate = True
-            if (stale or app.get("fsm_new")) and not regenerate:
+            if (stale or app.get("fsm_new") or pick_waits(repo, app, app_id)) and not regenerate:
                 jobs.append(_job("update", stale=stale, fsm_new=bool(app.get("fsm_new"))))
             if app_id in data_apps and not regenerate and (template >= 4 or upgrade_now):
                 jobs.append(_job("data"))                   # a new section, added without asking (pipeline §5)
@@ -587,8 +589,9 @@ def set_app(repo, app_id, **fields):
 
 # ---------------------------------------------------------------- agent prompts
 
-def reading_list(agent, mode, run, fsm):
-    """The reference files each agent reads, per mode: only what that mode needs."""
+def reading_list(agent, mode, run, fsm, short_only=False):
+    """The reference files each agent reads, per mode: only what that mode needs. `short_only`: a flow agent
+    without a full flow draws nothing."""
     drawio = run["env"]["diagram_mode"] == "drawio"
     diagram_rules = ["diagrams-spec.md", "spec-examples/ (the closest example only)"] if drawio else ["diagrams-style.md"]
     if agent == "app-documenter":
@@ -601,6 +604,8 @@ def reading_list(agent, mode, run, fsm):
         }
         lists["update"] = lists["app"]
         return lists[mode]
+    if short_only and mode == "flow":
+        return ["conventions.md §3–7, §12", "flow-template.md (Short sections, Similar flows)", "facts-schema.md (Rules, flow_details, logs)"]
     lists = {
         "flow": ["conventions.md §3–7, §12", "flow-template.md", "facts-schema.md (Rules, flow_details, logs)", "diagrams.md", "diagrams-flow.md"] + diagram_rules,
         "story": ["conventions.md §5", "flow-template.md (the story parts)", "diagrams.md §5"],
@@ -701,11 +706,13 @@ def answers_line(repo, app_id):
     return "Dev answers (read them before you ask anything): %s" % (rel(repo, path) if path.exists() else "none yet")
 
 
-def flow_prompt(repo, brief, mode, run, fsm):
+def flow_prompt(repo, made, mode, run, fsm):
+    """`made`: one item of what `docs_tool.py briefs` returns."""
+    brief = made["brief"]
     questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
     return "\n".join([header(repo, run), "Mode: %s" % mode, "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
                       "Questions for the dev: %s" % questions.as_posix(),
-                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm))])
+                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm, made["short_only"]))])
 
 
 def review_prompt(repo, app_id, scope, chunk=None):
@@ -800,12 +807,24 @@ def app_snapshot(repo, app_id):
 
 def flows_for(repo, app_id, job):
     app_state = dt.load_json(app_file(repo, app_id))
-    important = [f["id"] for f in app_state.get("flows", []) if f.get("important") and f.get("status", "active") == "active"]
+    flows = app_state.get("flows", [])
+    written = [f for f in flow_levels.active(flows) if flow_levels.has_section(f)]
+    if job["name"] in ("redraw", "restory"):
+        return [f["id"] for f in written if flow_levels.level(f) == "full"]      # only these have diagrams and a story
     if job["name"] != "update":
-        return important
+        return [f["id"] for f in written]
     stale = {k.split("/", 1)[1] for k in job.get("stale", []) if k.split(":", 1)[1].startswith("app-flow/")}
     sections = app_state.get("sections", {})
-    return [f for f in important if f in stale or "dev:app-flow/%s" % f not in sections]
+    return [f["id"] for f in written if f["id"] in stale or flow_levels.needs_rewrite(f, flows, sections.get("dev:app-flow/%s" % f["id"]))]
+
+
+def pick_waits(repo, app, app_id):
+    """Did the dev change `flow_pick` (state.json) by hand, so that a flow must change its level?"""
+    saved = app.get("flow_pick")
+    if not saved or not app_file(repo, app_id).exists():
+        return False
+    full = {f["id"]: flow_levels.level(f) == "full" for f in flow_levels.active(dt.load_json(app_file(repo, app_id)).get("flows", []))}
+    return any(full.get(f) is False for f in saved.get("include", [])) or any(full.get(f) for f in saved.get("exclude", []))
 
 
 # ---------------------------------------------------------------- advancing one app
@@ -876,7 +895,21 @@ def ensure_job_start(run, repo, app_id):
         run["kept"].append(marker)
     before = in_work(repo, "sections-before-%s.json" % app_id)
     if not before.exists() or dt.load_json(before).get("job") != job_seq(repo, app_id):
-        dt.save_json(before, {"job": job_seq(repo, app_id), "sections": app_snapshot(repo, app_id) if app_file(repo, app_id).exists() else {}})
+        known = app_file(repo, app_id).exists()
+        levels = {f["id"]: flow_levels.level(f) for f in dt.load_json(app_file(repo, app_id)).get("flows", [])} if known else {}
+        dt.save_json(before, {"job": job_seq(repo, app_id), "sections": app_snapshot(repo, app_id) if known else {}, "levels": levels})
+
+
+def restore_levels(repo, app_id):
+    """The scripts own `level`: undo what the app agent did to it, or a dropped level would rewrite its section."""
+    levels = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id)).get("levels", {})
+    app_state = dt.load_json(app_file(repo, app_id))
+    for flow in app_state.get("flows", []):
+        flow.pop("important", None)
+        flow.pop("level", None)
+        if flow["id"] in levels:
+            flow["level"] = levels[flow["id"]]
+    dt.save_json(app_file(repo, app_id), app_state)
 
 
 def keep_restore(run, repo, app_id):
@@ -936,6 +969,7 @@ def step_app(run, repo, app_id, job):
     if problem:
         fail_app(run, repo, app_id, problem)
         return "failed"
+    restore_levels(repo, app_id)
     return "next"
 
 
@@ -981,7 +1015,7 @@ def _flow_step(run, repo, app_id, job, mode, step):
         return "next"
     briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(todo))
     for b in briefs.get("briefs", []):
-        add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b["brief"], mode, run, bool(app.get("fsm"))), step,
+        add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, mode, run, bool(app.get("fsm"))), step,
                  job_seq=task_seq(repo, app_id), flows=b["flows"],
                  description="%s: %s %s" % (app_id, {"flow": "flows", "story": "stories", "redraw": "redraw"}[mode], ",".join(b["flows"])[:40]))
     return "wait" if briefs.get("briefs") else "next"
@@ -1223,34 +1257,41 @@ def _modules(flows):
 
 def step_pick(run, repo, app_id, job):
     """The dev's part before any flow is written: the app agent's questions (a real answer sends the app agent
-    back once to apply it), which flows get a full section when there are more than PICK_LIMIT (asked on
-    fresh and regenerate, or only for new flows when the choice was saved), and whether to work in chunks.
+    back once to apply it), which flows are full when there are more than PICK_LIMIT (asked on fresh and
+    regenerate, or only for new flows when the choice was saved), and whether to work in chunks.
     Ends with the guides matching the choice (docs_tool flow-pick) and the job's chunks."""
     state = load_state(repo)
     app = state["apps"][app_id]
     app_state = dt.load_json(app_file(repo, app_id))
-    active = [f for f in app_state.get("flows", []) if f.get("status", "active") == "active"]
+    flows = app_state.get("flows", [])
+    active = flow_levels.active(flows)
     base = ask_base(repo, app_id, job, "pick")
     questions = agent_questions(repo, app_id)
     asks = question_asks(base, questions)
     saved = app.get("flow_pick")
-    new = [f for f in active if saved and f["id"] not in saved.get("known", [])]
-    ranked = sum(1 for f in active if f.get("important"))
+    new = [f for f in active if saved and "known" in saved and f["id"] not in saved["known"]]
+    by_rule = flow_levels.suggest_full(flows, keep_levels=job["name"] == "update")
     if len(active) > PICK_LIMIT and saved and new:
-        asks.append({"id": "new:" + base, "header": "New flows", "unattended": "none",
+        asks.append({"id": "new:" + base, "header": "New flows", "unattended": "rule",
                      "question": "%s has %d new flows since your saved choice: %s. Which get a full section? Type patterns to pick some (e.g. `0200/*`, `payment/*`)."
                                  % (app_id, len(new), ", ".join("`%s`" % f.get("label", f["id"]) for f in new[:20]) + (" …" if len(new) > 20 else "")),
-                     "options": [{"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "They stay rows of the flow index"},
+                     "options": [{"value": "rule", "label": "As your saved choice says", "description": "`%s`" % saved.get("rule", "ranking")},
+                                 {"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "A short section or a row of the flow index"},
                                  {"value": "patterns", "label": "Some of them", "description": "Type patterns", "text": True}]})
     elif len(active) > PICK_LIMIT and not saved and job["name"] in ("fresh", "regenerate"):
+        suggested = json.loads(json.dumps(flows))
+        flow_levels.set_levels(suggested, by_rule)
+        number = flow_levels.counts(suggested)
         listing = in_work(repo, "flows-%s.md" % app_id)
-        host.write_text(listing, "\n".join("- `%s` (%s) %s" % (f.get("label"), f["id"], f.get("entry", "")) for f in active) + "\n")
+        host.write_text(listing, "\n".join("- %s · `%s` (%s) %s · %s" % (
+            flow_levels.level(f), f.get("label"), f["id"], f.get("entry", ""), ", ".join(f.get("effects", [])) or "reads only") for f in flow_levels.active(suggested)) + "\n")
         asks += [{"id": "pick:" + base, "header": "Flows", "unattended": "ranking",
-                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a full section with steps, diagrams and review? "
-                              "The rest stay rows of the flow index. To pick by module or pattern, type them, comma-separated: "
+                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a full section with steps, diagrams and a story? "
+                              "The others get a short section when they change something, else a row of the flow index. To pick by module or pattern, type them, comma-separated: "
                               "`payment/*` (entry paths), `0200/*` (ISO 8583 MTI), `POST /v1/*` (routes)."
                               % (app_id, len(active), _modules(active), rel(repo, listing)),
-                  "options": [{"value": "ranking", "label": "Plugin's pick (%d)" % ranked, "description": "Money, writes, external calls, batch jobs first (conventions §9)"},
+                  "options": [{"value": "ranking", "label": "Plugin's pick (%d)" % number["full"], "description": "Moves money, hard to reverse, or calls another system; at most %d. Then %d short sections, %d rows"
+                                                                                                    % (flow_levels.FULL_LIMIT, number["short"], number["list"])},
                               {"value": "all", "label": "All %d flows" % len(active)},
                               {"value": "patterns", "label": "By module or pattern", "description": "Type them, comma-separated", "text": True}]},
                  {"id": "remember:" + base, "header": "Remember", "unattended": "no",
@@ -1269,7 +1310,7 @@ def step_pick(run, repo, app_id, job):
     answer = run["answers"].get("pick:" + base)
     if answer is not None:
         if answer == "ranking":
-            picked = {f["id"] for f in active if f.get("important")}
+            picked = by_rule
         elif answer == "all":
             picked = {f["id"] for f in active}
         else:
@@ -1277,19 +1318,20 @@ def step_pick(run, repo, app_id, job):
             if unmatched:
                 add_problem(run, repo, app_id, "patterns that matched no flow: %s" % ", ".join(unmatched))
         if run["answers"].get("remember:" + base) == "yes":
-            app["flow_pick"] = {"rule": answer, "include": [], "exclude": [], "known": sorted(f["id"] for f in active)}
-    elif saved and len(active) > PICK_LIMIT:
+            saved = app["flow_pick"] = {"rule": answer, "include": [], "exclude": [], "known": sorted(f["id"] for f in active)}
+    elif saved:
         rule = saved.get("rule", "ranking")
-        picked = {f["id"] for f in active if f.get("important")} if rule == "ranking" else (
+        picked = by_rule if rule == "ranking" else (
             {f["id"] for f in active} if rule == "all" else match_flows(rule, active)[0])
         reply = run["answers"].get("new:" + base)
-        chosen = {f["id"] for f in new} if reply == "all-new" else (set() if reply in (None, "none") else match_flows(reply, new)[0])
-        saved["include"] = sorted(set(saved.get("include", [])) | chosen)
-        saved["exclude"] = sorted(set(saved.get("exclude", [])) | {f["id"] for f in new} - chosen)
-        saved["known"] = sorted(set(saved.get("known", [])) | {f["id"] for f in new})
-        picked = (picked | set(saved["include"])) - set(saved["exclude"])
+        if reply not in (None, "rule"):
+            chosen = {f["id"] for f in new} if reply == "all-new" else (set() if reply == "none" else match_flows(reply, new)[0])
+            saved["include"] = sorted(set(saved.get("include", [])) | chosen)
+            saved["exclude"] = sorted(set(saved.get("exclude", [])) | {f["id"] for f in new} - chosen)
+        saved["known"] = sorted(f["id"] for f in active)
+        picked = (picked | set(saved.get("include", []))) - set(saved.get("exclude", []))
     else:
-        picked = {f["id"] for f in active if f.get("important")}
+        picked = by_rule
     dt.save_json(state_path(repo), state)
     tool(repo, "flow-pick", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(sorted(picked)))
 
@@ -1299,12 +1341,12 @@ def step_pick(run, repo, app_id, job):
         if f["id"] in todo:
             groups.setdefault(f.get("group") or "all", []).append(f["id"])
     chunked = False
-    if len(todo) > PICK_LIMIT and len(groups) > 1:
-        tokens = len(todo) * dt.COST["important_flow"] // 1000
+    tokens = dt.flows_cost([f for f in dt.load_json(app_file(repo, app_id)).get("flows", []) if f["id"] in todo])
+    if tokens > CHUNK_TOKENS and len(groups) > 1:
         if ask(run, [{"id": "chunks:" + base, "header": "Chunks", "unattended": "all",
-                      "question": "%d full flow sections for %s are about %dk tokens: on Claude Pro this can use one or more whole 5-hour windows. "
+                      "question": "%d flow sections for %s are about %dk tokens: on Claude Pro this can use one or more whole 5-hour windows. "
                                   "Write them in chunks, one flow group at a time (%d groups), each reviewed by Opus and then stopped for your review?"
-                                  % (len(todo), app_id, tokens, len(groups)),
+                                  % (len(todo), app_id, tokens // 1000, len(groups)),
                       "options": [{"value": "chunks", "label": "In chunks (%d stops)" % len(groups)}, {"value": "all", "label": "All at once"}]}]):
             return "ask"
         chunked = run["answers"].get("chunks:" + base) == "chunks"
@@ -1527,7 +1569,7 @@ def recover(run):
             briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(missing))
             mode = task["prompt"].split("Mode: ", 1)[1].split("\n", 1)[0]
             for b in briefs.get("briefs", []):
-                add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b["brief"], mode, run, bool(app.get("fsm"))), task["step"],
+                add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, mode, run, bool(app.get("fsm"))), task["step"],
                          job_seq=task.get("job_seq"), flows=b["flows"], description="%s: flows %s (resumed)" % (app_id, ",".join(b["flows"])[:40]))
             continue
         if task["agent"] == "goldfish-reviewer":
@@ -1633,9 +1675,14 @@ def report_text(run, spend):
                 continue
             app_state = dt.load_json(app_file(key, app_id))
             flows = app_state.get("flows", [])
-            row = ["%s  ✅ %s  %s  (%s, %d flows, %d full)" % (app_id, "+".join(r.get("jobs", [])) or "done", Path(app_state["docs"]["dev"]).parent.as_posix(),
-                                                            "split" if Path(key, app_state["docs"]["dev"]).is_dir() else "single", len(flows),
-                                                            sum(1 for f in flows if f.get("important")))]
+            row = ["%s  ✅ %s  %s  (%s, %d flows: %s)" % (app_id, "+".join(r.get("jobs", [])) or "done", Path(app_state["docs"]["dev"]).parent.as_posix(),
+                                                            "split" if Path(key, app_state["docs"]["dev"]).is_dir() else "single", len(flow_levels.active(flows)),
+                                                            "%(full)d full, %(short)d short, %(list)d index only" % flow_levels.counts(flows))]
+            risky = flow_levels.risky_short(flows) if r.get("jobs") else []
+            if risky:
+                row.append("  Short, but risky (moves money, hard to reverse, or calls another system): %s%s. To make one full, add its id to "
+                           "`apps.%s.flow_pick.include` in docs/.docgen/state.json and run update."
+                           % (", ".join("`%s` (%s)" % (f.get("label"), f["id"]) for f in risky[:10]), " …" if len(risky) > 10 else "", app_id))
             if r.get("validator"):
                 row.append("  Validator: %d failures" % len(r["validator"]))
                 row += ["    - %s" % v for v in r["validator"][:5]]

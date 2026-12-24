@@ -26,7 +26,7 @@ Skills this plugin uses:
 |---|---|
 | Structure | dev `structure`, operator `how-it-works` |
 | Startup flowchart | dev `startup`, operator `how-it-works` |
-| Flowchart (every branch, sub-flow files instead of size limits) + sequence diagram | every important flow, both docs |
+| Flowchart (every branch, sub-flow files instead of size limits) + sequence diagram | every full flow, both docs (the sequence diagram only when the flow calls another system) |
 | Data-flow diagram, with one group per storage type (database, file storage, object storage, cache) | `data-flow`, both docs |
 | State diagram per state machine, plus an overview (with `fsm`) | `state-machine`, both docs |
 
@@ -67,10 +67,21 @@ Pro has a usage limit per 5-hour window, and a big run (16 services in one works
 
 ## Which flows, chunks, and your review
 
-An app with more than 10 flows (HTTP and gRPC endpoints, consumers, jobs, ISO 8583 MTI and processing codes) asks you which get a full section with steps, diagrams and review. The rest stay rows of the flow index.
-- **Plugin's pick:** ranked by risk (money, writes, external calls, batch jobs). **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
+Not every flow (HTTP and gRPC endpoint, consumer, job, ISO 8583 MTI and processing code) needs the same detail. The agent states what each flow does, and a script gives it a level:
+
+| Level | What you get | Which flows |
+|---|---|---|
+| Full | Steps, flowchart, and a sequence diagram with its story when it calls another system | Moves money, hard to reverse, or calls another system. At most 15 per app, riskiest first |
+| Short | Steps, errors, side effects, what to check when it fails. No diagram | Every other flow that changes or decides something |
+| List | One row of the flow index | Plain reads, health checks, and flows covered by a similar one |
+
+**Similar flows** share one section: ten "create" endpoints with the same steps on ten tables get one section and a table of what is different in each. Flows with different risks are never put together.
+
+An app with more than 10 flows asks you which are full:
+- **Plugin's pick:** the rule above. **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
+- **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short section.
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
-- **Chunks:** with more than 10 flows to write, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed by Opus and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
+- **Chunks:** when the flow sections cost more than about 400k tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed by Opus and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
 
 ## The data guide
@@ -161,6 +172,14 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.4.0 (to 3.5.0)
+
+Nothing is redone. Documented flows keep their full section or their row in the index.
+- **Levels:** new apps get full sections only for risky flows, at most 15; other flows get a short section or a row of the index (see "Which flows, chunks, and your review"). A new flow in a documented app gets its level by the same rule.
+- **Similar flows** get one section with a table of differences.
+- **The code index** now shows which entries write tables or call another system, and which look alike.
+- In `docs/.docgen/apps/<app>.json`, `level` and `effects` replace `important` and `external`. The scripts read both.
 
 ### From 3.3.0 (to 3.4.0)
 

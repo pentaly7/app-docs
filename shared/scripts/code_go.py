@@ -147,14 +147,23 @@ def _read_body(body, function, scope):
             function.calls += _read_table(node, scope)
         elif node.type == "expression_switch_statement" and node.child_by_field_name("value") is not None:
             function.selections.append(_read_switch(node, scope))
-        elif node.type == "for_statement" and len(node.named_children) == 1:
+        elif _is_endless(node):
             function.endless = True
+        elif node.type == "go_statement" and any(_is_endless(n) for n in descendants(node)):
+            started = node.named_children[0].child_by_field_name("function")
+            if started is not None and started.type == "func_literal":
+                inline = FunctionRef(None, None, first_line(started), last_line(started))
+                function.calls.append(Call("go", first_line(node), None, functions=[inline], background=True))
         elif node.type in STRINGS:
             outer = node
             while outer.parent.type in ("binary_expression", "parenthesized_expression"):
                 outer = outer.parent
             sql.setdefault(outer.id, []).append(_string(node))
     function.sql = sql_uses(sql.values())
+
+
+def _is_endless(node):
+    return node.type == "for_statement" and len(node.named_children) == 1
 
 
 def _read_call(node, scope):

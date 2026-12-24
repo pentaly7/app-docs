@@ -46,6 +46,9 @@ class LegacyJava(unittest.TestCase):
             ("main", "Main.main"), ("socket", "Gateway.listen"), ("callback", "Gateway.process"),
             ("background", "RetryQueue.run"), ("menu", "AdminMenu.reload"), ("menu", "AdminMenu.stop")})
 
+    def test_an_accepted_socket_is_not_a_call_to_another_system(self):
+        self.assertNotIn("calls out", self.overview)
+
     def test_message_types_are_shown_with_the_value_of_their_constant(self):
         self.assertRegex(self.overview, r"## Selection by `message\.getMTI\(\)` in MessageJob\.run")
         for line in ("- 0400, 0420 ·", "- 0200 ·", "- 0800 ·", "- default ·"):
@@ -84,12 +87,23 @@ class GoService(unittest.TestCase):
 
     def test_routes_carry_the_prefix_of_their_group(self):
         self.assertEqual({(label, function) for kind, label, function in entries(self.index) if kind == "http"}, {
-            ("GET /health", "server.main"), ("GET /version", "server.version"), ("POST /v1/vouchers", "Voucher.Create"),
-            ("GET /v1/vouchers/:code", "Voucher.Get"), ("POST /admin/reload", "Voucher.Reload")})
+            ("GET /health", "server.main"), ("GET /version", "server.version"), ("GET /count", "server.count"), ("POST /v1/vouchers", "Voucher.Create"),
+            ("GET /v1/vouchers/:code", "Voucher.Get"), ("POST /admin/reload", "Voucher.Reload"),
+            ("POST /v1/merchants", "Master.CreateMerchant"), ("POST /v1/products", "Master.CreateProduct"), ("POST /v1/notify", "Master.Notify")})
 
     def test_schedule_worker_and_handler_map(self):
         found = {(kind, function) for kind, _, function in entries(self.index)}
+        self.assertIn(("background", "server.main"), found, "a loop in an inline goroutine")
         self.assertLessEqual({("schedule", "Vouchers.Expire"), ("background", "Worker.Run"), ("registered", "Worker.create")}, found)
+
+    def test_what_an_entry_writes_and_calls(self):
+        lines = {line.split(" · ")[1]: line for line in self.index.overview().splitlines() if line.startswith("- http")}
+        self.assertTrue(lines["POST /v1/vouchers"].endswith(" · writes voucher"), lines["POST /v1/vouchers"])
+        self.assertTrue(lines["POST /v1/notify"].endswith(" · calls out: http.Get"), lines["POST /v1/notify"])
+        self.assertNotIn("writes", lines["GET /v1/vouchers/:code"])
+
+    def test_the_same_steps_on_another_table_look_alike(self):
+        self.assertEqual([[e["label"] for e in group] for group in self.index.similar()], [["POST /v1/merchants", "POST /v1/products"]])
 
     def test_a_trace_goes_through_an_interface_to_its_implementation(self):
         create = next(e for e in self.index.entries() if e["function"] == "Voucher.Create")
