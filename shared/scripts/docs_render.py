@@ -14,7 +14,8 @@ import os
 import re
 from pathlib import Path
 
-import docs_tool as dt
+import docs_tool as dt  # noqa: E402
+import host  # noqa: E402
 
 BLOCK_RE = re.compile(r'^<!--\s*docgen:render\s+id="([^"]+)"\s*-->\s*$')
 END_RE = re.compile(r"^<!--\s*/docgen:render\s*-->\s*$")
@@ -427,7 +428,7 @@ def render_app(repo, app_state, check=False, refresh_owners=False):
             facts["owners_snapshot"] = snap
             path = facts_path(repo, app_state.get("app_id", ""))
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(facts, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+            host.write_text(path, json.dumps(facts, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     report = {"changed": [], "unknown_blocks": [], "missing_blocks": []}
     for kind in ("dev", "op"):
         ctx = Context(repo, app_state, kind)
@@ -460,7 +461,7 @@ def render_app(repo, app_state, check=False, refresh_owners=False):
                 out.extend(new)
                 i = end + 1
             if changed and not check:
-                doc.path.write_text("\n".join(out) + "\n", encoding="utf-8")
+                host.write_text(doc.path, "\n".join(out) + "\n")
         wanted = list(REQUIRED[kind])
         if kind == "op" and (app_state.get("template_version") or 0) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]:
             wanted.append(dt.DATA_SECTION)

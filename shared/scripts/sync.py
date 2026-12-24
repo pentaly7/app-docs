@@ -14,12 +14,12 @@ import argparse
 import getpass
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_tool as dt  # noqa: E402
+import host  # noqa: E402
 import pipeline  # noqa: E402
 from docmost import Docmost, DocmostError, NeedsLogin, log_in  # noqa: E402
 
@@ -58,8 +58,8 @@ def missing_here(folder, published, markdown):
     if not dt.git(folder, "rev-parse", "HEAD", check=False).strip():       # a workspace folder isn't a repo
         return ["service %s" % name for name in sorted(set(SERVICE_RE.findall(published)) - set(SERVICE_RE.findall(markdown)))]
     unknown = set(GENERATED_RE.findall(published)) - set(GENERATED_RE.findall(markdown))
-    return ["commit %s" % sha for sha in sorted(unknown) if subprocess.run(
-        ["git", "-C", str(folder), "merge-base", "--is-ancestor", sha, "HEAD"], capture_output=True).returncode != 0]
+    return ["commit %s" % sha for sha in sorted(unknown) if host.run(
+        ["git", "-C", str(folder), "merge-base", "--is-ancestor", sha, "HEAD"]).returncode != 0]
 
 
 class Publisher:
@@ -174,7 +174,7 @@ def sync(args):
         trashed, orphans = handle_orphans(docmost, sources, set(args.trash))
     except NeedsLogin as error:
         return {"action": "login", "say": str(error),
-                "command": '"%s" "%s" login %s' % (sys.executable, Path(__file__).resolve(), root_url)}
+                "command": host.terminal_command(Path(__file__).resolve(), "login", root_url)}
     pages = [p for s in sources for p in s.pages()]
     return dict({"action": "done", "root_url": root_url}, **publisher.report, **{
         "unchanged": sum(1 for p in pages if not p["changed"]) - len(publisher.report["created"]) - len(publisher.report["updated"]),
@@ -191,6 +191,7 @@ def login(args):
 
 
 def main():
+    host.print_utf8()
     if sys.argv[1:2] == ["login"]:
         parser = argparse.ArgumentParser(prog="sync.py login")
         parser.add_argument("url")
@@ -209,7 +210,7 @@ def main():
         result = sync(parser.parse_args())
     except (DocmostError, pipeline.Stop, RuntimeError, OSError) as error:
         result = {"action": "stop", "say": str(error)}
-    print(json.dumps(result, indent=1))     # ASCII only: a Windows console can't always print the rest
+    print(json.dumps(result, ensure_ascii=False, indent=1))
     sys.exit(2 if result["action"] == "stop" else 0)
 
 

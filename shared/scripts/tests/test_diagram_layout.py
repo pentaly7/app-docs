@@ -19,7 +19,7 @@ EXAMPLES = HERE.parent.parent / "references" / "spec-examples"
 def layout(spec_path, out_dir):
     out = Path(out_dir) / (Path(spec_path).stem + ".drawio")
     proc = subprocess.run([sys.executable, str(LAYOUT), str(spec_path), "-o", str(out), "--preview", str(out.with_suffix(".svg"))],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                          capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
     return proc, out
 
 
@@ -63,7 +63,7 @@ class BadSpecs(unittest.TestCase):
         try:
             spec = tmp / "bad.flow.json"
             spec.write_text(json.dumps({"type": "flowchart", "nodes": [{"id": "a", "label": "A", "kind": "start"}],
-                                        "edges": [{"from": "a", "to": "missing"}]}))
+                                        "edges": [{"from": "a", "to": "missing"}]}), encoding="utf-8")
             proc, _ = layout(spec, tmp)
             self.assertEqual(proc.returncode, 2)
         finally:

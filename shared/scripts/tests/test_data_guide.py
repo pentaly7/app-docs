@@ -58,7 +58,7 @@ class CardNumbers(unittest.TestCase):
     def test_pan_check_reads_files(self):
         folder = Path(tempfile.mkdtemp())
         try:
-            (folder / "seed.sql").write_text("INSERT INTO CARD VALUES ('5555555555554444');\n")
+            (folder / "seed.sql").write_text("INSERT INTO CARD VALUES ('5555555555554444');\n", encoding="utf-8")
             code, out = run(folder, "pan-check", str(folder))
             self.assertEqual((code, out["found"][0]["line"]), (1, 1))
         finally:
@@ -110,19 +110,19 @@ class FlowPick(unittest.TestCase):
         repo, sha = v4_repo()
         try:
             state_file = repo.path / "docs/.docgen/apps/pay.json"
-            state = json.loads(state_file.read_text())
+            state = json.loads(state_file.read_text(encoding="utf-8"))
             state["flows"] += [{"id": "refund", "label": "POST /refund", "important": False},
                                {"id": "list", "label": "GET /list", "important": False}]
-            state_file.write_text(json.dumps(state))
+            state_file.write_text(json.dumps(state), encoding="utf-8")
             run(repo.path, "assemble", "--repo", str(repo.path), "--app-state", str(state_file), code=0)
             out = run(repo.path, "flow-pick", "--repo", str(repo.path), "--app-state", str(state_file), "--flows", "list,refund", code=0)[1]
             self.assertEqual(out["important"], 2)
             self.assertIn("op:app-flow/create", out["removed_sections"], "a section of a flow no longer picked goes")
-            guide = (repo.path / "docs/pay/operator-guide.md").read_text()
+            guide = (repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
             self.assertNotIn('id="app-flow/create"', guide)
             self.assertLess(guide.index('docgen:flow id="refund"'), guide.index('docgen:flow id="list"'), "index order")
             self.assertLess(guide.index('docgen:flow id="list"'), guide.index('docgen:section id="data-flow"'), "inside app-flow")
-            flows = {f["id"]: f["important"] for f in json.loads(state_file.read_text())["flows"]}
+            flows = {f["id"]: f["important"] for f in json.loads(state_file.read_text(encoding="utf-8"))["flows"]}
             self.assertEqual(flows, {"create": False, "refund": True, "list": True})
         finally:
             repo.cleanup()
@@ -139,28 +139,28 @@ class DataSection(unittest.TestCase):
         work.mkdir(parents=True)
         table = copy.deepcopy(PRODUCT)
         table["samples"][0]["NOTE"] = "kartu uji 4111111111111111"
-        (work / "data.json").write_text(json.dumps({"dialect": "oracle", "tables": [table]}))
+        (work / "data.json").write_text(json.dumps({"dialect": "oracle", "tables": [table]}), encoding="utf-8")
         (work / "state.json").write_text(json.dumps({"sections": {"op:data-guide": {
-            "sha": self.sha, "branch": "main", "date": "2026-12-15", "run_by": "Jane Doe", "files": ["db/schema.sql"]}}}))
+            "sha": self.sha, "branch": "main", "date": "2026-12-15", "run_by": "Jane Doe", "files": ["db/schema.sql"]}}}), encoding="utf-8")
         procedures = self.repo.path / "docs/.docgen/.work/procedures/pay"
         procedures.mkdir(parents=True)
-        (procedures / "SYNC.sql").write_text("CREATE PROCEDURE SYNC …")
+        (procedures / "SYNC.sql").write_text("CREATE PROCEDURE SYNC …", encoding="utf-8")
 
     def tearDown(self):
         self.repo.cleanup()
 
     def test_assemble_places_masks_and_renders(self):
         run(self.repo.path, "data-assemble", "--repo", str(self.repo.path), "--app-state", str(self.state), code=0)
-        guide = (self.repo.path / "docs/pay/operator-guide.md").read_text()
+        guide = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
         self.assertLess(guide.index('id="data-guide"'), guide.index('docgen:section id="glossary"'), "before the glossary")
         self.assertIn("### `PRODUCT` (master)", guide)
         self.assertIn("UPDATE PRODUCT SET STATUS = 'I' WHERE PRODUCT_CODE = '<kode>';\nCOMMIT;", guide, "Oracle: COMMIT added by the renderer")
         self.assertIn("`CHAR(1)` (asumsi)", guide)
         self.assertIn("Kolom rahasia (`ZPK`)", guide)
-        facts = (self.repo.path / "docs/.docgen/facts/pay.json").read_text()
+        facts = (self.repo.path / "docs/.docgen/facts/pay.json").read_text(encoding="utf-8")
         self.assertIn("411111******1111", facts)
         self.assertNotIn("4111111111111111", facts)
-        self.assertEqual(json.loads(self.state.read_text())["template_version"], 5)
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["template_version"], 5)
         self.assertFalse((self.repo.path / "docs/.docgen/.work/procedures/pay").exists(), "procedure sources are never kept")
         result = run(self.repo.path, "validate", "--repo", str(self.repo.path), "--app-state", str(self.state))[1]
         ours = [f for f in result["failures"] if f["rule"] in ("render-stale", "render-missing", "pan-unmasked")
@@ -170,7 +170,7 @@ class DataSection(unittest.TestCase):
     def test_validator_finds_an_unmasked_card_in_a_guide(self):
         run(self.repo.path, "data-assemble", "--repo", str(self.repo.path), "--app-state", str(self.state), code=0)
         guide = self.repo.path / "docs/pay/operator-guide.md"
-        guide.write_text(guide.read_text() + "\nContoh kartu 5555555555554444.\n")
+        guide.write_text(guide.read_text(encoding="utf-8") + "\nContoh kartu 5555555555554444.\n", encoding="utf-8")
         result = run(self.repo.path, "validate", "--repo", str(self.repo.path), "--app-state", str(self.state))[1]
         self.assertIn("pan-unmasked", {f["rule"] for f in result["failures"]})
 

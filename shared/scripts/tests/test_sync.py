@@ -100,11 +100,11 @@ class SyncCase(unittest.TestCase):
     def save_session(self, token):
         folder = self.home / ".app-docs"
         folder.mkdir(exist_ok=True)
-        (folder / "docmost-sessions.json").write_text(json.dumps({self.base: token}))
+        (folder / "docmost-sessions.json").write_text(json.dumps({self.base: token}), encoding="utf-8")
 
     def sync(self, folder, *args):
         env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), NO_PROXY="127.0.0.1")
-        proc = subprocess.run([sys.executable, str(SYNC), "--root", str(folder), *args], capture_output=True, text=True, env=env)
+        proc = subprocess.run([sys.executable, str(SYNC), "--root", str(folder), *args], capture_output=True, encoding="utf-8", env=env)
         try:
             return json.loads(proc.stdout)
         except ValueError:
@@ -129,12 +129,12 @@ class OneRepo(SyncCase):
         return self.sync(self.repo.path, *args)
 
     def add(self, text):
-        self.guide.write_text(self.guide.read_text() + text)
+        self.guide.write_text(self.guide.read_text(encoding="utf-8") + text, encoding="utf-8")
 
     def change_docmost_state(self, change):
-        state = json.loads(self.state.read_text())
+        state = json.loads(self.state.read_text(encoding="utf-8"))
         change(state["docmost"])
-        self.state.write_text(json.dumps(state))
+        self.state.write_text(json.dumps(state), encoding="utf-8")
 
     def test_first_run_asks_for_the_url_then_publishes_the_user_guide_only(self):
         self.assertEqual(self.run_sync()["action"], "ask_root_url")
@@ -152,7 +152,7 @@ class OneRepo(SyncCase):
             self.save_session(token)
             out = self.run_sync("--root-url", self.root_url)
             self.assertEqual(out["action"], "login")
-            self.assertIn("sync.py\" login " + self.root_url, out["command"])
+            self.assertIn("sync.py login " + self.root_url, out["command"])
         self.assertEqual(self.server.pages, [])
 
     def test_dry_run_sends_nothing(self):
@@ -164,14 +164,14 @@ class OneRepo(SyncCase):
     def test_a_diagram_is_uploaded_when_it_changes_and_only_then(self):
         svg = self.repo.path / "docs/pay/diagrams/create.flow.drawio.svg"
         svg.parent.mkdir(parents=True)
-        svg.write_text("<svg/>")
+        svg.write_text("<svg/>", encoding="utf-8")
         self.add("\n![Create: flowchart](diagrams/create.flow.drawio.svg)\n")
         self.run_sync("--root-url", self.root_url)
         self.assertIn("![Create: flowchart](/api/files/file1/d.svg)", self.published("Pay")["markdown"])
         self.add("\nTambahan.\n")
         self.assertEqual(len(self.run_sync()["updated"]), 1)
         self.assertEqual(len(self.server.uploads), 1, "text changed, diagram didn't")
-        svg.write_text("<svg><g/></svg>")
+        svg.write_text("<svg><g/></svg>", encoding="utf-8")
         self.assertEqual(len(self.run_sync()["updated"]), 1, "a changed diagram changes the page")
         self.assertIn("file2", self.published("Pay")["markdown"])
 
@@ -219,12 +219,12 @@ class OneRepo(SyncCase):
     def test_a_split_guide_hangs_under_the_app_page(self):
         folder = self.repo.path / "docs/pay/operator"
         folder.mkdir()
-        (folder / "00-index.md").write_text("# Pay: User Guide\n\nDaftar isi.\n")
-        (folder / "01-setup.md").write_text('# Setup\n\n<!-- docgen:section id="setup" -->\n## Setup\n\nTeks.\n')
+        (folder / "00-index.md").write_text("# Pay: User Guide\n\nDaftar isi.\n", encoding="utf-8")
+        (folder / "01-setup.md").write_text('# Setup\n\n<!-- docgen:section id="setup" -->\n## Setup\n\nTeks.\n', encoding="utf-8")
         app_file = self.repo.path / "docs/.docgen/apps/pay.json"
-        app = json.loads(app_file.read_text())
+        app = json.loads(app_file.read_text(encoding="utf-8"))
         app["docs"]["operator"] = "docs/pay/operator"
-        app_file.write_text(json.dumps(app))
+        app_file.write_text(json.dumps(app), encoding="utf-8")
         self.run_sync("--root-url", self.root_url)
         self.assertEqual(self.published("Setup")["parent"], self.published("Pay")["id"])
         self.assertIn("Daftar isi.", self.published("Pay")["markdown"])
@@ -240,7 +240,7 @@ class Workspace(SyncCase):
             shutil.move(str(repo.path), self.root / name)
             for guide in ("dev-guide.md", "operator-guide.md"):
                 path = self.root / name / "docs/pay" / guide
-                path.write_text(path.read_text().replace("# Pay:", "# %s:" % name.title(), 1))
+                path.write_text(path.read_text(encoding="utf-8").replace("# Pay:", "# %s:" % name.title(), 1), encoding="utf-8")
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
@@ -249,9 +249,9 @@ class Workspace(SyncCase):
     def test_one_run_publishes_every_repo_with_links_in_both_directions(self):
         for name, other in (("shop", "wallet"), ("wallet", "shop")):
             guide = self.root / name / "docs/pay/operator-guide.md"
-            guide.write_text(guide.read_text() + "\nLihat [%s](https://gitlab.example.com/team/%s/-/blob/main/docs/pay/operator-guide.md#setup).\n"
-                             "Kode: [handler](https://gitlab.example.com/team/shop/-/blob/main/pay/handler.go).\n" % (other, other))
-        (self.root / "data-guide.md").write_text("# Data Guide\n\nIsi.\n")
+            guide.write_text(guide.read_text(encoding="utf-8") + "\nLihat [%s](https://gitlab.example.com/team/%s/-/blob/main/docs/pay/operator-guide.md#setup).\n"
+                             "Kode: [handler](https://gitlab.example.com/team/shop/-/blob/main/pay/handler.go).\n" % (other, other), encoding="utf-8")
+        (self.root / "data-guide.md").write_text("# Data Guide\n\nIsi.\n", encoding="utf-8")
         out = self.sync(self.root, "--root-url", self.root_url)
         self.assertEqual([p["title"] for p in out["created"]], ["Data Guide", "Shop", "Wallet"])
         self.assertEqual(out["links_pending"], 0)
@@ -259,8 +259,8 @@ class Workspace(SyncCase):
             text = self.published(title)["markdown"]
             self.assertIn("[%s](%s/p/%s-%s)" % (other.lower(), self.root_url, other.lower(), self.published(other)["slugId"]), text)
             self.assertIn("[handler](https://gitlab.example.com/team/shop/-/blob/main/pay/handler.go)", text, "code links untouched")
-        self.assertIn("gitlab.example.com/team/wallet", (self.root / "shop/docs/pay/operator-guide.md").read_text(), "the markdown keeps its link")
-        saved = json.loads((self.root / ".app-docs-workspace.json").read_text())["docmost"]
+        self.assertIn("gitlab.example.com/team/wallet", (self.root / "shop/docs/pay/operator-guide.md").read_text(encoding="utf-8"), "the markdown keeps its link")
+        saved = json.loads((self.root / ".app-docs-workspace.json").read_text(encoding="utf-8"))["docmost"]
         self.assertEqual((saved["root_url"], list(saved["pages"])), (self.root_url, ["data-guide"]))
         self.assertEqual(len(out["commit"]), 2, "the workspace folder isn't a repo")
 
@@ -268,9 +268,9 @@ class Workspace(SyncCase):
     def test_a_data_guide_with_more_services_is_not_replaced_by_a_smaller_one(self):
         line = "- `%s` (%s): generated at `abc1234`, 2026-12-24\n"
         guide = self.root / "data-guide.md"
-        guide.write_text("# Data Guide\n\n" + line % ("shop", "shop") + line % ("wallet", "group/wallet"))
+        guide.write_text("# Data Guide\n\n" + line % ("shop", "shop") + line % ("wallet", "group/wallet"), encoding="utf-8")
         self.sync(self.root, "--root-url", self.root_url)
-        guide.write_text("# Data Guide\n\n" + line % ("shop", "shop"))
+        guide.write_text("# Data Guide\n\n" + line % ("shop", "shop"), encoding="utf-8")
         self.assertEqual(self.sync(self.root)["newer_in_docmost"][0]["missing_here"], ["service wallet"])
         self.assertIn("wallet", self.published("Data Guide")["markdown"])
 
@@ -288,7 +288,7 @@ class Login(SyncCase):
     def test_the_session_is_saved_and_the_password_is_not(self):
         self.save_session(None)
         self.log_in("right")
-        text = (self.home / ".app-docs/docmost-sessions.json").read_text()
+        text = (self.home / ".app-docs/docmost-sessions.json").read_text(encoding="utf-8")
         self.assertEqual(json.loads(text), {self.base: "good"}, "Docmost's cookie, not the load balancer's")
         self.assertNotIn("right", text)
 

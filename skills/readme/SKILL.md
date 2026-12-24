@@ -10,7 +10,7 @@ Arguments: `$ARGUMENTS`
 
 Each README is **rewritten in full** from its app's Dev Guide. Nothing outside the Dev Guide goes in, and stale statements in the old README are corrected. It's English only, with no goldfish review.
 
-`TOOL` = `python3 <this skill's base directory>/../../shared/scripts/docs_tool.py`. `SHARED` = `<this skill's base directory>/../../shared`. `REPO` = `git rev-parse --show-toplevel`.
+`TOOL` = `python3 <this skill's base directory>/../../shared/scripts/docs_tool.py` (on Windows without `python3`, `py -3`). `SHARED` = `<this skill's base directory>/../../shared`. `REPO` = `git rev-parse --show-toplevel`.
 
 ## Steps
 

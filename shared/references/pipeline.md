@@ -16,7 +16,7 @@ You are the orchestrator. `pipeline.py` decides everything: which app needs what
 
 ## 1. Running it
 
-`PIPE` = `python3 <this skill's base directory>/../../shared/scripts/pipeline.py`. Run it from the folder the user is in, with no `cd`.
+`PIPE` = `python3 <this skill's base directory>/../../shared/scripts/pipeline.py`. Run it from the folder the user is in, with no `cd`. On Windows without `python3`, use `py -3`; the commands the script gives you afterwards already have the right Python.
 
 ```
 PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--unattended]
@@ -60,7 +60,7 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 `start`, for every repo of the run (one repo, or a workspace: §7):
 1. `docs_tool.py meta`; warnings for a missing `origin` remote, an unpushed HEAD, a repo on a Windows drive under WSL.
 2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: titles, subtitles, code links, Docmost page keys; it drops 2.x Dev Guide page keys).
-3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill and CLI (Mermaid when either is missing; a stop when Graphviz is missing). `skill-pin` reports a changed skill.
+3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill, draw.io and Graphviz (`setup_check.py` tries them: the run stops before any agent when one doesn't work, or continues with Mermaid when it's unattended). `skill-pin` reports a changed skill.
 4. Planning (§5): new apps to classify, `drift`, `upgrade-plan`, and the jobs of each app.
 5. Questions, asked once for the whole run: uncommitted changes, plugin upgrades (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now, not now, stop.
 

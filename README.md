@@ -18,7 +18,7 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 
 Skills this plugin uses:
 - **[humanizer-indonesia](https://github.com/adhiprib/humanizer-indonesia)** (dependency, always used): polishes every changed User Guide section, prose and table text in `semiformal` register, with the plugin's own voice preset (`shared/references/voice-operator-docs.md`). If it isn't installed, the plugin warns and uses its fallback rules. Install it with `git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`.
-- **[draw.io skill](https://github.com/Agents365-ai/drawio-skill)** (optional): add `drawio` to the command, or run the skill first in the same session, to get editable `.drawio.svg` diagrams. Shapes are never placed by hand: agents write a small spec per diagram and the plugin's `shared/scripts/diagram_layout.py` lays it out with **Graphviz**: a straight happy path, side exits for errors, one shared channel for errors that continue, notes on the left, zones for data-flow, numbered circles in sequence diagrams. Without Graphviz the run stops and tells you how to install it. Without it, diagrams are colored Mermaid blocks. It uses `disable-model-invocation`, so when you ask for it the plugin reads its `SKILL.md` directly, because subagents can't inherit skills loaded in your session.
+- **[draw.io skill](https://github.com/Agents365-ai/drawio-skill)** (optional): add `drawio` to the command, or run the skill first in the same session, to get editable `.drawio.svg` diagrams. Shapes are never placed by hand: agents write a small spec per diagram and the plugin's `shared/scripts/diagram_layout.py` lays it out with **Graphviz**: a straight happy path, side exits for errors, one shared channel for errors that continue, notes on the left, zones for data-flow, numbered circles in sequence diagrams. If the skill, draw.io or Graphviz doesn't work on your computer, the run stops before it starts any agent and tells you how to install what is missing. Without `drawio` in the command, diagrams are colored Mermaid blocks. It uses `disable-model-invocation`, so when you ask for it the plugin reads its `SKILL.md` directly, because subagents can't inherit skills loaded in your session.
 
 ## Diagrams
 
@@ -42,7 +42,8 @@ claude plugin install app-docs@app-docs
 ## Requirements
 
 - git, Python 3.8+ (the scripts are stdlib-only)
-- draw.io mode: the draw.io skill installed, plus the draw.io desktop CLI and Graphviz
+- draw.io mode: the draw.io skill, the draw.io desktop app and Graphviz
+- macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`, or `setup_check.py drawio` for draw.io mode: it tries each program and says how to install what is missing
 - sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
 
 ## Models
@@ -157,6 +158,13 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.2.0 (to 3.3.0)
+
+Nothing is redone.
+- **Setup check:** `generate` and `update` try each program they need before they start an agent. With `drawio`, a missing or failing draw.io, Graphviz or draw.io skill now stops the run; before, it continued with Mermaid. An unattended run still continues with Mermaid. `shared/scripts/setup_check.py` runs the same check by hand.
+- **Windows without WSL:** scripts read and write UTF-8 with LF line endings whatever the system's code page is, find draw.io and Graphviz where their installers put them, and give commands that Git Bash can run.
+- What differs between computers is in one file, `shared/scripts/host.py`.
 
 ### From 3.1.0 (to 3.2.0)
 

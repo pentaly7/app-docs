@@ -30,6 +30,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import docs_tool as dt  # noqa: E402
+import host  # noqa: E402
+import setup_check  # noqa: E402
 
 SHARED = HERE.parent
 TOOL = HERE / "docs_tool.py"
@@ -71,8 +73,7 @@ def now():
 
 def tool(repo, *args, codes=(0, 1)):
     """Run one docs_tool.py command and return its JSON. Exit 1 is a finding, not an error."""
-    proc = subprocess.run([sys.executable, str(TOOL), *args, "--repo", str(repo)], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, cwd=str(repo))
+    proc = host.run([sys.executable, str(TOOL), *args, "--repo", str(repo)], cwd=str(repo))
     try:
         out = json.loads(proc.stdout)
     except ValueError:
@@ -81,6 +82,19 @@ def tool(repo, *args, codes=(0, 1)):
         raise RuntimeError("docs_tool %s: %s" % (args[0], out.get("error") or out))
     out["_code"] = proc.returncode
     return out
+
+
+def own_command(run, command):
+    """The start of a pipeline.py command that the orchestrator runs next."""
+    return host.bash_command(HERE / "pipeline.py", command, "--root", Path(run["root"]))
+
+
+def locations(repo):
+    """The prompt lines that tell an agent where things are."""
+    lines = ["Repo root: %s" % Path(repo).as_posix(), "Shared folder: %s" % SHARED.as_posix()]
+    if host.WINDOWS:
+        lines.append("Python: run %s wherever the references say python3" % host.python_in_bash())
+    return lines
 
 
 def state_path(repo):
@@ -113,8 +127,7 @@ def discover(folder):
     not descending into a repo once found (its nested clones and submodules belong to it), and skipping
     dependency folders such as vendor/ and node_modules/."""
     folder = Path(folder).resolve()
-    top = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                         stdin=subprocess.DEVNULL)
+    top = host.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"])
     if top.returncode == 0:
         return "repo", [Path(top.stdout.strip()).resolve()]
 
@@ -251,8 +264,8 @@ def find_skill(repo, name):
     return None
 
 
-def environment(repos, drawio_asked):
-    """Diagram mode and outside skills, once per run."""
+def environment(repos, drawio_asked, unattended):
+    """Diagram mode and outside skills, once per run. Stops when draw.io was asked for and can't work here."""
     env = {"diagram_mode": "mermaid", "drawio_skill": None, "humanizer_skill": None, "notes": []}
     humanizer = find_skill(repos[0], "humanizer-indonesia")
     env["humanizer_skill"] = str(humanizer) if humanizer else None
@@ -261,15 +274,14 @@ def environment(repos, drawio_asked):
                             "`git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`")
     if drawio_asked:
         skill = find_skill(repos[0], "*drawio*")
-        cli = dt._drawio_bin()
-        if not skill or not cli:
-            env["notes"].append("draw.io %s not found: using Mermaid" % ("skill" if not skill else "CLI"))
-        else:
-            dot = subprocess.run(["dot", "-V"], capture_output=True, text=True, stdin=subprocess.DEVNULL) if shutil.which("dot") else None
-            if dot is None or dot.returncode != 0:
-                raise Stop("draw.io mode needs Graphviz for the diagram layout. Install it and run again: "
-                           "`brew install graphviz` (macOS), `sudo apt install graphviz` (Debian/Ubuntu), `winget install graphviz` (Windows).")
+        found = setup_check.drawio_problems(skill)
+        if not found:
             env.update(diagram_mode="drawio", drawio_skill=str(skill))
+        elif unattended:
+            env["notes"].append("draw.io isn't ready on this computer, so the diagrams are Mermaid:\n%s" % setup_check.explain(found))
+        else:
+            raise Stop("draw.io isn't ready on this computer. Nothing was started.\n%s\n"
+                       "Install these and run again, or run without `drawio` to get Mermaid diagrams." % setup_check.explain(found))
     return env
 
 
@@ -426,10 +438,10 @@ def plan_repo(repo, run):
 
 def ensure_ignore(repo):
     ignore = Path(repo) / dt.DOCS_DIR / ".docgen" / ".gitignore"
-    current = ignore.read_text() if ignore.exists() else ""
+    current = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
     if ".work/" not in current:
         ignore.parent.mkdir(parents=True, exist_ok=True)
-        ignore.write_text(current + ".work/\n")
+        host.write_text(ignore, current + ".work/\n")
 
 
 def questions(run):
@@ -486,7 +498,7 @@ def plan(run):
         return {"action": "stop", "say": "Stopped: apps left mid-run by app-docs 2.x. Reinstall 2.10.3 (`claude plugin install app-docs@app-docs` at that version), finish them, then upgrade."}
     if asks:
         return {"action": "ask", "questions": [{k: v for k, v in q.items() if k != "unattended"} for q in asks],
-                "answer_with": "python3 %s answer --root %s <id>=<value> …" % (HERE / "pipeline.py", run["root"])}
+                "answer_with": "%s <id>=<value> …" % own_command(run, "answer")}
     pending = [{"repo": key, "candidates": info["classify"]} for key, info in run["repos"].items() if info.get("classify")]
     if pending:
         return {"action": "classify", "repos": pending,
@@ -494,7 +506,7 @@ def plan(run):
                          "Drop only containers with no code of their own (a package.json with `workspaces` whose packages are listed separately, a Maven `pom` aggregator) "
                          "and tooling nested inside another app (a package.json that only runs linters inside a Go service). Use suggested_id as the id. "
                          "Guess kind: backend | frontend | worker | cli | library.",
-                "answer_with": "python3 %s apps --root %s --json '{\"<repo>\": [{\"path\": \"…\", \"id\": \"…\", \"kind\": \"…\"}]}'" % (HERE / "pipeline.py", run["root"])}
+                "answer_with": "%s --json '{\"<repo>\": [{\"path\": \"…\", \"id\": \"…\", \"kind\": \"…\"}]}'" % own_command(run, "apps")}
     return None
 
 
@@ -594,9 +606,7 @@ def header(repo, run):
     meta = dict(run["repos"][str(repo)]["meta"])
     for k in ("dirty_files", "template_version", "humanizer_version", "diagram_version", "story_version", "windows_drive"):
         meta.pop(k, None)
-    return "\n".join([
-        "Repo root: %s" % repo,
-        "Shared folder: %s" % SHARED,
+    return "\n".join(locations(repo) + [
         "Meta: %s" % json.dumps(meta, ensure_ascii=False),
         "Diagram mode: %s   Draw.io skill: %s" % (run["env"]["diagram_mode"], run["env"].get("drawio_skill") or "none"),
     ])
@@ -676,7 +686,7 @@ def flow_prompt(repo, brief, mode, run, fsm):
 
 
 def review_prompt(repo, app_id, scope, chunk=None):
-    lines = ["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
+    lines = locations(repo) + [
              "App state: %s" % rel(repo, app_file(repo, app_id)),
              "Review scope: %s" % ("all sections" if scope is None else ", ".join(scope)),
              "Write findings to: %s" % (WORK / ("review-%s.json" % app_id)).as_posix()]
@@ -688,7 +698,7 @@ def review_prompt(repo, app_id, scope, chunk=None):
 def fixer_prompt(repo, app_id, dev_review=False):
     source = ("Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix() if dev_review
               else "Findings: %s" % (WORK / ("review-%s.json" % app_id)).as_posix())
-    return "\n".join(["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
+    return "\n".join(locations(repo) + [
                       "App state: %s" % rel(repo, app_file(repo, app_id)), source])
 
 
@@ -716,7 +726,7 @@ def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
 
 
 def humanizer_prompt(repo, app_id, run, restore=None):
-    lines = ["Repo root: %s" % repo, "Shared folder: %s" % SHARED,
+    lines = locations(repo) + [
              "App state: %s" % rel(repo, app_file(repo, app_id)),
              "Plan: %s" % (WORK / ("humanize-%s-plan.json" % app_id)).as_posix(),
              "humanizer-indonesia skill: %s" % (run["env"].get("humanizer_skill") or "none")]
@@ -1210,7 +1220,7 @@ def step_pick(run, repo, app_id, job):
                                  {"value": "patterns", "label": "Some of them", "description": "Type patterns", "text": True}]})
     elif len(active) > PICK_LIMIT and not saved and job["name"] in ("fresh", "regenerate"):
         listing = in_work(repo, "flows-%s.md" % app_id)
-        listing.write_text("\n".join("- `%s` (%s) %s" % (f.get("label"), f["id"], f.get("entry", "")) for f in active) + "\n", encoding="utf-8")
+        host.write_text(listing, "\n".join("- `%s` (%s) %s" % (f.get("label"), f["id"], f.get("entry", "")) for f in active) + "\n")
         asks += [{"id": "pick:" + base, "header": "Flows", "unattended": "ranking",
                   "question": "%s has %d flows (by folder: %s; full list in %s). Which get a full section with steps, diagrams and review? "
                               "The rest stay rows of the flow index. To pick by module or pattern, type them, comma-separated: "
@@ -1526,7 +1536,7 @@ def next_action(path, run):
     if asks:
         save_run(path, run)
         return {"action": "ask", "questions": [{k: v for k, v in q.items() if k != "unattended"} for q in asks],
-                "answer_with": "python3 %s answer --root %s <id>=<value> …" % (HERE / "pipeline.py", run["root"])}
+                "answer_with": "%s <id>=<value> …" % own_command(run, "answer")}
     running = [t for t in run["tasks"].values() if t["status"] == "running"]
     launch = []
     order = {tag: i for i, tag in enumerate("%s::%s" % pair for pair in app_order(run))}
@@ -1539,7 +1549,7 @@ def next_action(path, run):
     save_run(path, run)
     if launch:
         return {"action": "agents", "launch": launch, "running": [t for t, v in run["tasks"].items() if v["status"] == "running" and t not in {l["task"] for l in launch}],
-                "report_with": "python3 %s done --root %s --task <id> [--task <id>…] [--failed <id> --error \"<why>\"]" % (HERE / "pipeline.py", run["root"])}
+                "report_with": "%s --task <id> [--task <id>…] [--failed <id> --error \"<why>\"]" % own_command(run, "done")}
     if running:
         return {"action": "wait", "running": [t for t, v in run["tasks"].items() if v["status"] == "running"]}
     return finish(path, run)
@@ -1566,8 +1576,7 @@ def finish(path, run):
                                    ", %d with services that disagree" % guide["inconsistent"] if guide["inconsistent"] else ""))
     run["finished"] = now()
     spend = None
-    proc = subprocess.run([sys.executable, str(TOOL), "usage-spend", "--repo", run["root"], "--since", run["run"]],
-                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    proc = host.run([sys.executable, str(TOOL), "usage-spend", "--repo", run["root"], "--since", run["run"]])
     try:
         spend = json.loads(proc.stdout)
     except ValueError:
@@ -1658,6 +1667,9 @@ def retry_failed(run, repos):
 
 
 def cmd_start(args):
+    found = setup_check.base_problems()
+    if found:
+        raise Stop("This computer isn't ready. Nothing was started.\n%s" % setup_check.explain(found))
     kind, repos = discover(args.root)
     root = Path(args.root).resolve() if kind == "workspace" else repos[0]
     path = run_file(root, kind)
@@ -1674,7 +1686,7 @@ def cmd_start(args):
     else:
         run = {"version": 3, "run": now(), "command": args.command, "root": str(root), "kind": kind, "options": options,
                "unattended": args.unattended, "answers": {}, "tasks": {}, "report": {}, "notes": [], "repos": {}}
-    run["env"] = environment(repos, args.drawio or (old or {}).get("options", {}).get("drawio"))
+    run["env"] = environment(repos, bool(args.drawio or (old or {}).get("options", {}).get("drawio")), args.unattended)
     retry_failed(run, repos)
     run["order"] = [str(r) for r in repos]
     for r in repos:
@@ -1700,7 +1712,8 @@ def cmd_apps(args):
     path, run = load_run(args.root)
     chosen = json.loads(args.json)
     for key, apps in chosen.items():
-        match = next((k for k in run["repos"] if k == key or Path(k).name == key or k.endswith("/" + key)), None)
+        wanted = key.replace("\\", "/")
+        match = next((k for k in run["repos"] if Path(k).as_posix() == wanted or Path(k).name == key or Path(k).as_posix().endswith("/" + wanted)), None)
         if match is None:
             raise Stop("unknown repo %s" % key)
         run.setdefault("classified", {})[match] = apps
@@ -1723,6 +1736,7 @@ def cmd_next(args):
 
 
 def main():
+    host.print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("start")

@@ -48,6 +48,9 @@ import urllib.parse
 import zlib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host  # noqa: E402
+
 TEMPLATE_VERSION = 5
 # Bumped when only the operator-guide humanizer rules change: re-humanize, don't regenerate.
 HUMANIZER_VERSION = 2
@@ -209,7 +212,7 @@ def mask_pans(text):
 # ---------------------------------------------------------------- git helpers
 
 def git(repo, *args, check=True):
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    proc = host.run(["git", "-C", str(repo), *args])
     if check and proc.returncode != 0:
         raise RuntimeError("git %s failed: %s" % (" ".join(args), proc.stderr.strip()))
     return proc.stdout
@@ -235,8 +238,8 @@ class FileAtCommit:
     def lines(self, sha, path):
         if sha is None:
             full = Path(self.repo) / path
-            return full.read_text(errors="replace").splitlines() if full.is_file() else None
-        proc = subprocess.run(["git", "-C", str(self.repo), "show", "%s:%s" % (sha, path)], capture_output=True, text=True, errors="replace")
+            return full.read_text(encoding="utf-8", errors="replace").splitlines() if full.is_file() else None
+        proc = host.run(["git", "-C", str(self.repo), "show", "%s:%s" % (sha, path)])
         return proc.stdout.splitlines() if proc.returncode == 0 else None
 
     def line_count(self, sha, path):
@@ -244,10 +247,9 @@ class FileAtCommit:
         if key not in self._cache:
             if sha is None:
                 full = Path(self.repo) / path
-                text = full.read_text(errors="replace") if full.is_file() else None
+                text = full.read_text(encoding="utf-8", errors="replace") if full.is_file() else None
             else:
-                proc = subprocess.run(["git", "-C", str(self.repo), "show", "%s:%s" % (sha, path)],
-                                      capture_output=True, text=True, errors="replace")
+                proc = host.run(["git", "-C", str(self.repo), "show", "%s:%s" % (sha, path)])
                 text = proc.stdout if proc.returncode == 0 else None
             self._cache[key] = None if text is None else len(text.splitlines())
         return self._cache[key]
@@ -279,6 +281,11 @@ def emit(payload, code=0):
     sys.exit(code)
 
 
+def _file_hash(path):
+    """Hash of a text file's content, the same whether git checked it out with LF or CRLF line endings."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def load_json(path):
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
@@ -286,7 +293,7 @@ def load_json(path):
 
 def save_json(path, data):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(data, fh, indent=2, sort_keys=True, ensure_ascii=False)
         fh.write("\n")
 
@@ -341,7 +348,7 @@ def _hints(directory, markers):
         first = _read(directory / "go.mod", 2000).splitlines()
         hints["module"] = first[0].replace("module", "").strip() if first else None
         hints["main_packages"] = sorted({
-            str(p.parent.relative_to(directory)) for p in _walk_files(directory, ".go", 3000)
+            p.parent.relative_to(directory).as_posix() for p in _walk_files(directory, ".go", 3000)
             if re.search(r"^package main\b", _read(p, 4000), re.M)
         })[:20]
     if "composer.json" in markers:
@@ -416,10 +423,9 @@ def cmd_detect(args):
 # ---------------------------------------------------------------- author
 
 def cmd_author(args):
-    proc = subprocess.run(
+    proc = host.run(
         ["git", "-C", args.repo, "log", "-L", "%d,%d:%s" % (args.start, args.end, args.file),
-         "--format=DOCGEN%x09%H%x09%an%x09%ad", "--date=short"],
-        capture_output=True, text=True, errors="replace")
+         "--format=DOCGEN%x09%H%x09%an%x09%ad", "--date=short"])
     commits = [line.split("\t")[1:] for line in proc.stdout.splitlines() if line.startswith("DOCGEN\t")]
     if proc.returncode != 0 or not commits:
         emit({"name": None, "reason": (proc.stderr.strip() or "no commits touch these lines (uncommitted?)")})
@@ -504,7 +510,7 @@ def _stamp(repo, app_state):
                             changed = True
                         break
             if changed:
-                path.write_text("\n".join(doc.lines) + "\n", encoding="utf-8")
+                host.write_text(path, "\n".join(doc.lines) + "\n")
     return stamped
 
 
@@ -1301,7 +1307,7 @@ def cmd_keep_restore(args):
                     pos = next((i for i, (line_index, s_id) in enumerate(doc.anchors) if s_id == sid), None)
                     end = doc.anchors[pos + 1][0] if pos is not None and pos + 1 < len(doc.anchors) else len(doc.lines)
                     lines = doc.lines[:end] + [""] + "\n\n".join(missing).split("\n") + [""] + doc.lines[end:]
-                    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    host.write_text(path, "\n".join(lines) + "\n")
                     restored += ["%s:%s" % (kind, sid)] * len(missing)
                 break
     emit({"restored": restored})
@@ -1481,8 +1487,7 @@ def cmd_humanize_plan(args):
     if metrik is not None and metrik.is_file():
         # sentence-length statistics only mean something for a whole guide: one note each, for the report
         for path in _doc_files(repo, target):
-            proc = subprocess.run([sys.executable, str(metrik), str(path), "--preset", "semiformal"],
-                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+            proc = host.run([sys.executable, str(metrik), str(path), "--preset", "semiformal"], timeout=120)
             guide_notes += ["%s: %s" % (Path(path).name, l.strip()) for l in proc.stdout.splitlines()
                             if proc.returncode == 0 and "PERIKSA" in l]
     plan = _work(repo, "humanize-%s-plan.json" % app_state.get("app_id", "app"))
@@ -1544,14 +1549,6 @@ def cmd_briefs(args):
     emit({"briefs": written})
 
 
-def _drawio_bin():
-    for candidate in ("drawio", "draw.io", "/Applications/draw.io.app/Contents/MacOS/draw.io",
-                      "/mnt/c/Program Files/draw.io/draw.io.exe", "/mnt/c/Program Files (x86)/draw.io/draw.io.exe"):
-        if shutil.which(candidate) or Path(candidate).is_file():
-            return shutil.which(candidate) or candidate
-    return None
-
-
 def cmd_diagrams(args):
     """Lay out, export and check every diagram spec of an app (or those starting with --only) in one call.
     Exports a PNG only for flagged diagrams, so an agent looks at those and nothing else."""
@@ -1561,26 +1558,18 @@ def cmd_diagrams(args):
         prefixes = tuple(args.only.split(","))
         specs = [p for p in specs if p.stem.startswith(prefixes)]
     layout = Path(__file__).resolve().parent / "diagram_layout.py"
-    drawio = args.drawio or _drawio_bin()
+    drawio = args.drawio or host.find_drawio()
     if drawio and not (shutil.which(drawio) or Path(drawio).is_file()):
         drawio = None
     out_dir = repo / DOCS_DIR / args.app / "diagrams"
     out_dir.mkdir(parents=True, exist_ok=True)
     results = []
-    windows_exe = bool(drawio) and str(drawio).lower().endswith(".exe") and shutil.which("wslpath")
-
-    def native(path):
-        # the Windows draw.io app under WSL needs Windows paths
-        if not windows_exe:
-            return str(path)
-        return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True).stdout.strip()
     for spec in specs:
         name = spec.stem                       # create-payment.flow → create-payment.flow.drawio.svg
         source = _work(repo, "drawio", args.app, name + ".drawio")
         source.parent.mkdir(parents=True, exist_ok=True)
         preview = source.with_suffix(".preview.svg")
-        proc = subprocess.run([sys.executable, str(layout), str(spec), "-o", str(source), "--preview", str(preview)],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        proc = host.run([sys.executable, str(layout), str(spec), "-o", str(source), "--preview", str(preview)])
         entry = {"name": name}
         try:
             report = json.loads(proc.stdout)
@@ -1594,25 +1583,15 @@ def cmd_diagrams(args):
         flagged = bool(entry["label_overlaps"] or entry["long_labels"])
         if drawio:
             svg = out_dir / (name + ".drawio.svg")
-            try:
-                export = subprocess.run([drawio, "-x", "-f", "svg", "-e", "-o", native(svg), native(source)],
-                                        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
-                message = (export.stderr or export.stdout).strip()[-300:]
-                exported = export.returncode == 0 and svg.exists()
-            except (OSError, subprocess.TimeoutExpired) as error:
-                message, exported = str(error), False
-            entry["svg"] = svg.relative_to(repo).as_posix() if exported else None
-            if not exported:
-                entry["error"] = "draw.io export failed: %s" % message
+            error = host.export_diagram(drawio, source, svg, "svg")
+            entry["svg"] = None if error else svg.relative_to(repo).as_posix()
+            if error:
+                entry["error"] = "draw.io export failed: %s" % error
                 flagged = True
             if flagged:
                 png = _work(repo, "png", args.app, name + ".png")
                 png.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    subprocess.run([drawio, "-x", "-f", "png", "-o", native(png), native(source)],
-                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
+                host.export_diagram(drawio, source, png, "png")
                 entry["png"] = png.relative_to(repo).as_posix() if png.exists() else None
         else:
             entry["error"] = "draw.io CLI not found"
@@ -1676,7 +1655,7 @@ def cmd_flow_pick(args):
         present = {m.group(1) for l in lines for m in [ANCHOR_RE.match(l.strip())] if m}
         wanted = ['<!-- docgen:flow id="%s" -->' % f["id"] for f in active if f["important"] and "app-flow/%s" % f["id"] not in present]
         lines[first:first] = wanted + ([""] if wanted else [])
-        target.write_text("\n".join(lines), encoding="utf-8")
+        host.write_text(target, "\n".join(lines))
     save_json(app_state_path, app_state)
     emit({"important": sum(1 for f in active if f["important"]), "removed_sections": removed})
 
@@ -1709,7 +1688,7 @@ def _place_section(doc_path, section_id, fragment):
             last = max(after)
             nxt = next((i for i, _ in anchors if i > last), len(lines))
             new = lines[:nxt] + frag + [""] + lines[nxt:]
-    doc_path.write_text("\n".join(new), encoding="utf-8")
+    host.write_text(doc_path, "\n".join(new))
 
 
 STORY_START_RE = re.compile(r"^\*\*A\.\s")
@@ -1735,7 +1714,7 @@ def _replace_story(target, split_file, flow_id, story):
             raise ValueError("no story (a \"**A.\" heading) in app-flow/%s" % flow_id)
         end = next((i for i in range(start + 1, end_of_section) if STORY_END_RE.match(lines[i].strip())), end_of_section)
         lines[start:end] = story.rstrip("\n").split("\n") + [""]
-        path.write_text("\n".join(lines), encoding="utf-8")
+        host.write_text(path, "\n".join(lines))
         return
     raise ValueError("app-flow/%s not found for its story" % flow_id)
 
@@ -1771,7 +1750,7 @@ def _renumber_flows(repo, app_state):
                             new = FLOW_HEADING_RE.sub(lambda m: "%s%s%s" % (m.group(1), num[kind], m.group(2)), lines[j])
                             if new != lines[j]:
                                 lines[j] = new
-                                path.write_text("\n".join(lines), encoding="utf-8")
+                                host.write_text(path, "\n".join(lines))
                                 changed.append("%s:%s" % (kind, flow_id))
                         break
     return changed
@@ -1808,7 +1787,7 @@ def cmd_assemble(args):
                     for old in dest.parent.glob("[0-9][0-9]-%s.md" % flow_id):
                         if old != dest:
                             old.unlink()   # its number changed: one file per flow, or Docmost gets the stale copy
-                    dest.write_text(_rewrite_image_paths(text, dest, app_dir).rstrip("\n") + "\n", encoding="utf-8")
+                    host.write_text(dest, _rewrite_image_paths(text, dest, app_dir).rstrip("\n") + "\n")
                 else:
                     _place_section(target, "app-flow/%s" % flow_id, _rewrite_image_paths(text, target, app_dir))
             if (frag_dir / "facts.json").exists():
@@ -1851,7 +1830,7 @@ def _place_data_section(guide, section):
             '<!-- docgen:render id="%s" -->' % DATA_SECTION, "<!-- /docgen:render -->", ""]
     path = guide / DATA_SPLIT_FILE if guide.is_dir() else guide
     if guide.is_dir() and not path.exists():
-        path.write_text("\n".join(body), encoding="utf-8")
+        host.write_text(path, "\n".join(body))
         return
     lines = path.read_text(encoding="utf-8").split("\n")
     at = next((i for i, l in enumerate(lines) if l.strip() == body[0]), None)
@@ -1862,7 +1841,7 @@ def _place_data_section(guide, section):
         sub = next((j for j in range(at + 1, min(at + 4, len(lines))) if lines[j].startswith("> generated at `")), None)
         if sub is not None:
             lines[sub] = _subtitle(section)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    host.write_text(path, "\n".join(lines))
 
 
 def cmd_data_assemble(args):
@@ -1915,7 +1894,7 @@ def cmd_data_guide(args):
             if app_file.exists() and (facts.get("data") or {}).get("tables"):
                 services.append({"service": app_id, "repo": entry["path"], "app_state": load_json(app_file), "facts": facts})
     text, stats = docs_render.workspace_data_guide(services)
-    (root / "data-guide.md").write_text(text, encoding="utf-8")
+    host.write_text(root / "data-guide.md", text)
     emit(dict(stats, path=str(root / "data-guide.md")))
 
 
@@ -2058,7 +2037,7 @@ def cmd_skill_pin(args):
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         emit({"error": "no SKILL.md in %s" % skill_dir}, 2)
-    pin = {"sha256": hashlib.sha256(skill_md.read_bytes()).hexdigest()[:16],
+    pin = {"sha256": _file_hash(skill_md)[:16],
            "commit": git(skill_dir, "rev-parse", "--short=10", "HEAD", check=False).strip() or None}
     state_path = repo / DOCS_DIR / ".docgen" / "state.json"
     state = load_json(state_path)
@@ -2125,7 +2104,7 @@ def cmd_svg_theme(args):
     done = []
     for app_id in apps:
         for svg in sorted((repo / DOCS_DIR / app_id / "diagrams").glob("*.drawio.svg")):
-            svg.write_text(apply_theme(svg.read_text(encoding="utf-8"), mode), encoding="utf-8")
+            host.write_text(svg, apply_theme(svg.read_text(encoding="utf-8"), mode))
             done.append(svg.relative_to(repo).as_posix())
     emit({"mode": mode, "themed": len(done), "files": done})
 
@@ -2215,7 +2194,7 @@ def cmd_migrate(args):
                                 lines[i] = new
                                 changed = True
                 if changed:
-                    md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    host.write_text(md, "\n".join(lines) + "\n")
         # Docmost page keys: file paths → structure keys (keeps each page's URL)
         pages = state.get("docmost", {}).get("pages", {})
         for old in [k for k in list(pages) if k.startswith(app_id + "/")]:
@@ -2324,12 +2303,12 @@ def cmd_readme(args):
     for entry in plan["apps"]:
         app_state = load_json(repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % entry["app_id"]))
         text, fixes, infos[entry["app_id"]] = docs_render.app_readme(repo, entry, app_state)
-        (repo / entry["readme"]).write_text(text, encoding="utf-8")
+        host.write_text(repo / entry["readme"], text)
         written.append(entry["readme"])
         if fixes:
             corrected[entry["app_id"]] = fixes
     if plan["root_index"] and not any(e["readme"] == "README.md" for e in plan["apps"]):
-        (repo / "README.md").write_text(docs_render.root_readme(repo, plan, infos), encoding="utf-8")
+        host.write_text(repo / "README.md", docs_render.root_readme(repo, plan, infos))
         written.append("README.md")
     emit({"written": written, "old_readme_claims_corrected": corrected,
           "no_docmost_link": [e["app_id"] for e in plan["apps"] if not e.get("docmost_url")]})
@@ -2398,7 +2377,7 @@ def _prepare_markdown(path, links):
         if not svg.is_file():
             missing.append(match.group(1))
             return match.group(0)
-        digest = "sha256:" + hashlib.sha256(svg.read_bytes()).hexdigest()
+        digest = "sha256:" + _file_hash(svg)
         diagrams[digest] = svg
         return "%s(%s)" % (match.group(0)[:-len(match.group(1)) - 2], digest)
 
@@ -2633,6 +2612,7 @@ class SyncSource:
 # ---------------------------------------------------------------- main
 
 def main():
+    host.print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in ("meta", "detect", "drift", "migrate", "readme-plan", "upgrade-plan", "data-guide"):

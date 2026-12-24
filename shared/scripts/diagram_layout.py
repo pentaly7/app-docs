@@ -13,10 +13,12 @@ import argparse
 import html
 import json
 import math
-import shutil
-import subprocess
 import sys
 import textwrap
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host  # noqa: E402
 
 # ---------------------------------------------------------------- palette (diagrams-style.md §8)
 
@@ -123,9 +125,10 @@ def text_width(lines, char_w=CHAR_W):
 # ---------------------------------------------------------------- graphviz
 
 def run_dot(dot_source):
-    if not shutil.which("dot"):
-        raise SpecError("Graphviz 'dot' not found on PATH (brew install graphviz / apt install graphviz / winget install graphviz)")
-    proc = subprocess.run(["dot", "-Tjson"], input=dot_source, capture_output=True, text=True)
+    dot = host.find_dot()
+    if not dot:
+        raise SpecError("Graphviz 'dot' not found: run setup_check.py")
+    proc = host.run([dot, "-Tjson"], input=dot_source)
     if proc.returncode != 0:
         raise SpecError("dot failed: " + proc.stderr.strip()[:500])
     return json.loads(proc.stdout)
@@ -997,6 +1000,7 @@ def build(spec):
 
 
 def main():
+    host.print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("spec")
     parser.add_argument("-o", "--output", required=True, help="the .drawio file to write")
@@ -1006,10 +1010,10 @@ def main():
         with open(args.spec, encoding="utf-8") as fh:
             spec = json.load(fh)
         layout = build(spec)
-        with open(args.output, "w", encoding="utf-8") as fh:
+        with open(args.output, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(write_drawio(layout, spec.get("title", "diagram")))
         if args.preview:
-            with open(args.preview, "w", encoding="utf-8") as fh:
+            with open(args.preview, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(write_preview(layout))
     except (SpecError, KeyError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))

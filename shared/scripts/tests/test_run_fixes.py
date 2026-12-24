@@ -20,30 +20,30 @@ class RunFixes(unittest.TestCase):
 
     def tool(self, *args, code=None, env=None):
         if env:
-            proc = subprocess.run([sys.executable, str(TOOL), *args, "--repo", str(self.repo.path)], capture_output=True, text=True,
+            proc = subprocess.run([sys.executable, str(TOOL), *args, "--repo", str(self.repo.path)], capture_output=True, encoding="utf-8",
                                   env=dict(os.environ, **env))
             return json.loads(proc.stdout)
         return run(self.repo.path, *args, "--repo", str(self.repo.path), code=code)[1]
 
     def test_dirty_only_when_the_section_files_changed(self):
         self.tool("assemble", "--app-state", self.state, code=0)
-        app = json.loads(Path(self.state).read_text())
+        app = json.loads(Path(self.state).read_text(encoding="utf-8"))
         app["sections"]["dev:overview"]["files"] = ["pay/handler.go"]
         app["sections"]["dev:setup"] = {"sha": self.sha, "files": ["pay/other.go"], "dirty": True}
-        Path(self.state).write_text(json.dumps(app))
+        Path(self.state).write_text(json.dumps(app), encoding="utf-8")
         guide = self.repo.path / "docs/pay/dev-guide.md"
-        guide.write_text(guide.read_text().replace("> generated at `%s` on" % self.sha[:7],
-                                                   "> generated at `%s` + uncommitted changes on" % self.sha[:7], 2))
+        guide.write_text(guide.read_text(encoding="utf-8").replace("> generated at `%s` on" % self.sha[:7],
+                                                   "> generated at `%s` + uncommitted changes on" % self.sha[:7], 2), encoding="utf-8")
         self.repo.write("unrelated.txt", "noise")            # dirty tree, but not these sections' files
         self.tool("stamp", "--app-state", self.state, code=0)
-        app = json.loads(Path(self.state).read_text())
+        app = json.loads(Path(self.state).read_text(encoding="utf-8"))
         self.assertFalse(app["sections"]["dev:setup"]["dirty"])
-        self.assertNotIn("uncommitted", guide.read_text(), "subtitles follow the per-section flag")
+        self.assertNotIn("uncommitted", guide.read_text(encoding="utf-8"), "subtitles follow the per-section flag")
         self.repo.write("pay/handler.go", HANDLER + "// wip\n")
         self.tool("stamp", "--app-state", self.state, code=0)
-        app = json.loads(Path(self.state).read_text())
+        app = json.loads(Path(self.state).read_text(encoding="utf-8"))
         self.assertTrue(app["sections"]["dev:overview"]["dirty"])
-        self.assertIn("> generated at `%s` + uncommitted changes on" % self.sha[:7], guide.read_text())
+        self.assertIn("> generated at `%s` + uncommitted changes on" % self.sha[:7], guide.read_text(encoding="utf-8"))
 
     def test_sequence_only_required_for_external_flows(self):
         import docs_tool
@@ -54,7 +54,7 @@ class RunFixes(unittest.TestCase):
     def test_check_fragment(self):
         frag = self.repo.path / "docs/.docgen/.work/fragments/pay/create"
         dev = frag / "dev.md"
-        dev.write_text(dev.read_text() + "\nSee `pay/handler.go:200-210`.\n")
+        dev.write_text(dev.read_text(encoding="utf-8") + "\nSee `pay/handler.go:200-210`.\n", encoding="utf-8")
         out = self.tool("check-fragment", "--app-state", self.state, "--fragment-dir", str(frag))
         rules = {p["rule"] for p in out["problems"]}
         self.assertIn("code-ref-lines", rules)
@@ -62,11 +62,11 @@ class RunFixes(unittest.TestCase):
         self.assertIn("diagram-missing", rules, "external by default: needs a sequence diagram")
 
     def test_briefs_group_flows(self):
-        app = json.loads(Path(self.state).read_text())
+        app = json.loads(Path(self.state).read_text(encoding="utf-8"))
         app["flows"] += [{"id": "refund", "label": "POST /refund", "important": True, "group": "core"},
                          {"id": "report", "label": "GET /report", "important": True, "group": "reports"}]
         app["flows"][0]["group"] = "core"
-        Path(self.state).write_text(json.dumps(app))
+        Path(self.state).write_text(json.dumps(app), encoding="utf-8")
         out = self.tool("briefs", "--app-state", self.state, code=0)
         self.assertEqual(sorted((b["brief"].split("/")[-1], b["flows"]) for b in out["briefs"]),
                          [("core.json", ["create", "refund"]), ("reports.json", ["report"])])
@@ -83,8 +83,8 @@ class RunFixes(unittest.TestCase):
                                                                                   "cache_creation_input_tokens": 5, "cache_read_input_tokens": read}}})
         (project / "s1.jsonl").write_text("\n".join([msg("m0", "2026-11-23T03:00:00Z", 999, 0),       # before the run
                                                      msg("m1", "2026-11-23T05:00:00Z", 100, 1000),
-                                                     msg("m1", "2026-11-23T05:00:01Z", 100, 1000)]))  # streamed twice
-        (project / "s1" / "subagents" / "agent-a.jsonl").write_text(msg("m2", "2026-11-23T05:10:00Z", 50, 4000, side=True))
+                                                     msg("m1", "2026-11-23T05:00:01Z", 100, 1000)]), encoding="utf-8")  # streamed twice
+        (project / "s1" / "subagents" / "agent-a.jsonl").write_text(msg("m2", "2026-11-23T05:10:00Z", 50, 4000, side=True), encoding="utf-8")
         out = self.tool("usage-spend", "--since", "2026-11-23T04:30:00Z", env={"CLAUDE_CONFIG_DIR": str(home)})
         self.assertEqual(out["totals"], {"input": 20, "output": 150, "cache_write": 10, "cache_read": 5000})
         self.assertEqual(out["transcripts"], 2)
@@ -94,8 +94,8 @@ class RunFixes(unittest.TestCase):
         self.tool("assemble", "--app-state", self.state, code=0)
         op = self.repo.path / "docs/pay/operator-guide.md"
         dev = self.repo.path / "docs/pay/dev-guide.md"
-        op.write_text(op.read_text().replace("Selain itu,", "Timeout 30 detik, status 504, key `WALLET_TIMEOUT_MS`. Selain itu,"))
-        dev.write_text(dev.read_text().replace("It calls the wallet.", "It calls the wallet with a 30 s timeout (`WALLET_TIMEOUT_MS`)."))
+        op.write_text(op.read_text(encoding="utf-8").replace("Selain itu,", "Timeout 30 detik, status 504, key `WALLET_TIMEOUT_MS`. Selain itu,"), encoding="utf-8")
+        dev.write_text(dev.read_text(encoding="utf-8").replace("It calls the wallet.", "It calls the wallet with a 30 s timeout (`WALLET_TIMEOUT_MS`)."), encoding="utf-8")
         out = self.tool("validate", "--app-state", self.state)
         mismatches = [w for w in out["warnings"] if w.startswith("fact-mismatch")]
         self.assertEqual(len(mismatches), 1, mismatches)
