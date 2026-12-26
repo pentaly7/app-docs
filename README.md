@@ -65,7 +65,7 @@ Pro has a usage limit per 5-hour window, and a big run (16 services in one works
 - Runs use **3 agents at a time**. More at once wouldn't use fewer tokens; it would only reach the limit sooner, with more half-done work cut off when it does.
 - `max-apps N` starts at most N apps in a run (`/app-docs:generate max-apps 4`). The rest are listed as not started; the next run continues with them. The default is every app.
 - Hitting the limit mid-run is safe. Run the same command again (in a new conversation is fine): finished agents' work is found on disk, and the run resumes at the step each app was at.
-- Check where tokens went: the report ends with spend per model since the run started (`docs_tool.py usage-spend`), and the main session's model.
+- Check where tokens went: type `/usage` in the session for all tokens and the cost per model, agents included. The report shows only the input tokens, because session transcripts don't hold the output.
 
 ## Which flows, chunks, and your review
 
@@ -177,6 +177,13 @@ Some facts aren't in the repository: how production is deployed, who is on call,
 
 All writing rules live in `shared/references/`: `conventions.md` (the hard rules), the two guide templates and `flow-template.md`, `facts-schema.md`, `diagrams*.md` (split by who reads them), `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. A changed rule applies to a section when its code changes and it is rewritten; to apply it everywhere now, run `/app-docs:generate restart`. Only a change that old docs can't live with (other sections, other files) needs a new `TEMPLATE_VERSION` and `OLDEST_TEMPLATE` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The dark palette lives in `DARK_FILL` / `DARK_STROKE` / `DARK_TEXT` in `docs_tool.py`; keep it in step with diagrams-style.md §8. Each agent's reading list per mode is `reading_list` in `pipeline.py` (app-documenter and flow-documenter); the other agents name theirs in their own files under `agents/`.
 
+### Is a changed version cheaper, and still right?
+
+`shared/scripts/proof.py` compares two versions on the small test app (`skills/generate/evals/small-new-app`), from a git clone of this repo:
+1. `proof.py prepare <new folder>` makes two copies of the app and prints one command per version. Run them, and save the "Usage by model" lines of `/usage`.
+2. `proof.py review <folder>` prints the command for an Opus review of every section, also against facts that are known about this app.
+3. `proof.py compare <folder>` shows the tokens of both runs, and if the goals are met: 50% fewer tokens, no serious error.
+
 ## State machines (`fsm`)
 
 Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state machine detection, remembered in `state.json` for later runs. A state field with at least 3 states and 3 transitions becomes a documented machine: transition table with `path:line` (dev), a state diagram (both), what each status means and what to check when a record is stuck (operator). Numeric states without names get an inferred name marked Unverified in the dev guide. The detection method is in `shared/references/state-machines.md`.
@@ -191,6 +198,12 @@ A new plugin version never rewrites your docs by itself. New rules (levels, diag
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 4.0.0 (to 4.0.1)
+
+Nothing is redone.
+- **The report shows only input tokens.** It also showed output tokens, but session transcripts hold only the first count of each response, so the number was much too low. `/usage` shows the real one.
+- `proof.py` compares two versions of the plugin, see "Customizing".
 
 ### From 3.7.0 (to 4.0.0)
 
@@ -260,7 +273,7 @@ Nothing in your docs is redone. What changes:
 - **Docmost gets the User Guide only**, as the app's own page (no "User Guide" sub-page, no "Dev Guide" page). `migrate` drops Dev Guide page keys from `state.json` without touching Docmost. If you had synced 2.x pages, the old User Guide sub-page shows up as an orphan on the next sync, to archive or delete.
 - **Diagrams in `docs/` stay adaptive** (light and dark), because GitLab shows them. When Docmost's theme toggle doesn't reach images, sync uploads light copies instead of changing your files.
 - **Workspaces**, `max-apps N`, 3 agents at a time, questions once per run. Sync covers one repo per conversation: from the parent folder it picks the next repo, callees first, and tells you when to start a new conversation for the one after.
-- **Removed:** `usage-record` and `usage-report` (the local token log). The report shows real spend from `usage-spend`.
+- **Removed:** `usage-record` and `usage-report` (the local token log). The report shows the input tokens from `usage-spend`.
 
 ### From 2.x and 1.x
 

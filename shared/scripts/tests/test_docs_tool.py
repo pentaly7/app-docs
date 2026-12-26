@@ -324,12 +324,13 @@ class Usage(unittest.TestCase):
                                                "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100}}})
             (project / "main.jsonl").write_text("\n".join([line("m1", "sonnet", 5), line("m1", "sonnet", 5)]), encoding="utf-8")
             (project / "agent.jsonl").write_text(line("a1", "opus", 7, sidechain=True), encoding="utf-8")
+            (project / "other.jsonl").write_text(line("o1", "opus", 7).replace(str(repo.path), str(repo.path) + "-copy"), encoding="utf-8")
             env = dict(os.environ, CLAUDE_CONFIG_DIR=str(config))
             out = subprocess.run([sys.executable, str(TOOL), "usage-spend", "--repo", str(repo.path), "--since", "2026-11-22T01:00:00Z"],
                                  capture_output=True, encoding="utf-8", env=env)
             report = json.loads(out.stdout)
-            self.assertEqual(report["totals"]["output"], 12)
-            self.assertEqual(report["by_model"]["opus"]["output"], 7)
+            self.assertEqual(report["totals"], {"input": 2, "cache_write": 20, "cache_read": 200})
+            self.assertEqual(report["by_model"]["opus"]["cache_write"], 10)
             self.assertEqual(sorted(r["subagent"] for r in report["agents"]), [False, True])
         finally:
             repo.cleanup()

@@ -120,7 +120,7 @@ There are no upgrade jobs: a newer plugin rule (diagrams, stories, voice, levels
 - **Fix:** `render`, then `facts-diff` against the draft. Fixes may change facts, so this is reported, not blocked ("Fix changed facts").
 - **Humanizer:** `humanize-plan` (nothing to polish → no agent), a facts snapshot, the agent, `render`, then `facts-diff --only op --strict`. Any change gets one more humanizer pass with the `changes` list ("put back exactly these facts"); still changed → validator failure `humanizer-fact-changed`. Never a loop.
 - **Finish:** `svg-theme` (diagrams in `docs/` always adaptive), `stamp`, `validate`. Validator failures don't block; they go in the report with the review counts, open errors, fact changes, guide mismatches and restored keep blocks.
-- **Report:** one block per app, failures first, then `usage-spend` since the run started: output, cache reads, cache writes and uncached input per model, and the main session's model.
+- **Report:** one block per app, failures first, then `usage-spend` since the run started: cache reads, cache writes and other input per model, and the main session's model. Transcripts don't hold output tokens, so the report points at `/usage` for those.
 
 ## 7. Workspaces
 

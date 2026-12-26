@@ -1876,8 +1876,8 @@ def report_text(run, spend):
             lines += ["Note: %s" % n for n in dict.fromkeys(info["notes"])]
             lines += rows
     if spend and spend.get("by_model"):
-        lines.append("Spend since %s: %s" % (run["run"], " · ".join(
-            "%s %dk out · %dk cache read · %dk cache write · %dk in" % (m, v["output"] // 1000, v["cache_read"] // 1000, v["cache_write"] // 1000, v["input"] // 1000)
+        lines.append("Input tokens since %s: %s. For the output tokens and the cost, type `/usage`" % (run["run"], " · ".join(
+            "%s %dk cache read, %dk cache write, %dk other" % (m, v["cache_read"] // 1000, v["cache_write"] // 1000, v["input"] // 1000)
             for m, v in sorted(spend["by_model"].items()))))
         main = [a for a in spend.get("agents", []) if not a.get("subagent")]
         if main:

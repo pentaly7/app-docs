@@ -86,7 +86,7 @@ class RunFixes(unittest.TestCase):
                                                      msg("m1", "2026-11-23T05:00:01Z", 100, 1000)]), encoding="utf-8")  # streamed twice
         (project / "s1" / "subagents" / "agent-a.jsonl").write_text(msg("m2", "2026-11-23T05:10:00Z", 50, 4000, side=True), encoding="utf-8")
         out = self.tool("usage-spend", "--since", "2026-11-23T04:30:00Z", env={"CLAUDE_CONFIG_DIR": str(home)})
-        self.assertEqual(out["totals"], {"input": 20, "output": 150, "cache_write": 10, "cache_read": 5000})
+        self.assertEqual(out["totals"], {"input": 20, "cache_write": 10, "cache_read": 5000})
         self.assertEqual(out["transcripts"], 2)
         self.assertTrue(any(a["subagent"] for a in out["agents"]))
 

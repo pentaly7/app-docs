@@ -23,7 +23,7 @@ Subcommands (all print JSON to stdout):
   assemble    merge flow agents' fragments into the guides, facts and app state, then render
   readme      rewrite the READMEs from the Dev Guides and facts (no model)
   check-fragment  a flow agent's self-check of its fragment before it finishes
-  usage-spend real token spend of a run, from Claude Code's transcripts
+  usage-spend input tokens of a run, from Claude Code's transcripts
   stamp       per-section dirty flag and subtitle, and file contents so drift survives squash merges
   close-error take an open error out of the guides, after a person corrected it
   render      fill the tables and lists in both guides from docs/.docgen/facts/<app>.json
@@ -2165,10 +2165,11 @@ def _transcript_dirs():
 
 
 def cmd_usage_spend(args):
-    """Real token spend of a run, from Claude Code's session transcripts (~/.claude/projects/**.jsonl):
-    every assistant message's usage, deduplicated by message id, since the run started, for sessions
-    whose working directory is this repo. Split by transcript (the main session and each subagent)."""
-    repo = str(Path(args.repo).resolve())
+    """Input tokens of a run, from Claude Code's session transcripts (~/.claude/projects/**.jsonl): every assistant
+    message's usage, deduplicated by message id, since the run started, for sessions whose working directory is this
+    repo. Split by transcript (the main session and each subagent). Transcripts don't hold the output tokens, only the
+    count from when a response began; `/usage` in the session shows them."""
+    repo = Path(args.repo).resolve()
     since = args.since
     seen, per_file = set(), {}
     for base in _transcript_dirs():
@@ -2189,24 +2190,23 @@ def cmd_usage_spend(args):
                 usage = message.get("usage")
                 if not usage or (entry.get("timestamp") or "") < since:
                     continue
-                if entry.get("cwd") and not str(entry["cwd"]).startswith(repo):
+                if entry.get("cwd") and repo not in (Path(entry["cwd"]), *Path(entry["cwd"]).parents):
                     continue
                 key = message.get("id") or entry.get("requestId") or entry.get("uuid")
                 if key in seen:
                     continue
                 seen.add(key)
-                row = per_file.setdefault(str(path), {"model": message.get("model"), "messages": 0, "input": 0, "output": 0,
+                row = per_file.setdefault(str(path), {"model": message.get("model"), "messages": 0, "input": 0,
                                                       "cache_write": 0, "cache_read": 0,
                                                       "subagent": bool(entry.get("isSidechain")) or "subagent" in str(path)})
                 row["messages"] += 1
                 row["input"] += usage.get("input_tokens") or 0
-                row["output"] += usage.get("output_tokens") or 0
                 row["cache_write"] += usage.get("cache_creation_input_tokens") or 0
                 row["cache_read"] += usage.get("cache_read_input_tokens") or 0
     if not per_file:
         emit({"error": "no transcript entries since %s for %s (looked in %s)" % (since, repo, [str(d) for d in _transcript_dirs()]),
               "note": "token figures from agent completion notices are final context size, not spend"}, 2)
-    keys = ("input", "output", "cache_write", "cache_read")
+    keys = ("input", "cache_write", "cache_read")
     totals = {k: sum(r[k] for r in per_file.values()) for k in keys}
     by_model = {}
     for r in per_file.values():
@@ -2214,7 +2214,7 @@ def cmd_usage_spend(args):
         for k in keys:
             m[k] += r[k]
     emit({"since": since, "transcripts": len(per_file), "totals": totals, "by_model": by_model,
-          "agents": sorted(({"file": Path(f).name, **r} for f, r in per_file.items()), key=lambda r: -r["output"])})
+          "agents": sorted(({"file": Path(f).name, **r} for f, r in per_file.items()), key=lambda r: -r["cache_write"])})
 
 
 # ---------------------------------------------------------------- estimates and skills
