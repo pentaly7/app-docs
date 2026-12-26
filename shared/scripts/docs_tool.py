@@ -28,7 +28,6 @@ Subcommands (all print JSON to stdout):
   close-error take an open error out of the guides, after a person corrected it
   render      fill the tables and lists in both guides from docs/.docgen/facts/<app>.json
   owners      owners and escalation target for one app (CODEOWNERS, else git history)
-  upgrade-plan  what a plugin upgrade would redo, with a rough token estimate
   skill-pin   record the version of an outside skill (humanizer, draw.io) and report changes
 
 Exit codes: 0 ok, 1 validation failures found, 2 usage/environment error.
@@ -43,7 +42,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import urllib.parse
 import zlib
@@ -54,13 +52,6 @@ import flow_levels  # noqa: E402
 import host  # noqa: E402
 
 TEMPLATE_VERSION = 5
-# Bumped when only the operator-guide humanizer rules change: re-humanize, don't regenerate.
-HUMANIZER_VERSION = 2
-# Bumped when only diagram rules change: redraw diagrams, keep the text.
-DIAGRAM_VERSION = 8
-# Bumped when only the sequence-story rules change: re-read the code and rewrite the stories.
-STORY_VERSION = 4
-
 # Light colors used by diagrams-style.md §8 → their dark-palette counterparts (same section, dark column).
 DARK_FILL = {
     "#333333": "#B0B0B0", "#DAE8FC": "#1F3A5F", "#E1D5E7": "#3B2A4F", "#FFF2CC": "#4A3F12",
@@ -110,9 +101,6 @@ HEADING_RE = re.compile(r"^#{2,6}\s+\S")
 SUBTITLE_RE = re.compile(
     r"^> generated at `[0-9a-f]{7,40}`( \+ uncommitted changes)? on `[^`]+`, \d{4}-\d{2}-\d{2}, run by \S.*$"
 )
-OLD_SUBTITLE_RE = re.compile(
-    r"^> `([0-9a-f]{7,40})`( \+ uncommitted changes)? · `([^`]+)` · (\d{4}-\d{2}-\d{2}) · verified by (\S.*)$"
-)
 CODE_REF_RE = re.compile(r"`([A-Za-z0-9_.@+/-]+\.([A-Za-z0-9]+)):(\d+)(?:-(\d+))?`")
 LINKED_REF_RE = re.compile(r"\[`([A-Za-z0-9_.@+/-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?`\]\(([^)\s]+)\)")
 FACT_UNIT_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s?(?:ms|s|sec|seconds?|detik|min|minutes?|menit|h|hours?|jam|d|days?|hari|KB|MB|GB|%)(?![\w])", re.I)
@@ -140,15 +128,8 @@ REQUIRED_SECTIONS = {
     "dev": ["overview", "structure", "setup", "startup", "app-flow", "data-flow", "dev-notes", "glossary"],
     "op": ["setup", "how-it-works", "app-flow", "data-flow", "troubleshooting", "log-index", "alerts", "owners", "data-guide", "glossary"],
 }
-# Sections added by a template version. A repo that declined the upgrade isn't asked for them.
-SECTIONS_SINCE = {"log-index": 3, "alerts": 3, "owners": 3, "data-guide": 5}
-# What it takes to bring docs from one template version to the next, without regenerating.
-# A repo whose version has no step here gets a full regeneration.
-TEMPLATE_STEPS = {
-    2: {"to": 3, "action": "extend", "sections": {"op": ["log-index", "alerts", "owners"]}},
-    3: {"to": 4, "action": "facts"},   # tables and lists move into docs/.docgen/facts/<app>.json and are rendered
-    4: {"to": 5, "action": "data"},    # the data-guide section; the pipeline runs it without asking
-}
+OLDEST_TEMPLATE = 4     # docs written with an older one can't be updated: the app starts again (restart.py)
+SECTIONS_SINCE = {"data-guide": 5}      # from template 4 to 5 a `data` job adds this section, without asking
 
 
 def app_template(app_state, state):
@@ -156,16 +137,6 @@ def app_template(app_state, state):
     return app_state.get("template_version") or state.get("template_version") or TEMPLATE_VERSION
 
 
-def template_path(version):
-    """The upgrade steps from `version` to the current template, or None when a full regeneration is needed."""
-    steps = []
-    while version != TEMPLATE_VERSION:
-        step = TEMPLATE_STEPS.get(version)
-        if step is None:
-            return None
-        steps.append(dict(step, **{"from": version}))
-        version = step["to"]
-    return steps
 SECRET_PATTERNS = [
     ("aws access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -317,10 +288,6 @@ def cmd_meta(args):
         "user": git(repo, "config", "user.name", check=False).strip() or "unknown",
         "web_url": web_url(repo),
         "head_pushed": is_pushed(repo, "HEAD"),
-        "template_version": TEMPLATE_VERSION,
-        "humanizer_version": HUMANIZER_VERSION,
-        "diagram_version": DIAGRAM_VERSION,
-        "story_version": STORY_VERSION,
     })
 
 
@@ -453,14 +420,6 @@ def _diff_since(repo, sha):
     return out
 
 
-def _min_template(repo, state):
-    versions = []
-    for app_id in state.get("apps", {}):
-        app_file = Path(repo) / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
-        versions.append(app_template(load_json(app_file) if app_file.exists() else {}, state))
-    return min(versions) if versions else state.get("template_version")
-
-
 def _blob_ids(repo, sha, paths):
     """{path: blob id} at a commit (None for a path that doesn't exist there)."""
     out = {p: None for p in paths}
@@ -543,6 +502,103 @@ def pin_entries(repo, app_state, working, move=()):
             flow["entry_at"] = {"entry": flow["entry"], "blob": blob}
 
 
+# ---------------------------------------------------------------- what a section was written from
+
+SUBTITLE_START = "> generated at `"
+LINK_SHA_RE = re.compile(r"/-/blob/([0-9a-f]{7,40})/")
+
+
+def _provenance(repo):
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    return {"sha": git(repo, "rev-parse", "HEAD").strip(), "branch": "detached" if branch == "HEAD" else branch,
+            "date": datetime.date.today().isoformat(), "run_by": git(repo, "config", "user.name", check=False).strip() or "unknown"}
+
+
+def _subtitle(section):
+    return "> generated at `%s` on `%s`, %s, run by %s" % (section["sha"][:7], section["branch"], section["date"], section["run_by"])
+
+
+def record_sections(repo, app_state, keys, files=None):
+    """Record that these sections ("dev:setup") were just written or checked against the code as it is now: commit,
+    branch, date and author in the app state and in the section's subtitle, the diagram kind, and the files it depends
+    on: what the agent listed (`files` of the section), what the section cites, and `files` ({key: [path]}).
+    Links to older lines become plain references to where those lines are now; `link_references` links them again."""
+    repo = Path(repo).resolve()
+    now, sections = _provenance(repo), app_state.setdefault("sections", {})
+    for kind in ("dev", "op"):
+        for doc in guide_docs(repo, app_state, kind):
+            lines, changed = list(doc.lines), False
+            for index in range(len(doc.anchors) - 1, -1, -1):           # from the end: line numbers before it stay right
+                start, sid = doc.anchors[index]
+                key = "%s:%s" % (kind, sid)
+                if key not in keys:
+                    continue
+                end = doc.anchors[index + 1][0] if index + 1 < len(doc.anchors) else len(lines)
+                body = [_unlink_old(line, repo, now["sha"]) if kind == "dev" else line for line in lines[start:end]]
+                text = "\n".join(body)
+                cited = {m.group(1) for m in CODE_REF_RE.finditer(text) if (repo / m.group(1)).is_file()}
+                entry = sections.setdefault(key, {})
+                entry.update(now, status=entry.get("status", "active"),
+                             files=sorted(set(entry.get("files", [])) | cited | set((files or {}).get(key, []))),
+                             diagram="drawio" if ".drawio.svg)" in text else "mermaid" if "```mermaid" in text else "none")
+                for known in ("blobs", "blobs_at", "checked"):
+                    entry.pop(known, None)
+                heading = next((i for i, line in enumerate(body[1:4], 1) if HEADING_RE.match(line)), None)
+                if heading is not None:
+                    has = heading + 1 < len(body) and body[heading + 1].startswith(SUBTITLE_START)
+                    body[heading + 1:heading + (2 if has else 1)] = [_subtitle(entry)] + ([] if has or not "".join(body[heading + 1:heading + 2]).strip() else [""])
+                lines[start:end] = body
+                changed = True
+            if changed:
+                host.write_text(doc.path, "\n".join(lines) + "\n")
+
+
+def _unlink_old(line, repo, sha):
+    """A link pinned to another commit, as a plain reference to where its lines are now."""
+    import code_change
+
+    def plain(match):
+        path, start, end, target = match.groups()
+        pinned = LINK_SHA_RE.search(target)
+        if not pinned or sha.startswith(pinned.group(1)):
+            return match.group(0)
+        blob = blob_at(repo, pinned.group(1), path)
+        old, new = file_text(repo, path, blob) if blob else None, file_text(repo, path, None)
+        if old is None or new is None:
+            return match.group(0)           # the old link may still work; a new one could show the wrong lines
+        if old != new:
+            start = code_change.moved_line(old, new, int(start))
+            end = max(start, code_change.moved_line(old, new, int(end))) if end else None
+        return "`%s:%s%s`" % (path, start, "-%s" % end if end else "")
+    return LINKED_REF_RE.sub(plain, line)
+
+
+def link_references(repo, app_state):
+    """Turn every plain code reference in the Dev Guide into a GitLab link to the section's commit."""
+    base = web_url(repo)
+    if base is None:
+        return
+    for doc in guide_docs(repo, app_state, "dev"):
+        lines = list(doc.lines)
+        for i, line in enumerate(lines):
+            sha = app_state.get("sections", {}).get("dev:%s" % doc.section_at(i), {}).get("sha") if CODE_REF_RE.search(line) else None
+            if sha:
+                lines[i] = _link_refs(line, base, sha, Path(repo))
+        if lines != doc.lines:
+            host.write_text(doc.path, "\n".join(lines) + "\n")
+
+
+def complete_app_state(repo, app_state, app_id, app, template=None):
+    """Fill in what needs no judgement after the app agent: which app this is (`app`: its entry in state.json) and where
+    its guides are."""
+    folder = Path(repo) / DOCS_DIR / app_id
+    app_state.update(app_id=app_id, root=app.get("root", "."), kind=app.get("kind"), fsm=bool(app.get("fsm")))
+    app_state["template_version"] = template or app_state.get("template_version") or TEMPLATE_VERSION
+    app_state["split"] = (folder / "dev").is_dir()
+    app_state["docs"] = {kind: "%s/%s/%s" % (DOCS_DIR, app_id, kind if app_state["split"] else file)
+                         for kind, file in (("dev", "dev-guide.md"), ("operator", "operator-guide.md"))}
+
+
 DIRTY_MARK = " + uncommitted changes"
 
 
@@ -588,10 +644,12 @@ def _stamp(repo, app_state):
 
 
 def cmd_stamp(args):
-    """Record each section's file contents (git blob ids) at its commit. Drift compares these with HEAD,
-    so a squash merge or rebase that drops the commit doesn't make every section look stale."""
+    """The last step of a job: link the code references, mark sections whose files have uncommitted changes, and record
+    each section's file contents (git blob ids) at its commit. Drift compares these with HEAD, so a squash merge or
+    rebase that drops the commit doesn't make every section look stale."""
     app_state = load_json(args.app_state)
     stamped = _stamp(args.repo, app_state)
+    link_references(args.repo, app_state)
     save_json(args.app_state, app_state)
     emit({"stamped": stamped})
 
@@ -641,16 +699,6 @@ def cmd_drift(args):
     working = set(changed_paths_outside_docs(repo))
     diff_cache = {}
     result = {
-        "template_version_current": TEMPLATE_VERSION,
-        "template_version_state": state.get("template_version"),
-        "template_changed": template_path(_min_template(repo, state)) is None,
-        "template_steps": template_path(_min_template(repo, state)) or [],
-        "humanizer_version_current": HUMANIZER_VERSION,
-        "humanizer_changed": state.get("humanizer_version") != HUMANIZER_VERSION,
-        "diagram_version_current": DIAGRAM_VERSION,
-        "diagram_changed": state.get("diagram_version") != DIAGRAM_VERSION,
-        "story_version_current": STORY_VERSION,
-        "story_changed": state.get("story_version", 1) != STORY_VERSION,
         "apps": {},
         "missing_app_state": [],
         "new_app_candidates": [],
@@ -1059,17 +1107,11 @@ def cmd_check_fragment(args):
     for kind in ("dev", "op"):
         path = frag / ("%s.md" % kind)
         if not path.exists():
-            if not (frag / ("story-%s.md" % kind)).exists():
-                problems.append({"file": path.name, "rule": "fragment-missing", "message": "no %s.md" % kind})
+            problems.append({"file": path.name, "rule": "fragment-missing", "message": "no %s.md" % kind})
             continue
         text = path.read_text(encoding="utf-8")
         for rule, message in flow_section_problems(text, kind, flow):
             problems.append({"file": path.name, "rule": rule, "message": message})
-        section = part.get("sections", {}).get("%s:app-flow/%s" % (kind, frag.name), {})
-        entries = {s["entry"].split(":", 1)[0] for s in similar if s.get("entry")}
-        if section and not entries <= set(section.get("files", [])):
-            problems.append({"file": "state.json", "rule": "similar-files", "message": "files of %s lacks %s" % (kind, ", ".join(sorted(entries - set(section.get("files", [])))))})
-        sha = section.get("sha") or "HEAD"
         for i, line in enumerate(text.splitlines(), start=1):
             for m in CODE_REF_RE.finditer(line):
                 if not _is_code_ref(m.group(1), m.group(2), repo):
@@ -1078,7 +1120,7 @@ def cmd_check_fragment(args):
                     problems.append({"file": path.name, "line": i, "rule": "code-ref-in-user-guide", "message": m.group(0)})
                     continue
                 start = int(m.group(3)); end = int(m.group(4) or start)
-                count = files.line_count(sha, m.group(1))
+                count = files.line_count(None, m.group(1))
                 if count is None:
                     problems.append({"file": path.name, "line": i, "rule": "code-ref-file", "message": "%s not found" % m.group(1)})
                 elif end > count or end < start:
@@ -1090,6 +1132,10 @@ def cmd_check_fragment(args):
     emit({"ok": not problems, "problems": problems}, 1 if problems else 0)
 
 
+# what a script or another agent adds after the app agent (validate --draft)
+LATER = {"subtitle", "code-ref-not-linked", "flow-not-assembled", "flow-section-missing"}
+
+
 def cmd_validate(args):
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
@@ -1099,7 +1145,8 @@ def cmd_validate(args):
     checked_images = set()
 
     def fail(doc, line, rule, message):
-        failures.append({"doc": doc, "line": line, "rule": rule, "message": message})
+        if not (args.draft and (rule in LATER or DATA_SECTION in message)):
+            failures.append({"doc": doc, "line": line, "rule": rule, "message": message})
 
     docs = {kind: [Doc(p, repo) for p in _doc_files(repo, app_state.get("docs", {}).get(kind, ""))]
             for kind in ("dev", "operator")}
@@ -1326,37 +1373,13 @@ def cmd_validate(args):
 # ---------------------------------------------------------------- facts
 
 def _app_sections(repo, app_state):
-    docs = {kind: [Doc(p, repo) for p in _doc_files(repo, app_state.get("docs", {}).get(kind, ""))] for kind in ("dev", "operator")}
-    return {"dev": _sections_of(docs["dev"]), "op": _sections_of(docs["operator"])}
-
-
-TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{3,}")
-
-
-def _cells(text):
-    """Every table cell and list item, reduced to its words, for a cell-by-cell comparison."""
-    out = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("|") and not TABLE_SEP_RE.match(stripped):
-            out += [c.strip() for c in stripped.strip("|").split("|")]
-        elif re.match(r"^(?:[-*]|\d+\.)\s", stripped):
-            out.append(LIST_MARKER_RE.sub("", stripped))
-    clean = []
-    for cell in out:
-        cell = re.sub(r"\]\([^)]*\)", "]", cell)
-        words = re.findall(r"[\w<>@./:-]{2,}", cell.replace("`", " ").lower())
-        if words and cell not in ("-",):
-            clean.append(words)
-    return clean
+    return {kind: _sections_of(guide_docs(repo, app_state, kind)) for kind in ("dev", "op")}
 
 
 def cmd_facts_snapshot(args):
     repo = Path(args.repo).resolve()
     sections = _app_sections(repo, load_json(args.app_state))
     snap = {kind: {sid: sorted(section_facts(text)) for sid, text in secs.items()} for kind, secs in sections.items()}
-    if args.cells:
-        snap["cells"] = {kind: [w for text in secs.values() for w in _cells(text)] for kind, secs in sections.items()}
     save_json(args.out, snap)
     emit({"ok": True, "sections": sum(len(v) for v in snap.values())})
 
@@ -1367,15 +1390,6 @@ def cmd_facts_diff(args):
     before = load_json(args.before)
     now = _app_sections(repo, load_json(args.app_state))
     changes = []
-    if args.cells and "cells" in before:
-        # every word of every old cell must still be in the same guide (rendering may reorder or join cells)
-        for kind in ("dev", "op"):
-            words = set(" ".join(now[kind].values()).replace("`", " ").lower().split())
-            words |= {w for cell in _cells("\n".join(now[kind].values())) for w in cell}
-            for cell in before["cells"].get(kind, []):
-                missing = [w for w in cell if w not in words]
-                if len(missing) > len(cell) // 5:
-                    changes.append({"doc": kind, "section": "(table or list)", "lost": [" ".join(cell)], "added": [], "missing_words": missing})
     for kind in ("dev", "op"):
         if args.only and kind != args.only:
             continue
@@ -1405,16 +1419,19 @@ def _keep_blocks(lines):
     return out
 
 
+def keep_blocks(repo, app_state):
+    """Every hand-written block of an app's guides: {"dev" or "op": {section id: [text]}}."""
+    found = {}
+    for kind in ("dev", "op"):
+        for doc in guide_docs(repo, app_state, kind):
+            for start, end in _keep_blocks(doc.lines):
+                found.setdefault(kind, {}).setdefault(doc.section_at(start) or "", []).append("\n".join(doc.lines[start:end + 1]))
+    return found
+
+
 def cmd_keep_snapshot(args):
     """Save every hand-written keep block per section, before any agent touches the app."""
-    repo = Path(args.repo).resolve()
-    app_state = load_json(args.app_state)
-    snap = {}
-    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
-        for path in _doc_files(repo, app_state.get("docs", {}).get(doc_key, "")):
-            doc = Doc(path, repo)
-            for start, end in _keep_blocks(doc.lines):
-                snap.setdefault(kind, {}).setdefault(doc.section_at(start) or "", []).append("\n".join(doc.lines[start:end + 1]))
+    snap = keep_blocks(args.repo, load_json(args.app_state))
     save_json(args.out, snap)
     emit({"blocks": sum(len(b) for k in snap.values() for b in k.values())})
 
@@ -1426,10 +1443,9 @@ def cmd_keep_restore(args):
     app_state = load_json(args.app_state)
     snap = load_json(args.before) if Path(args.before).exists() else {}
     restored = []
-    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
+    for kind in ("dev", "op"):
         for sid, blocks in snap.get(kind, {}).items():
-            for path in _doc_files(repo, app_state.get("docs", {}).get(doc_key, "")):
-                doc = Doc(path, repo)
+            for doc in guide_docs(repo, app_state, kind):
                 text = doc.section_text(sid) if sid else "\n".join(doc.lines)
                 if text is None:
                     continue
@@ -1438,10 +1454,35 @@ def cmd_keep_restore(args):
                     pos = next((i for i, (line_index, s_id) in enumerate(doc.anchors) if s_id == sid), None)
                     end = doc.anchors[pos + 1][0] if pos is not None and pos + 1 < len(doc.anchors) else len(doc.lines)
                     lines = doc.lines[:end] + [""] + "\n\n".join(missing).split("\n") + [""] + doc.lines[end:]
-                    host.write_text(path, "\n".join(lines) + "\n")
+                    host.write_text(doc.path, "\n".join(lines) + "\n")
                     restored += ["%s:%s" % (kind, sid)] * len(missing)
                 break
-    emit({"restored": restored})
+    homeless = _place_homeless(repo, app_state, snap) if args.final else []
+    emit({"restored": restored, "moved": homeless})
+
+
+HOMELESS = {"dev": ("dev-notes", "From the earlier section `%s`:"), "op": ("troubleshooting", "Catatan dari bagian lama `%s`:")}
+
+
+def _place_homeless(repo, app_state, snap):
+    """Keep blocks whose section doesn't exist any more: at the end of the section around it, else of the notes
+    (Dev Guide) or troubleshooting (User Guide), with the old section's name above. Returns those section keys."""
+    moved = []
+    for kind, blocks_of in snap.items():
+        notes, lead = HOMELESS[kind]
+        for sid, blocks in blocks_of.items():
+            docs = guide_docs(repo, app_state, kind)
+            text = "\n".join("\n".join(d.lines) for d in docs)
+            lost = [b for b in blocks if b not in text]
+            if not lost or not docs:
+                continue
+            place = next(((d, i) for want in (sid.rsplit("/", 1)[0], notes) for d in docs for i, (_, s) in enumerate(d.anchors) if s == want), None)
+            doc, at = place or (docs[-1], len(docs[-1].anchors) - 1)
+            end = doc.anchors[at + 1][0] if at + 1 < len(doc.anchors) else len(doc.lines)
+            lines = doc.lines[:end] + ["", lead % sid, ""] + "\n\n".join(lost).split("\n") + [""] + doc.lines[end:]
+            host.write_text(doc.path, "\n".join(lines) + "\n")
+            moved.append("%s:%s" % (kind, sid))
+    return moved
 
 
 # ---------------------------------------------------------------- humanize plan
@@ -1669,6 +1710,15 @@ def _code_behind(index, entry):
     return index.trace(match.group(1), int(match.group(2))) if index and match else None
 
 
+def _files_behind(index, entry):
+    """The files with code that can run from an entry, its own file included."""
+    match = ENTRY_RE.match(entry or "")
+    if not match:
+        return set()
+    reached = index.reached(match.group(1), int(match.group(2))) if index else None
+    return {match.group(1)} | {path for path, _ in reached or ()}
+
+
 def code_of(repo, index, app_state, flow):
     """The same for a flow, also when its code moved since its entry was written."""
     return _code_behind(index, next(iter(entries_now(repo, app_state, flow)), None))
@@ -1854,34 +1904,6 @@ def _place_section(doc_path, section_id, fragment):
     host.write_text(doc_path, "\n".join(new))
 
 
-STORY_START_RE = re.compile(r"^\*\*A\.\s")
-STORY_END_RE = re.compile(r"^(\*\*Tanda berhasil|<!--\s*docgen:render|<!--\s*docgen:section|<!--\s*app-docs:keep)")
-
-
-def _replace_story(target, split_file, flow_id, story):
-    """Swap only the sequence story of one flow section (from its "**A." heading to the next rendered
-    block, "Tanda berhasil" or section), so a story-only rewrite doesn't re-send the whole section."""
-    if target.is_dir():
-        path = target / split_file if split_file else None
-        candidates = [path] if path and path.exists() else list(target.rglob("[0-9][0-9]-%s.md" % flow_id))
-    else:
-        candidates = [target]
-    for path in candidates:
-        lines = path.read_text(encoding="utf-8").split("\n")
-        anchor = next((i for i, l in enumerate(lines) if l.strip() == '<!-- docgen:section id="app-flow/%s" -->' % flow_id), None)
-        if anchor is None:
-            continue
-        end_of_section = next((i for i in range(anchor + 1, len(lines)) if ANCHOR_RE.match(lines[i].strip())), len(lines))
-        start = next((i for i in range(anchor, end_of_section) if STORY_START_RE.match(lines[i])), None)
-        if start is None:
-            raise ValueError("no story (a \"**A.\" heading) in app-flow/%s" % flow_id)
-        end = next((i for i in range(start + 1, end_of_section) if STORY_END_RE.match(lines[i].strip())), end_of_section)
-        lines[start:end] = story.rstrip("\n").split("\n") + [""]
-        host.write_text(path, "\n".join(lines))
-        return
-    raise ValueError("app-flow/%s not found for its story" % flow_id)
-
-
 FLOW_HEADING_RE = re.compile(r"^(###\s+)\d+\.\d+(\s)")
 
 
@@ -1919,6 +1941,23 @@ def _renumber_flows(repo, app_state):
     return changed
 
 
+def _record_flows(repo, app_state, index, flow_ids, files):
+    """Record the sections of these flows. They depend on every file with code that can run in the flow or in a flow
+    documented with it, also when the agent didn't list it (`files`: {section key: [path]})."""
+    sections = app_state.setdefault("sections", {})
+    flows = {f["id"]: f for f in app_state.get("flows", [])}
+    for flow_id in flow_ids:
+        flow = flows.get(flow_id, {"id": flow_id})
+        found = {p for one in [flow] + flow_levels.similar(flow, app_state.get("flows", [])) for entry in entries_now(repo, app_state, one) for p in _files_behind(index, entry)}
+        for key in ("dev:app-flow/" + flow_id, "op:app-flow/" + flow_id):
+            sections[key] = {"files": []}               # the old list was about the old text
+            files[key] = sorted(found | set(files.get(key, [])))
+    record_sections(repo, app_state, set(files), files)
+    for flow_id in flow_ids:
+        for key in ("dev:app-flow/" + flow_id, "op:app-flow/" + flow_id):
+            sections[key].update(flow_levels.section_record(flows.get(flow_id, {"id": flow_id}), app_state.get("flows", [])))
+
+
 def cmd_assemble(args):
     """Merge finished flow fragments into the guides, the facts file and the app state, then render.
     The orchestrator runs this once after an app's flow agents are done; fragments are removed after."""
@@ -1930,16 +1969,12 @@ def cmd_assemble(args):
     app_dir = repo / DOCS_DIR / app_id
     numbering = _flow_numbering(app_state)
     facts = docs_render.load_facts(repo, app_id)
-    done, problems = [], []
+    done, problems, files = [], [], {}
+    index = _code_index(repo)
     for frag_dir in sorted(_work(repo, "fragments", app_id).glob("*")) if _work(repo, "fragments", app_id).exists() else []:
         flow_id = frag_dir.name
         try:
             for kind, doc_key, file_key in (("dev", "dev", "file"), ("op", "operator", "op_file")):
-                story = frag_dir / ("story-%s.md" % kind)
-                if story.exists() and not (frag_dir / ("%s.md" % kind)).exists():
-                    _replace_story(repo / app_state["docs"][doc_key], numbering.get(flow_id, {}).get(file_key), flow_id,
-                                   story.read_text(encoding="utf-8"))
-                    continue
                 text = (frag_dir / ("%s.md" % kind)).read_text(encoding="utf-8")
                 if not text.lstrip().startswith('<!-- docgen:section id="app-flow/%s" -->' % flow_id):
                     raise ValueError("%s.md doesn't start with the app-flow/%s anchor" % (kind, flow_id))
@@ -1959,13 +1994,13 @@ def cmd_assemble(args):
                 part = load_json(frag_dir / "state.json")
                 flow = next((f for f in app_state.get("flows", []) if f["id"] == flow_id), {"id": flow_id})
                 flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
-                record = flow_levels.section_record(flow, app_state.get("flows", []))
-                app_state.setdefault("sections", {}).update({key: dict(entry, **record) for key, entry in part.get("sections", {}).items()})
+                files.update({"%s:app-flow/%s" % (kind, flow_id): part.get("files", []) for kind in ("dev", "op")})
             done.append(flow_id)
             shutil.rmtree(frag_dir)
         except (OSError, ValueError, KeyError) as error:
             problems.append({"flow": flow_id, "error": str(error)})
     renumbered = _renumber_flows(repo, app_state)
+    _record_flows(repo, app_state, index, done, files)
     _stamp(repo, app_state)
     facts_file = docs_render.facts_path(repo, app_id)
     facts_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1981,15 +2016,10 @@ DATA_HEADING = "## Panduan Ubah Data Manual"
 DATA_SPLIT_FILE = "05d-data-guide.md"   # after 05c-owners, before 06-glossary: Docmost keeps file order
 
 
-def _subtitle(section):
-    return "> generated at `%s` on `%s`, %s, run by %s" % (section["sha"][:7], section.get("branch", "?"), section.get("date", "?"), section.get("run_by", "?"))
-
-
-def _place_data_section(guide, section):
-    """The data-guide section in a User Guide, with a fresh subtitle: added before the glossary the
-    first time (as its own file in split mode); after that only its subtitle changes, since the
-    body is one rendered block."""
-    body = ['<!-- docgen:section id="%s" -->' % DATA_SECTION, DATA_HEADING, _subtitle(section), "",
+def _place_data_section(guide):
+    """The data-guide section in a User Guide: added before the glossary the first time (as its own file in split mode).
+    Its body is one rendered block, so it doesn't change after that."""
+    body = ['<!-- docgen:section id="%s" -->' % DATA_SECTION, DATA_HEADING, "",
             '<!-- docgen:render id="%s" -->' % DATA_SECTION, "<!-- /docgen:render -->", ""]
     path = guide / DATA_SPLIT_FILE if guide.is_dir() else guide
     if guide.is_dir() and not path.exists():
@@ -2000,11 +2030,7 @@ def _place_data_section(guide, section):
     if at is None:
         glossary = next((i for i, l in enumerate(lines) if l.strip() == '<!-- docgen:section id="glossary" -->'), len(lines))
         lines[glossary:glossary] = body
-    else:
-        sub = next((j for j in range(at + 1, min(at + 4, len(lines))) if lines[j].startswith("> generated at `")), None)
-        if sub is not None:
-            lines[sub] = _subtitle(section)
-    host.write_text(path, "\n".join(lines))
+        host.write_text(path, "\n".join(lines))
 
 
 def cmd_data_assemble(args):
@@ -2019,15 +2045,17 @@ def cmd_data_assemble(args):
     app_id = app_state["app_id"]
     work = _work(repo, "data", app_id)
     data = json.loads(mask_pans(json.dumps(load_json(work / "data.json"), ensure_ascii=False)))
-    section = load_json(work / "state.json")["sections"]["op:%s" % DATA_SECTION]
+    files = load_json(work / "state.json")["files"]
     facts = docs_render.load_facts(repo, app_id)
     facts["data"] = data
     facts_file = docs_render.facts_path(repo, app_id)
     facts_file.parent.mkdir(parents=True, exist_ok=True)
     save_json(facts_file, facts)
-    app_state.setdefault("sections", {})["op:%s" % DATA_SECTION] = section
-    app_state["template_version"] = max(app_state.get("template_version") or 0, TEMPLATE_STEPS[4]["to"])
-    _place_data_section(repo / app_state["docs"]["operator"], section)
+    app_state["template_version"] = max(app_state.get("template_version") or 0, SECTIONS_SINCE[DATA_SECTION])
+    _place_data_section(repo / app_state["docs"]["operator"])
+    key = "op:%s" % DATA_SECTION
+    app_state.setdefault("sections", {})[key] = {"files": []}
+    record_sections(repo, app_state, {key}, {key: files})
     _stamp(repo, app_state)
     save_json(app_state_path, app_state)
     shutil.rmtree(work, ignore_errors=True)
@@ -2189,72 +2217,16 @@ def cmd_usage_spend(args):
           "agents": sorted(({"file": Path(f).name, **r} for f, r in per_file.items()), key=lambda r: -r["output"])})
 
 
-# ---------------------------------------------------------------- upgrades and skills
+# ---------------------------------------------------------------- estimates and skills
 
-# Rough token costs per unit of work, for the opt-in prompt only. They're estimates, not budgets.
-COST = {"data_app": 80_000, "new_section": 25_000, "facts_app": 40_000, "fresh_app": 150_000, "full_flow": 60_000, "short_flow": 15_000, "diagram": 12_000, "story": 30_000, "op_section": 4_000}
+# Rough tokens per unit of work (without cache reads), review and humanizer included, for questions only. Measured on
+# a run of 2 apps with 30 full flows.
+COST = {"data_app": 80_000, "fresh_app": 150_000, "full_flow": 140_000, "short_flow": 35_000}
 
 
 def flows_cost(flows):
     """Estimated tokens to write these flows' sections."""
     return sum(COST.get("%s_flow" % flow_levels.level(f), 0) for f in flow_levels.active(flows))
-
-
-def cmd_upgrade_plan(args):
-    repo = Path(args.repo).resolve()
-    state = load_json(repo / DOCS_DIR / ".docgen" / "state.json")
-    apps = []
-    for app_id in sorted(state.get("apps", {})):
-        app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
-        if app_file.exists():
-            apps.append(load_json(app_file))
-    pending = []
-    # template steps are counted per app: an app converted early (it had drift) isn't counted again
-    by_step, regenerate = {}, []
-    for a in apps:
-        steps = template_path(app_template(a, state))
-        if steps is None:
-            regenerate.append(a)
-            continue
-        for step in steps:
-            by_step.setdefault((step["from"], step["to"], step["action"]), (step, []))[1].append(a["app_id"])
-    for (frm, to, action), (step, ids) in sorted(by_step.items()):
-        if action == "extend":
-            new = step["sections"].get("op", []) + step["sections"].get("dev", [])
-            pending.append({"action": "extend", "sections": step["sections"], "apps": ids,
-                            "what": "template %s → %s: add the %s sections" % (frm, to, ", ".join(new)),
-                            "units": "%d apps × %d sections" % (len(ids), len(new)), "tokens": len(ids) * len(new) * COST["new_section"]})
-        elif action == "data":
-            pending.append({"action": "data", "apps": ids, "auto": True,
-                            "what": "template %s → %s: add the data-guide section (master and config tables, SQL to change them)" % (frm, to),
-                            "units": "%d apps" % len(ids), "tokens": len(ids) * COST["data_app"]})
-        elif action == "facts":
-            pending.append({"action": "facts", "apps": ids,
-                            "what": "template %s → %s: move every table and list into a facts file, rendered by script from then on" % (frm, to),
-                            "units": "%d apps" % len(ids), "tokens": len(ids) * COST["facts_app"]})
-    if regenerate:
-        flows = [f for a in regenerate for f in flow_levels.active(a.get("flows", [])) if flow_levels.has_section(f)]
-        pending.append({"action": "regenerate", "apps": [a["app_id"] for a in regenerate],
-                        "what": "template → %s: regenerate every section" % TEMPLATE_VERSION,
-                        "units": "%d apps, %d flow sections" % (len(regenerate), len(flows)),
-                        "tokens": len(regenerate) * COST["fresh_app"] + flows_cost(flows)})
-    else:
-        flows = sum(flow_levels.counts(a.get("flows", []))["full"] for a in apps)
-        diagrams = sum(1 for a in apps for sec in a.get("sections", {}).values() if sec.get("diagram") in ("drawio", "mermaid"))
-        op_sections = sum(1 for a in apps for key in a.get("sections", {}) if key.startswith("op:"))
-        if state.get("diagram_version") != DIAGRAM_VERSION:
-            pending.append({"action": "redraw", "what": "diagrams %s → %s: redraw every diagram" % (state.get("diagram_version"), DIAGRAM_VERSION),
-                            "units": "%d diagram sections, %d stories" % (diagrams, flows),
-                            "tokens": diagrams * COST["diagram"] + flows * COST["story"] // 2})
-        if state.get("story_version", 1) != STORY_VERSION:
-            pending.append({"action": "restory", "what": "stories %s → %s: re-read the code and rewrite every sequence story" % (state.get("story_version", 1), STORY_VERSION),
-                            "units": "%d stories" % flows, "tokens": flows * COST["story"]})
-        if state.get("humanizer_version") != HUMANIZER_VERSION:
-            pending.append({"action": "rehumanize", "what": "humanizer %s → %s: re-polish the flagged User Guide paragraphs" % (state.get("humanizer_version"), HUMANIZER_VERSION),
-                            "units": "%d User Guide sections" % op_sections, "tokens": op_sections * COST["op_section"]})
-    emit({"pending": pending, "total_tokens": sum(p["tokens"] for p in pending),
-          "free": "docs_tool.py migrate already applied the mechanical changes (subtitles, code links, page keys); they cost nothing",
-          "note": "rough estimates; the real cost depends on the size of the code"})
 
 
 def cmd_skill_pin(args):
@@ -2338,12 +2310,6 @@ def cmd_svg_theme(args):
 
 # ---------------------------------------------------------------- migrate
 
-OLD_USER_GUIDE_TITLE = re.compile(r"^# (.+?)(?::| —| –| -) Panduan Operator\s*$")
-
-
-def _new_subtitle(match):
-    sha, dirty, branch, date, name = match.groups()
-    return "> generated at `%s`%s on `%s`, %s, run by %s" % (sha, dirty or "", branch, date, name)
 
 
 def _link_refs(line, base, sha, repo):
@@ -2375,18 +2341,14 @@ def page_key(app_id, kind, md=None, single=True):
 
 
 def cmd_migrate(args):
-    """Bring docs written by older plugin versions up to current conventions. Idempotent, no LLM:
-    the "User Guide" title, the "generated at … run by …" subtitle, GitLab permalinks for code
-    references, and Docmost page keys based on doc structure instead of file paths."""
+    """Bring the state files of older plugin versions up to date, so Docmost pages keep their addresses. Idempotent, no
+    LLM: page keys based on doc structure instead of file paths, and the committed place of the diagram specs."""
     repo = Path(args.repo).resolve()
     state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    report = {"titles": [], "subtitles": 0, "links": 0, "page_keys": {}, "specs": [], "notes": []}
+    report = {"page_keys": {}, "specs": []}
     if not state_path.exists():
         emit(report)
     state = load_json(state_path)
-    base = web_url(repo)
-    if base is None:
-        report["notes"].append("no 'origin' remote: code references left as plain text")
     for app_id in sorted(state.get("apps", {})):
         old_specs = _work(repo, "specs", app_id)        # where they were before 3.6.0, not committed
         if old_specs.is_dir() and not _specs(repo, app_id).exists():
@@ -2397,36 +2359,6 @@ def cmd_migrate(args):
         if not app_file.exists():
             continue
         app_state = load_json(app_file)
-        sections = app_state.get("sections", {})
-        for kind in ("dev", "operator"):
-            target = repo / app_state.get("docs", {}).get(kind, "__none__")
-            for md in ([target] if target.is_file() else sorted(target.rglob("*.md")) if target.is_dir() else []):
-                doc = Doc(md, repo)
-                lines = list(doc.lines)
-                changed = False
-                for i, line in enumerate(lines):
-                    title = OLD_USER_GUIDE_TITLE.match(line) if kind == "operator" else None
-                    if title:
-                        lines[i] = "# %s: User Guide" % title.group(1)
-                        report["titles"].append(doc.rel)
-                        changed = True
-                        continue
-                    sub = OLD_SUBTITLE_RE.match(line.strip())
-                    if sub:
-                        lines[i] = _new_subtitle(sub)
-                        report["subtitles"] += 1
-                        changed = True
-                        continue
-                    if kind == "dev" and base and CODE_REF_RE.search(line):
-                        sha = sections.get("dev:%s" % doc.section_at(i), {}).get("sha")
-                        if sha:
-                            new = _link_refs(line, base, sha, repo)
-                            if new != line:
-                                report["links"] += new.count("](") - line.count("](")
-                                lines[i] = new
-                                changed = True
-                if changed:
-                    host.write_text(md, "\n".join(lines) + "\n")
         # Docmost page keys: file paths → structure keys (keeps each page's URL)
         pages = state.get("docmost", {}).get("pages", {})
         for old in [k for k in list(pages) if k.startswith(app_id + "/")]:
@@ -2450,7 +2382,8 @@ def cmd_migrate(args):
     stale = [k for k in ("method", "image_method", "diagram_theme", "list_numbers", "image_reuse", "images") if k in state.get("docmost", {})]
     for key in stale:
         state["docmost"].pop(key)
-    if report["page_keys"] or report.get("dev_pages_dropped") or stale:
+    rules = [k for k in ("humanizer_version", "diagram_version", "story_version") if state.pop(k, None) is not None]     # before 4.0
+    if report["page_keys"] or report.get("dev_pages_dropped") or stale or rules:
         save_json(state_path, state)
     emit(report)
 
@@ -2847,7 +2780,7 @@ def main():
     host.print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("meta", "detect", "drift", "migrate", "readme-plan", "upgrade-plan", "data-guide"):
+    for name in ("meta", "detect", "drift", "migrate", "readme-plan", "data-guide"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
     p = sub.add_parser("author")
@@ -2858,18 +2791,17 @@ def main():
     p = sub.add_parser("validate")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
+    p.add_argument("--draft", action="store_true", help="an app agent's own check: leave out what scripts and other agents add later")
     p = sub.add_parser("facts-snapshot")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--cells", action="store_true", help="also keep every table cell and list item (facts conversion)")
     p = sub.add_parser("facts-diff")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
     p.add_argument("--before", required=True)
     p.add_argument("--only", choices=["dev", "op"])
     p.add_argument("--strict", action="store_true", help="any change fails (use after the humanizer)")
-    p.add_argument("--cells", action="store_true", help="compare cell by cell with a --cells snapshot")
     p = sub.add_parser("readme")
     p.add_argument("--repo", default=".")
     p = sub.add_parser("keep-snapshot")
@@ -2880,6 +2812,7 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
     p.add_argument("--before", required=True)
+    p.add_argument("--final", action="store_true", help="also place blocks whose section doesn't exist any more")
     p = sub.add_parser("humanize-plan")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
@@ -2946,7 +2879,7 @@ def main():
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
                 "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
-                "upgrade-plan": cmd_upgrade_plan, "skill-pin": cmd_skill_pin,
+                "skill-pin": cmd_skill_pin,
                 "flow-pick": cmd_flow_pick, "close-error": cmd_close_error, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:
         handlers[args.cmd](args)

@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +33,7 @@ import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import flow_levels  # noqa: E402
 import host  # noqa: E402
+import restart  # noqa: E402
 import review_rules  # noqa: E402
 import setup_check  # noqa: E402
 
@@ -43,27 +43,19 @@ PARALLEL = 3          # agents at once: more only reaches a usage limit sooner, 
 RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
-# Steps of each job. "app" and "flows" (and "redraw", both at once) are agent steps; "data", "review", "fix",
-# "check", "recheck", "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
-# script only. In a job with chunks, "flows" (or "data") to "devfix" runs once per chunk (pipeline §5).
+# Steps of each job. "app" and "flows" are agent steps; "data", "review", "fix", "check", "recheck", "devfix" and "humanize"
+# have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are script only. In a job with chunks,
+# "flows" (or "data") to "devfix" runs once per chunk (pipeline §5). A `fresh` job with `restart` replaces old docs.
 FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
     "fresh": FLOW_JOB,
     "update": ["check"] + FLOW_JOB,
-    "regenerate": FLOW_JOB,
     "data": ["data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"],
-    "extend": ["app", "assemble", "review", "fix", "recheck", "humanize", "finish"],
-    "facts": ["app", "finish"],
-    "redraw": ["redraw", "assemble", "humanize", "finish"],
-    "restory": ["flows", "assemble", "humanize", "finish"],
-    "rehumanize": ["humanize", "finish"],
 }
-APP_MODE = {"fresh": "app", "update": "update", "regenerate": "update", "extend": "extend", "facts": "facts", "redraw": "redraw"}
-FLOW_MODE = {"fresh": "flow", "update": "flow", "regenerate": "flow", "redraw": "redraw", "restory": "story"}
-WHOLE_GUIDE = {"fresh", "regenerate", "rehumanize"}   # review and humanizer cover every section
+APP_MODE = {"fresh": "app", "update": "update"}
 DATA_CHUNK = "data"   # the chunk that writes the data guide; always a job's last
 PICK_LIMIT = 10       # an app with more flows than this lets the dev pick the full ones (conventions §9)
-CHUNK_TOKENS = 400_000   # flow sections that cost more than this can be written in chunks
+CHUNK_TOKENS = 1_000_000   # flow sections that cost more than this can be written in chunks
 
 
 class Stop(Exception):
@@ -83,7 +75,7 @@ def tool(repo, *args, codes=(0, 1)):
         out = json.loads(proc.stdout)
     except ValueError:
         out = {"error": (proc.stderr or proc.stdout).strip()[-400:]}
-    if proc.returncode not in codes:
+    if proc.returncode not in codes or proc.returncode and "error" in out:      # Python ends with 1 too when it crashes
         raise RuntimeError("docs_tool %s: %s" % (args[0], out.get("error") or out))
     out["_code"] = proc.returncode
     return out
@@ -346,13 +338,8 @@ def plan_repo(repo, run):
         if key not in run.get("classified", {}):
             info["classify"] = dt.detect_apps(repo)
             return
-        state = {"template_version": dt.TEMPLATE_VERSION, "humanizer_version": dt.HUMANIZER_VERSION,
-                 "diagram_version": dt.DIAGRAM_VERSION, "story_version": dt.STORY_VERSION, "apps": {}, "docmost": {}}
+        state = {"template_version": dt.TEMPLATE_VERSION, "apps": {}, "docmost": {}}
     drift = tool(repo, "drift") if state.get("apps") else {"apps": {}, "missing_app_state": [], "new_app_candidates": []}
-    plan = tool(repo, "upgrade-plan") if state.get("apps") else {"pending": []}
-    info["upgrade"] = [p for p in plan.get("pending", []) if not p.get("auto")]
-    data_apps = {a for p in plan.get("pending", []) if p["action"] == "data" for a in p.get("apps", [])}
-    upgrade_now = answers.get("upgrade") == "now"
 
     # new apps and apps whose state file is gone
     candidates = drift.get("new_app_candidates", [])
@@ -390,61 +377,64 @@ def plan_repo(repo, run):
         if answers.get("legacy") != "start-fresh":
             dt.save_json(state_path(repo), state)
             return
+    info["restart"] = restart_plan(repo, run, state)
     for app_id, app in sorted(state["apps"].items()):
         if app_id in legacy:
             app.update(stage="pending" if not app_file(repo, app_id).exists() else "done", jobs=[], legacy=True)
             shutil.rmtree(Path(repo) / WORK / "fragments" / app_id, ignore_errors=True)
         if app.get("job"):
-            continue                                   # a 3.0 run was cut off: resume where it stopped
+            if app["job"]["name"] in STEPS:
+                continue                               # a run was cut off: resume where it stopped
+            for k in ("job", "step", "jobs", "stage_error"):
+                app.pop(k, None)
+            app["stage"] = "done"
+            info["notes"].append("%s: an upgrade job of an older version was cut off, and this version doesn't have it. The docs stay as they are." % app_id)
         if run["report"].get(key, {}).get(app_id, {}).get("status") == "done":
             continue                                   # finished earlier in this run
         jobs = []
         if app.get("stage") == "pending":
             jobs = [_job("fresh")]
-        elif app.get("legacy"):
-            jobs = [_job("regenerate")]
+        elif app.get("legacy") or app_id in info.get("restart", {}).get("apps", {}) and answers.get("restart") == "now":
+            jobs = [_job("fresh", restart=True)]
+        elif info.get("split_flip") and answers.get("split") == "restart-split":
+            jobs = [_job("fresh", restart=True, split="forced")]
+        elif template_of(repo, app_id, state) < dt.OLDEST_TEMPLATE:
+            info["notes"].append("%s: its docs are from a version that can't be updated any more. Start again with `/app-docs:generate restart %s`" % (app_id, app_id))
         else:
             app_drift = drift.get("apps", {}).get(app_id, {})
             stale = sorted(app_drift.get("stale_sections", {}))
-            template = dt.app_template(dt.load_json(app_file(repo, app_id)), state) if app_file(repo, app_id).exists() else dt.TEMPLATE_VERSION
-            regenerate = False
-            if template == 3 and stale and not upgrade_now:
-                jobs.append(_job("facts"))                  # writers only know template 4 (pipeline §5)
-            if upgrade_now:
-                for p in info["upgrade"]:
-                    if app_id not in p.get("apps", [app_id]):
-                        continue
-                    if p["action"] in ("extend", "facts"):
-                        jobs.append(_job(p["action"], sections=p.get("sections")))
-                    elif p["action"] == "regenerate":
-                        jobs.append(_job("regenerate"))
-                        regenerate = True
-            if info.get("split_flip") and answers.get("split") == "regenerate-split" and not regenerate:
-                jobs.append(_job("regenerate", split="forced"))
-                regenerate = True
-            if (stale or app.get("fsm_new") or pick_waits(repo, app, app_id)) and not regenerate:
+            if stale or app.get("fsm_new") or pick_waits(repo, app, app_id):
                 jobs.append(_job("update", stale=stale, fsm_new=bool(app.get("fsm_new"))))
-            if app_id in data_apps and not regenerate and (template >= 4 or upgrade_now):
-                jobs.append(_job("data"))                   # a new section, added without asking (pipeline §5)
-            if upgrade_now:
-                sections = dt.load_json(app_file(repo, app_id)).get("sections", {}) if app_file(repo, app_id).exists() else {}
-                drew = {s.get("diagram") for s in sections.values()}
-                for p in info["upgrade"]:
-                    if p["action"] == "redraw":
-                        if "drawio" in drew and run["env"]["diagram_mode"] != "drawio":
-                            info["notes"].append("%s: diagrams are draw.io, this run is Mermaid: redraw skipped, rerun with `drawio`" % app_id)
-                        else:
-                            jobs.append(_job("redraw"))
-                    elif p["action"] == "restory":
-                        jobs.append(_job("restory"))
-                    elif p["action"] == "rehumanize":
-                        jobs.append(_job("rehumanize"))
+            if template_of(repo, app_id, state) < dt.SECTIONS_SINCE[dt.DATA_SECTION]:
+                jobs.append(_job("data"))                   # a section that these docs don't have yet
         if jobs:
             app["jobs"] = jobs
         else:
             app.pop("jobs", None)
     dt.save_json(state_path(repo), state)
     ensure_ignore(repo)
+
+
+def template_of(repo, app_id, state):
+    return dt.app_template(dt.load_json(app_file(repo, app_id)), state) if app_file(repo, app_id).exists() else dt.TEMPLATE_VERSION
+
+
+def restart_plan(repo, run, state):
+    """{"asked": did the dev ask for it, "apps": {app id: estimated tokens}}: the apps to write again from zero, which the
+    dev confirms: the ones named with `restart`, or without it the ones whose docs are too old to update."""
+    wanted = run["options"].get("restart")
+    done = [a for a, v in state["apps"].items() if v.get("stage") == "done" and not v.get("job") and app_file(repo, a).exists()
+            and run["report"].get(str(repo), {}).get(a, {}).get("status") != "done"]
+    if wanted:
+        named = state["apps"] if wanted == "all" else wanted.split(",")
+        chosen = [a for a in done if a in named]
+        if "restart" not in run["answers"]:
+            run["repos"][str(repo)]["notes"] += ["%s: not started again, because its last job isn't finished. That job goes on now" % a for a, v in sorted(state["apps"].items())
+                                                 if a in named and v.get("job") and not v["job"].get("restart")]
+    else:
+        chosen = [a for a in done if template_of(repo, a, state) < dt.OLDEST_TEMPLATE]
+    flows = {a: dt.load_json(app_file(repo, a)).get("flows", []) for a in chosen}
+    return {"asked": bool(wanted), "apps": {a: dt.COST["fresh_app"] + dt.COST["data_app"] + dt.flows_cost(flows[a]) for a in chosen}}
 
 
 def ensure_ignore(repo):
@@ -463,17 +453,19 @@ def questions(run):
         out.append({"id": "dirty", "header": "Uncommitted", "question": "These repos have uncommitted changes (%s). Sections built on changed files get marked `+ uncommitted changes` and count as stale next time. Go on?" % listing,
                     "options": [{"value": "continue", "label": "Continue all"}, {"value": "commit-first", "label": "Commit first", "description": "Stop now; commit and run again"}],
                     "unattended": "continue"})
-    upgrades = [(i["name"], p) for i in run["repos"].values() for p in i.get("upgrade", [])]
-    if upgrades and "upgrade" not in run["answers"]:
-        total = sum(p["tokens"] for _, p in upgrades)
-        listing = "; ".join("%s: %s (%s, ~%dk tokens)" % (n, p["what"], p["units"], p["tokens"] // 1000) for n, p in upgrades)
-        out.append({"id": "upgrade", "header": "Upgrade", "question": "The plugin's rules are newer than these docs: %s. Total about %dk tokens. Upgrade now?" % (listing, total // 1000),
-                    "options": [{"value": "now", "label": "Upgrade now"}, {"value": "not-now", "label": "Not now", "description": "Fix real drift only; asked again next run"}],
-                    "unattended": "not-now"})
+    restarts = [i for i in run["repos"].values() if i.get("restart", {}).get("apps")]
+    if restarts and "restart" not in run["answers"]:
+        asked = restarts[0]["restart"]["asked"]
+        out.append({"id": "restart", "header": "Start again", "question": "%s: %s. Write their docs again from zero (at most about %dk tokens)? Kept: Docmost page addresses, "
+                    "hand-written blocks and facts, your answers, and your choice of flows."
+                    % ("You asked to start these apps again" if asked else "The docs of these apps are too old to update",
+                       "; ".join("%s: %s" % (i["name"], ", ".join(i["restart"]["apps"])) for i in restarts), sum(t for i in restarts for t in i["restart"]["apps"].values()) // 1000),
+                    "options": [{"value": "now", "label": "Start again"}, {"value": "not-now", "label": "Not now", "description": "Their docs stay as they are"}],
+                    "unattended": "now" if asked else "not-now"})
     flips = [i["name"] for i in run["repos"].values() if i.get("split_flip")]
     if flips and "split" not in run["answers"]:
-        out.append({"id": "split", "header": "Split", "question": "%s now has more than 10 apps, so every app's docs should be split into one file per section. That regenerates every documented app (about 150k tokens each). Do it now?" % ", ".join(flips),
-                    "options": [{"value": "regenerate-split", "label": "Regenerate split"}, {"value": "not-now", "label": "Not now"}],
+        out.append({"id": "split", "header": "Split", "question": "%s now has more than 10 apps, so every app's docs should be split into one file per section. That writes every documented app again from zero (page addresses, hand-written text, answers and flow choices are kept). Do it now?" % ", ".join(flips),
+                    "options": [{"value": "restart-split", "label": "Split them"}, {"value": "not-now", "label": "Not now"}],
                     "unattended": "not-now"})
     legacy = ["%s/%s" % (i["name"], a) for i in run["repos"].values() for a in i.get("legacy", [])]
     if legacy and "legacy" not in run["answers"]:
@@ -591,34 +583,22 @@ def set_app(repo, app_id, **fields):
 
 # ---------------------------------------------------------------- agent prompts
 
-def reading_list(agent, mode, run, fsm, short_only=False):
-    """The reference files each agent reads, per mode: only what that mode needs. `short_only`: a flow agent
+def reading_list(agent, run, fsm, short_only=False):
+    """The reference files a writing agent reads: only what it needs. `short_only`: a flow agent
     without a full flow draws nothing."""
     drawio = run["env"]["diagram_mode"] == "drawio"
     diagram_rules = ["diagrams-spec.md", "spec-examples/ (the closest example only)"] if drawio else ["diagrams-style.md"]
     if agent == "app-documenter":
-        lists = {
-            "app": ["conventions.md", "state-schema.md", "facts-schema.md", "dev-guide-template.md", "operator-guide-template.md",
-                    "diagrams.md", "diagrams-app.md"] + diagram_rules[:1] + (["state-machines.md"] if fsm else []),
-            "extend": ["conventions.md §2–5, §8, §11, §12", "facts-schema.md", "operator-guide-template.md (only the sections named below)"],
-            "facts": ["facts-schema.md", "conventions.md §5"],
-            "redraw": ["diagrams.md", "diagrams-app.md"] + diagram_rules[:1],
-        }
-        lists["update"] = lists["app"]
-        return lists[mode]
-    if short_only and mode == "flow":
+        return ["conventions.md", "state-schema.md", "facts-schema.md", "dev-guide-template.md", "operator-guide-template.md",
+                    "diagrams.md", "diagrams-app.md"] + diagram_rules[:1] + (["state-machines.md"] if fsm else [])
+    if short_only:
         return ["conventions.md §3–7, §12", "flow-template.md (Short sections, Similar flows)", "facts-schema.md (Rules, flow_details, logs)"]
-    lists = {
-        "flow": ["conventions.md §3–7, §12", "flow-template.md", "facts-schema.md (Rules, flow_details, logs)", "diagrams.md", "diagrams-flow.md"] + diagram_rules,
-        "story": ["conventions.md §5", "flow-template.md (the story parts)", "diagrams.md §5"],
-        "redraw": ["diagrams.md", "diagrams-flow.md", "flow-template.md (the story parts)"] + diagram_rules,
-    }
-    return lists[mode]
+    return ["conventions.md §3–7, §12", "flow-template.md", "facts-schema.md (Rules, flow_details, logs)", "diagrams.md", "diagrams-flow.md"] + diagram_rules
 
 
 def header(repo, run):
     meta = dict(run["repos"][str(repo)]["meta"])
-    for k in ("dirty_files", "template_version", "humanizer_version", "diagram_version", "story_version", "windows_drive"):
+    for k in ("dirty_files", "windows_drive"):
         meta.pop(k, None)
     return "\n".join(locations(repo) + [
         "Meta: %s" % json.dumps(meta, ensure_ascii=False),
@@ -669,21 +649,20 @@ def app_prompt(repo, app_id, job, run):
              "App: id=%s root=%s kind=%s" % (app_id, app.get("root"), app.get("kind") or "guess"),
              "FSM: %s" % ("on" if fsm else "off"),
              "Split: %s" % split,
-             "Repo template version: %s" % state.get("template_version"),
-             "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("app-documenter", "update" if mode == "update" else mode, run, fsm)),
+             "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("app-documenter", run, fsm)),
              "Other apps (cross-app links, conventions §12):\n%s" % other_apps(repo, app_id, run)]
     if mode == "update":
         drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
         drift.pop("to_check", None)
-        if job["name"] == "update":             # the check already sorted out what needs no change
-            drift["stale_sections"] = {k: v for k, v in drift.get("stale_sections", {}).items() if k in job.get("stale", [])}
+        # the check already sorted out what needs no change
+        drift["stale_sections"] = {k: v for k, v in drift.get("stale_sections", {}).items() if k in job.get("stale", [])}
         lines.append("Drift: %s" % json.dumps(drift, ensure_ascii=False))
         lines += changes_line(repo, app_id, job)
-        lines.append("Template changed: %s   FSM newly enabled: %s" % ("yes" if job["name"] == "regenerate" else "no", "yes" if job.get("fsm_new") else "no"))
-    if mode in ("app", "update"):
-        lines.append(index_line(repo, app_id, app.get("root")))
-    if mode == "extend":
-        lines.append("Add these sections and nothing else: %s" % json.dumps(job.get("sections"), ensure_ascii=False))
+        lines.append("FSM newly enabled: %s" % ("yes" if job.get("fsm_new") else "no"))
+    earlier = restart.earlier_flows(repo, app_id)
+    if earlier:
+        lines.append("Earlier flow ids (docs written before; give a flow with the same label the same id, everything else is new): %s" % json.dumps(earlier, ensure_ascii=False))
+    lines.append(index_line(repo, app_id, app.get("root")))
     if job.get("reinventoried"):
         lines.append("Dev answers: the dev just answered your questions. Apply them: re-detect the flows if an answer "
                      "changes the inventory, and correct what they correct. Leave everything else as it is.")
@@ -722,13 +701,13 @@ def answers_line(repo, app_id):
     return "Dev answers (read them before you ask anything): %s" % (rel(repo, path) if path.exists() else "none yet")
 
 
-def flow_prompt(repo, made, mode, run, fsm):
+def flow_prompt(repo, made, run, fsm):
     """`made`: one item of what `docs_tool.py briefs` returns."""
     brief = made["brief"]
     questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
-    return "\n".join([header(repo, run), "Mode: %s" % mode, "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
+    return "\n".join([header(repo, run), "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
                       "Questions for the dev: %s" % questions.as_posix(),
-                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm, made["short_only"]))]
+                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", run, fsm, made["short_only"]))]
                      + changes_line(repo, Path(brief).parent.name, load_state(repo)["apps"][Path(brief).parent.name]["job"]))
 
 
@@ -826,7 +805,7 @@ def task_seq(repo, app_id):
 
 def current_chunk(app):
     """The chunk the job is on ({"name": group or "flows" or "data", "flows": [...]}), or None for jobs without
-    chunks (extend, facts, redraw, restory, rehumanize, and 3.0 jobs resumed mid-way)."""
+    chunks (3.0 jobs resumed mid-way)."""
     return app["chunks"][app.get("chunk", 0)] if app.get("chunks") else None
 
 
@@ -841,8 +820,6 @@ def flows_for(repo, app_id, job):
     app_state = dt.load_json(app_file(repo, app_id))
     flows = app_state.get("flows", [])
     written = [f for f in flow_levels.active(flows) if flow_levels.has_section(f)]
-    if job["name"] in ("redraw", "restory"):
-        return [f["id"] for f in written if flow_levels.level(f) == "full"]      # only these have diagrams and a story
     if job["name"] != "update":
         return [f["id"] for f in written]
     stale = {k.split("/", 1)[1] for k in job.get("stale", []) if k.split(":", 1)[1].startswith("app-flow/")}
@@ -922,7 +899,7 @@ def fail_app(run, repo, app_id, why):
 def ensure_job_start(run, repo, app_id):
     """Once per job: the keep-block snapshot (once per run) and the section snapshot for the scope."""
     marker = "%s::%s" % (repo, app_id)
-    if marker not in run.setdefault("kept", []) and app_file(repo, app_id).exists():
+    if marker not in run.setdefault("kept", []) and app_file(repo, app_id).exists() and not restart.in_progress(repo, app_id):
         tool(repo, "keep-snapshot", "--app-state", rel(repo, app_file(repo, app_id)), "--out", str(in_work(repo, "keep-%s.json" % app_id)))
         run["kept"].append(marker)
     before = in_work(repo, "sections-before-%s.json" % app_id)
@@ -944,13 +921,16 @@ def restore_levels(repo, app_id):
     dt.save_json(app_file(repo, app_id), app_state)
 
 
-def keep_restore(run, repo, app_id):
+def keep_restore(run, repo, app_id, final=False):
     snap = Path(repo) / WORK / ("keep-%s.json" % app_id)
     if not snap.exists():
         return                       # documented for the first time in this run: nothing was there to keep
-    out = tool(repo, "keep-restore", "--app-state", rel(repo, app_file(repo, app_id)), "--before", str(snap))
+    out = tool(repo, "keep-restore", "--app-state", rel(repo, app_file(repo, app_id)), "--before", str(snap), *(["--final"] if final else []))
+    notes = report_of(run, repo, app_id)["notes"]
     if out.get("restored"):
-        report_of(run, repo, app_id)["notes"].append("keep blocks put back after an agent dropped them: %s" % ", ".join(out["restored"]))
+        notes.append("hand-written blocks put back: %s" % ", ".join(sorted(set(out["restored"]))))
+    if out.get("moved"):
+        notes.append("hand-written blocks of sections that don't exist any more were moved to the section around them, or to the notes: %s" % ", ".join(out["moved"]))
 
 
 def ensure_chunk_start(repo, app_id):
@@ -979,7 +959,7 @@ def review_scope(repo, app_id, job):
 
 def scope(repo, app_id, job):
     """None for the whole guide, else the section keys this job changed."""
-    if job["name"] in WHOLE_GUIDE:
+    if job["name"] == "fresh":
         return None
     before = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id)).get("sections", {})
     after = app_snapshot(repo, app_id)
@@ -1067,8 +1047,10 @@ def apply_check(run, repo, app_id, job, plan, results):
 
 
 def step_app(run, repo, app_id, job):
-    ensure_job_start(run, repo, app_id)
     tasks = step_tasks(run, repo, app_id, "app")
+    if job.get("restart") and not tasks:
+        dt.save_json(in_work(repo, "keep-%s.json" % app_id), restart.set_aside(repo, app_id))
+    ensure_job_start(run, repo, app_id)
     if not tasks:
         add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "app", job_seq=task_seq(repo, app_id),
                  description="%s: %s (%s)" % (app_id, "document app" if job["name"] == "fresh" else job["name"], Path(repo).name))
@@ -1078,38 +1060,53 @@ def step_app(run, repo, app_id, job):
     if any(t["status"] == "failed" for t in tasks):
         fail_app(run, repo, app_id, next(t.get("error") for t in tasks if t["status"] == "failed") or "app-documenter failed")
         return "failed"
-    keep_restore(run, repo, app_id)
-    problem = verify_app(repo, app_id, job)
+    problem = verify_app(repo, app_id)
     if problem:
         fail_app(run, repo, app_id, problem)
         return "failed"
-    restore_levels(repo, app_id)
+    settle_app(run, repo, app_id, job)
     return "next"
 
 
-def verify_app(repo, app_id, job):
+def settle_app(run, repo, app_id, job):
+    """After the app agent: give the flows their levels back, fill in what needs no judgement, bring back what a
+    restart kept, and record the sections that the agent wrote or checked."""
+    restore_levels(repo, app_id)
+    app_state, state = dt.load_json(app_file(repo, app_id)), load_state(repo)
+    app = state["apps"][app_id]
+    dt.complete_app_state(repo, app_state, app_id, app, dt.TEMPLATE_VERSION if job["name"] == "fresh" else None)
+    if job.get("restart"):
+        dt.save_json(in_work(repo, "keep-%s.json" % app_id), restart.bring_back(repo, app_id, app_state, app.get("flow_pick")))
+        dt.save_json(state_path(repo), state)
+    before = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id))["sections"]
+    dt.save_json(app_file(repo, app_id), app_state)
+    written = {k for k, text in app_snapshot(repo, app_id).items() if before.get(k) != text} | set(job.get("stale", []))
+    dt.record_sections(repo, app_state, {k for k in written if not k.split(":", 1)[1].startswith("app-flow/") and k != review_rules.DATA_KEY})
+    dt.save_json(app_file(repo, app_id), app_state)
+    keep_restore(run, repo, app_id)
+    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
+
+
+def verify_app(repo, app_id):
     path = app_file(repo, app_id)
     try:
         app_state = dt.load_json(path)
     except (OSError, ValueError):
         return "app-documenter finished without a readable app state (%s)" % rel(repo, path)
-    if job["name"] == "facts":
-        return None if app_state.get("template_version") == 4 else "facts conversion didn't finish (template_version isn't 4)"
-    if job["name"] in ("fresh", "update", "regenerate"):
-        docs = app_state.get("docs", {})
-        missing = [d for d in ("dev", "operator") if not docs.get(d) or not (Path(repo) / docs[d]).exists()]
-        if missing or "flows" not in app_state:
-            return "app-documenter finished without %s" % ("its flows" if "flows" not in app_state else "the %s guide" % " and ".join(missing))
-    if job["name"] == "extend":
-        wanted = ["%s:%s" % (k, s) for k, ids in (job.get("sections") or {}).items() for s in ids]
-        lost = [k for k in wanted if k not in app_state.get("sections", {})]
-        if lost:
-            return "extend didn't write %s" % ", ".join(lost)
+    docs = Path(repo) / dt.DOCS_DIR / app_id
+    missing = [name for name, file in (("dev", "dev-guide.md"), ("operator", "operator-guide.md")) if not (docs / file).exists() and not (docs / name).is_dir()]
+    if missing or "flows" not in app_state:
+        return "app-documenter finished without %s" % ("its flows" if "flows" not in app_state else "the %s guide" % " and ".join(missing))
     return None
 
 
-def _flow_step(run, repo, app_id, job, mode, step):
-    tasks = step_tasks(run, repo, app_id, step)
+def step_flows(run, repo, app_id, job):
+    ensure_job_start(run, repo, app_id)
+    chunk = current_chunk(load_state(repo)["apps"][app_id])
+    if chunk is not None and chunk["name"] == DATA_CHUNK:
+        return "next"
+    ensure_chunk_start(repo, app_id)
+    tasks = step_tasks(run, repo, app_id, "flows")
     app = load_state(repo)["apps"][app_id]
     if app.get("flows_todo") is None:
         chunk = current_chunk(app)
@@ -1129,33 +1126,10 @@ def _flow_step(run, repo, app_id, job, mode, step):
         return "next"
     briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(todo))
     for b in briefs.get("briefs", []):
-        add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, mode, run, bool(app.get("fsm"))), step,
+        add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, run, bool(app.get("fsm"))), "flows",
                  job_seq=task_seq(repo, app_id), flows=b["flows"],
-                 description="%s: %s %s" % (app_id, {"flow": "flows", "story": "stories", "redraw": "redraw"}[mode], ",".join(b["flows"])[:40]))
+                 description="%s: flows %s" % (app_id, ",".join(b["flows"])[:40]))
     return "wait" if briefs.get("briefs") else "next"
-
-
-def step_flows(run, repo, app_id, job):
-    ensure_job_start(run, repo, app_id)
-    chunk = current_chunk(load_state(repo)["apps"][app_id])
-    if chunk is not None and chunk["name"] == DATA_CHUNK:
-        return "next"
-    ensure_chunk_start(repo, app_id)
-    return _flow_step(run, repo, app_id, job, FLOW_MODE[job["name"]], "flows")
-
-
-def step_redraw(run, repo, app_id, job):
-    """App diagrams and flow diagrams are redrawn at the same time: they're different files."""
-    ensure_job_start(run, repo, app_id)
-    tasks = step_tasks(run, repo, app_id, "redraw-app")
-    if not tasks:
-        add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "redraw-app", job_seq=task_seq(repo, app_id),
-                 description="%s: redraw app diagrams" % app_id)
-    flows = _flow_step(run, repo, app_id, job, "redraw", "flows")
-    if any(t["status"] in ("queued", "running") for t in step_tasks(run, repo, app_id, "redraw-app")) or flows == "wait":
-        return "wait"
-    keep_restore(run, repo, app_id)
-    return "next"
 
 
 def step_assemble(run, repo, app_id, job):
@@ -1306,8 +1280,6 @@ def step_humanize(run, repo, app_id, job):
     if not tasks:
         sc = scope(repo, app_id, job)
         if sc is not None:
-            if job["name"] in ("redraw", "restory"):
-                sc = [k for k in sc if k.startswith("op:app-flow/")]
             sc = [k for k in sc if k.startswith("op:")]
             if not sc:
                 return "next"
@@ -1336,9 +1308,11 @@ def step_humanize(run, repo, app_id, job):
 
 def step_finish(run, repo, app_id, job):
     state_rel = rel(repo, app_file(repo, app_id))
-    if job["name"] != "facts":
-        tool(repo, "svg-theme", "--app", app_id)
-        tool(repo, "stamp", "--app-state", state_rel)
+    keep_restore(run, repo, app_id, final=True)
+    if job.get("restart"):
+        restart.finish(repo, app_id)
+    tool(repo, "svg-theme", "--app", app_id)
+    tool(repo, "stamp", "--app-state", state_rel)
     out = tool(repo, "validate", "--app-state", state_rel)
     r = report_of(run, repo, app_id)
     r["validator"] = [v for v in r["validator"] if v.startswith("humanizer-")] + [
@@ -1449,7 +1423,7 @@ def _modules(flows):
 def step_pick(run, repo, app_id, job):
     """The dev's part before any flow is written: the app agent's questions (a real answer sends the app agent
     back once to apply it), which flows are full when there are more than PICK_LIMIT (asked on fresh and
-    regenerate, or only for new flows when the choice was saved), and whether to work in chunks.
+    restart, or only for new flows when the choice was saved), and whether to work in chunks.
     Ends with the guides matching the choice (docs_tool flow-pick) and the job's chunks."""
     state = load_state(repo)
     app = state["apps"][app_id]
@@ -1469,7 +1443,7 @@ def step_pick(run, repo, app_id, job):
                      "options": [{"value": "rule", "label": "As your saved choice says", "description": "`%s`" % saved.get("rule", "ranking")},
                                  {"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "A short section or a row of the flow index"},
                                  {"value": "patterns", "label": "Some of them", "description": "Type patterns", "text": True}]})
-    elif len(active) > PICK_LIMIT and not saved and job["name"] in ("fresh", "regenerate"):
+    elif len(active) > PICK_LIMIT and not saved and job["name"] == "fresh":
         suggested = json.loads(json.dumps(flows))
         flow_levels.set_levels(suggested, by_rule)
         number = flow_levels.counts(suggested)
@@ -1488,7 +1462,7 @@ def step_pick(run, repo, app_id, job):
                  {"id": "remember:" + base, "header": "Remember", "unattended": "no",
                   "question": "Save this choice for later runs of %s? They then ask only about new flows. To change it later, edit or delete "
                               "`apps.%s.flow_pick` in docs/.docgen/state.json." % (app_id, app_id),
-                  "options": [{"value": "yes", "label": "Save it"}, {"value": "no", "label": "Ask every regenerate"}]}]
+                  "options": [{"value": "yes", "label": "Save it"}, {"value": "no", "label": "Ask again next time"}]}]
     if ask(run, asks):
         return "ask"
     if store_answers(run, repo, app_id, base, questions) and not job.get("reinventoried"):
@@ -1544,7 +1518,7 @@ def step_pick(run, repo, app_id, job):
     chunks = [{"name": g, "flows": ids} for g, ids in groups.items()] if chunked else [{"name": "flows", "flows": todo}]
     data_section = "op:%s" % dt.DATA_SECTION
     sections = dt.load_json(app_file(repo, app_id)).get("sections", {})
-    if job["name"] in ("fresh", "regenerate") or (dt.app_template(dt.load_json(app_file(repo, app_id)), state) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]
+    if job["name"] == "fresh" or (dt.app_template(dt.load_json(app_file(repo, app_id)), state) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]
                                                   and (data_section in job.get("stale", []) or data_section not in sections)):
         chunks.append({"name": DATA_CHUNK})
     set_app(repo, app_id, chunks=chunks, chunk=0, chunked=chunked or None)
@@ -1623,12 +1597,9 @@ def step_data(run, repo, app_id, job):
             fail_app(run, repo, app_id, "the data agent finished without %s" % rel(repo, out_dir / "state.json"))
             return "failed"
     else:
-        meta = run["repos"][str(repo)]["meta"]
         out_dir.mkdir(parents=True, exist_ok=True)
         dt.save_json(out_dir / "data.json", {"dialect": None, "tables": []})
-        dt.save_json(out_dir / "state.json", {"sections": {"op:%s" % dt.DATA_SECTION: {
-            "sha": meta["sha"], "dirty": False, "branch": meta["branch"], "date": meta["date"], "run_by": meta["user"],
-            "files": [], "diagram": "none", "status": "active"}}})
+        dt.save_json(out_dir / "state.json", {"files": []})
     try:
         tool(repo, "data-assemble", "--app-state", rel(repo, app_file(repo, app_id)))
     except RuntimeError as error:
@@ -1706,7 +1677,7 @@ def step_devfix(run, repo, app_id, job):
     return "next"
 
 
-STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, "redraw": step_redraw,
+STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, 
                  "assemble": step_assemble, "review": step_review, "fix": step_fix, "recheck": step_recheck, "check": step_check, "devreview": step_devreview,
                  "devfix": step_devfix, "humanize": step_humanize, "finish": step_finish}
 
@@ -1761,9 +1732,8 @@ def recover(run):
             dt.save_json(state_path(repo), state)
             missing = [f for f in task["flows"] if f not in finished]
             briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(missing))
-            mode = task["prompt"].split("Mode: ", 1)[1].split("\n", 1)[0]
             for b in briefs.get("briefs", []):
-                add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, mode, run, bool(app.get("fsm"))), task["step"],
+                add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, run, bool(app.get("fsm"))), task["step"],
                          job_seq=task.get("job_seq"), flows=b["flows"], description="%s: flows %s (resumed)" % (app_id, ",".join(b["flows"])[:40]))
             continue
         if task.get("out") and any(read_result(task["out"], key) is not None for key in ("findings", "results")):
@@ -1821,8 +1791,6 @@ def finish(path, run):
             # the data section comes without asking, so the template can rise in any run
             versions = [dt.app_template(dt.load_json(app_file(key, a)), state) for a in apps if app_file(key, a).exists()]
             state["template_version"] = min(versions) if versions else dt.TEMPLATE_VERSION
-            if run["answers"].get("upgrade") == "now":
-                state.update(humanizer_version=dt.HUMANIZER_VERSION, diagram_version=dt.DIAGRAM_VERSION, story_version=dt.STORY_VERSION)
             dt.save_json(state_path(key), state)
     if run["kind"] == "workspace":
         guide = tool(Path(run["root"]), "data-guide")
@@ -1905,7 +1873,7 @@ def report_text(run, spend):
             rows.append("Not started (--max-apps): %s. Run again to continue." % ", ".join(deferred))
         if rows or info["notes"]:
             lines.append("## %s" % info["name"])
-            lines += ["Note: %s" % n for n in info["notes"]]
+            lines += ["Note: %s" % n for n in dict.fromkeys(info["notes"])]
             lines += rows
     if spend and spend.get("by_model"):
         lines.append("Spend since %s: %s" % (run["run"], " · ".join(
@@ -1931,7 +1899,7 @@ def retry_failed(run, repos):
         for app_id, app in (state or {}).get("apps", {}).items():
             if app.get("stage") == "failed" and app.get("job"):
                 app["stage"] = "working"
-                steps = {"redraw": ("redraw-app", "flows"), "data": ("data-tables", "data-write"), "review": ("review", "review-2"),
+                steps = {"data": ("data-tables", "data-write"), "review": ("review", "review-2"),
                          "recheck": ("recheck", "recheck-2")}.get(app.get("step"), (app.get("step"),))
                 for task in run["tasks"].values():
                     if task["repo"] == str(repo) and task["app"] == app_id and (task["status"] == "failed" or task["step"] in steps):
@@ -1951,7 +1919,12 @@ def cmd_start(args):
     old = dt.load_json(path) if path.exists() else None
     if kind == "workspace":
         repos, _ = sync_workspace(root, repos)
-    options = {"drawio": args.drawio, "fsm": args.fsm, "max_apps": args.max_apps}
+    options = {"drawio": args.drawio, "fsm": args.fsm, "max_apps": args.max_apps, "restart": args.restart}
+    if args.restart not in (None, "all"):
+        documented = {a for r in repos for a in (load_state(r) or {"apps": {}})["apps"]}
+        unknown = sorted(set(args.restart.split(",")) - documented)
+        if unknown:
+            raise Stop("No documented app is called %s. Documented: %s. Nothing was started." % (", ".join(unknown), ", ".join(sorted(documented)) or "none"))
     if old and not old.get("finished") and old.get("command") == args.command:
         run = old
         run["options"].update({k: v for k, v in options.items() if v})
@@ -2020,6 +1993,7 @@ def main():
     p.add_argument("--drawio", action="store_true")
     p.add_argument("--fsm", action="store_true")
     p.add_argument("--max-apps", type=int, help="start work on at most this many apps in this run (default: all)")
+    p.add_argument("--restart", nargs="?", const="all", metavar="APP,APP", help="write documented apps again from zero (all of them, or the ones named)")
     p.add_argument("--unattended", action="store_true", help="nobody can answer: take the safe default for every question")
     p = sub.add_parser("answer")
     p.add_argument("--root", default=".")

@@ -108,8 +108,7 @@ def documented_repo(template_version=3, dev_body=None, op_body=None, extra_op_se
                  "docs": {"dev": "docs/pay/dev-guide.md", "operator": "docs/pay/operator-guide.md"}, "sections": sections}
     repo.write("docs/.docgen/apps/pay.json", json.dumps(app_state))
     repo.write("docs/.docgen/state.json", json.dumps({
-        "template_version": template_version, "humanizer_version": docs_tool.HUMANIZER_VERSION,
-        "diagram_version": docs_tool.DIAGRAM_VERSION, "story_version": docs_tool.STORY_VERSION,
+        "template_version": template_version,
         "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}}))
     # the doc mentions the flow label so the validator's flow check passes
     with open(repo.path / "docs/pay/dev-guide.md", "a", encoding="utf-8") as f:
@@ -225,15 +224,8 @@ class Validate(unittest.TestCase):
         finally:
             repo.cleanup()
 
-    def test_old_template_doesnt_require_new_sections(self):
-        repo, _ = documented_repo(template_version=2, extra_op_sections=False)
-        try:
-            self.assertNotIn("section-missing", rules(validate(repo)))
-        finally:
-            repo.cleanup()
-
-    def test_current_template_requires_new_sections(self):
-        repo, _ = documented_repo(template_version=3, extra_op_sections=False)
+    def test_required_sections(self):
+        repo, _ = documented_repo(template_version=4, extra_op_sections=False)
         try:
             self.assertIn("section-missing", rules(validate(repo)))
         finally:
@@ -241,22 +233,14 @@ class Validate(unittest.TestCase):
 
 
 class Migrate(unittest.TestCase):
-    def test_old_subtitles_and_plain_refs(self):
-        repo, sha = documented_repo()
+    def test_versions_of_upgrades_that_no_longer_exist_are_dropped(self):
+        repo, _ = documented_repo()
         try:
-            guide = repo.path / "docs/pay/dev-guide.md"
-            text = guide.read_text(encoding="utf-8")
-            text = text.replace("> generated at `%s` on `main`, 2026-11-15, run by Jane Doe" % sha[:7],
-                                "> `%s` · `main` · 2026-11-15 · verified by Jane Doe" % sha[:7])
-            text = text.replace("Text.", "Router at `pay/handler.go:3-4`.", 1)
-            guide.write_text(text, encoding="utf-8")
-            out = run(repo.path, "migrate", "--repo", str(repo.path), code=0)[1]
-            self.assertGreater(out["subtitles"], 0)
-            self.assertEqual(out["links"], 1)
-            new = guide.read_text(encoding="utf-8")
-            self.assertNotIn("verified by", new)
-            self.assertIn("[`pay/handler.go:3-4`](%s/-/blob/%s/pay/handler.go#L3-4)" % (WEB, sha), new)
-            self.assertEqual(run(repo.path, "migrate", "--repo", str(repo.path))[1]["links"], 0, "idempotent")
+            state_file = repo.path / "docs/.docgen/state.json"
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            state_file.write_text(json.dumps(dict(state, humanizer_version=2, diagram_version=8, story_version=4)), encoding="utf-8")
+            run(repo.path, "migrate", "--repo", str(repo.path), code=0)
+            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), state)
         finally:
             repo.cleanup()
 
@@ -312,26 +296,7 @@ class Owners(unittest.TestCase):
             repo.cleanup()
 
 
-class Upgrades(unittest.TestCase):
-    def test_two_to_three_only_adds_sections(self):
-        repo, _ = documented_repo(template_version=2, extra_op_sections=False)
-        try:
-            plan = run(repo.path, "upgrade-plan", "--repo", str(repo.path), code=0)[1]
-            self.assertEqual([p["action"] for p in plan["pending"]], ["extend", "facts", "data"])
-            self.assertTrue(plan["pending"][-1]["auto"], "the data section comes without asking")
-            self.assertEqual(plan["pending"][0]["sections"]["op"], ["log-index", "alerts", "owners"])
-            drift = run(repo.path, "drift", "--repo", str(repo.path))[1]
-            self.assertFalse(drift["template_changed"])
-        finally:
-            repo.cleanup()
-
-    def test_up_to_date_has_nothing_pending(self):
-        repo, _ = documented_repo(template_version=docs_tool.TEMPLATE_VERSION)
-        try:
-            self.assertEqual(run(repo.path, "upgrade-plan", "--repo", str(repo.path), code=0)[1]["pending"], [])
-        finally:
-            repo.cleanup()
-
+class SkillPin(unittest.TestCase):
     def test_skill_pin_reports_change(self):
         repo, _ = documented_repo()
         skill = Path(tempfile.mkdtemp())
@@ -413,9 +378,7 @@ def v4_repo(split=False):
                  "docs": {"dev": "docs/pay/dev-guide.md", "operator": "docs/pay/operator-guide.md"},
                  "sections": {"dev:overview": {"sha": sha, "date": "2026-11-15", "branch": "main"}}}
     repo.write("docs/.docgen/apps/pay.json", json.dumps(app_state))
-    repo.write("docs/.docgen/state.json", json.dumps({"template_version": 4, "humanizer_version": docs_tool.HUMANIZER_VERSION,
-                                                      "diagram_version": docs_tool.DIAGRAM_VERSION, "story_version": docs_tool.STORY_VERSION,
-                                                      "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}}))
+    repo.write("docs/.docgen/state.json", json.dumps({"template_version": 4, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}}))
     repo.commit("docs")
     fragment = repo.path / "docs/.docgen/.work/fragments/pay/create"
     fragment.mkdir(parents=True)
@@ -427,7 +390,7 @@ def v4_repo(split=False):
         "flow_details": {"create": {"errors": [{"when": {"en": "body missing", "id": "body kosong"}, "caller_gets": "`400`", "ref": "pay/handler.go:4-6",
                                                 "cause": {"id": "Caller tidak mengirim body."}, "check": {"id": "Periksa request."}}], "side_effects": []}},
         "logs": [{"message": "invalid request", "level": "WARN"}]}), encoding="utf-8")
-    (fragment / "state.json").write_text(json.dumps({"sections": {"dev:app-flow/create": {"sha": sha}, "op:app-flow/create": {"sha": sha}}}), encoding="utf-8")
+    (fragment / "state.json").write_text(json.dumps({"files": []}), encoding="utf-8")
     return repo, sha
 
 
@@ -447,7 +410,7 @@ class Rendering(unittest.TestCase):
         self.assertEqual(out["assembled"], ["create"])
         dev = (self.repo.path / "docs/pay/dev-guide.md").read_text(encoding="utf-8")
         self.assertNotIn("docgen:flow", dev)
-        self.assertIn("- body missing → `400` ([`pay/handler.go:4-6`](%s/-/blob/%s/pay/handler.go#L4-6))" % (WEB, self.sha), dev)
+        self.assertIn("- body missing → `400` ([`pay/handler.go:4-6`](%s/-/blob/%s/pay/handler.go#L4-6))" % (WEB, self.repo.git("rev-parse", "HEAD").strip()), dev)
         op = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
         self.assertIn("- body kosong: Caller tidak mengirim body. Periksa request.", op)
         self.assertIn("| `invalid request` | WARN |", op, "flow logs merged into the log index")

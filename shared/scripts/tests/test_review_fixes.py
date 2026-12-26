@@ -36,8 +36,6 @@ class ReviewFixes(unittest.TestCase):
         app = json.loads(Path(self.state).read_text(encoding="utf-8"))
         app["template_version"] = 4               # converted early because it had drift
         Path(self.state).write_text(json.dumps(app), encoding="utf-8")
-        pending = self.tool("upgrade-plan", code=0)["pending"]
-        self.assertEqual([p["action"] for p in pending], ["data"], "a converted app isn't counted again; only the automatic data step is left")
         guide = self.repo.path / "docs/pay/operator-guide.md"
         guide.write_text(guide.read_text(encoding="utf-8").replace('<!-- docgen:render id="owners" -->\n<!-- /docgen:render -->', ""), encoding="utf-8")
         rules = {f["rule"] for f in self.tool("validate", "--app-state", self.state)["failures"]}
@@ -130,25 +128,6 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("Licence: internal.", readme)
         self.assertNotEqual(readme.split("\n")[0], "old")
 
-    def test_story_only_fragment_replaces_only_the_story(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        guide = self.repo.path / "docs/pay/dev-guide.md"
-        guide.write_text(guide.read_text(encoding="utf-8").replace('<!-- docgen:render id="errors:create" -->',
-                                                   "**A. Receive**\n\n1. Old story.\n\n" + '<!-- docgen:render id="errors:create" -->'), encoding="utf-8")
-        op = self.repo.path / "docs/pay/operator-guide.md"
-        op.write_text(op.read_text(encoding="utf-8").replace('<!-- docgen:render id="if-failed:create" -->',
-                                             "**A. Terima**\n\n1. Lama.\n\n" + '<!-- docgen:render id="if-failed:create" -->'), encoding="utf-8")
-        fragment = self.repo.path / "docs/.docgen/.work/fragments/pay/create"
-        fragment.mkdir(parents=True)
-        (fragment / "story-dev.md").write_text("**A. Receive**\n\n1. New story.\n", encoding="utf-8")
-        (fragment / "story-op.md").write_text("**A. Terima**\n\n1. Cerita baru.\n", encoding="utf-8")
-        self.assertEqual(self.tool("assemble", "--app-state", self.state, code=0)["assembled"], ["create"])
-        text = guide.read_text(encoding="utf-8")
-        self.assertIn("1. New story.", text)
-        self.assertNotIn("Old story", text)
-        self.assertIn("![Create: flowchart]", text, "the rest of the section is untouched")
-        self.assertIn("1. Cerita baru.", op.read_text(encoding="utf-8"))
-
     def test_drift_survives_a_squash_merge(self):
         self.tool("assemble", "--app-state", self.state, code=0)
         self.repo.commit("assembled docs")
@@ -173,15 +152,6 @@ class ReviewFixes(unittest.TestCase):
         self.assertNotEqual(gone.returncode, 0, "the squashed commit is really gone, so drift must use the blobs")
         drift = self.tool("drift", code=0)
         self.assertTrue(drift["apps"]["pay"]["up_to_date"], drift["apps"]["pay"])
-
-    def test_conversion_check_catches_a_dropped_cell(self):
-        snap = str(self.repo.path / "cells.json")
-        guide = self.repo.path / "docs/pay/operator-guide.md"
-        guide.write_text(guide.read_text(encoding="utf-8").replace("Selain itu,", "| Key | Wajib |\n|---|---|\n| `RETENTION_DAYS` | ya, disimpan 30 hari |\n\nSelain itu,"), encoding="utf-8")
-        self.tool("facts-snapshot", "--app-state", self.state, "--out", snap, "--cells", code=0)
-        guide.write_text(guide.read_text(encoding="utf-8").replace("| `RETENTION_DAYS` | ya, disimpan 30 hari |", "| `RETENTION_DAYS` | ya |"), encoding="utf-8")
-        out = self.tool("facts-diff", "--app-state", self.state, "--before", snap, "--cells")
-        self.assertTrue(any("disimpan" in c.get("missing_words", []) for c in out["changes"]), out)
 
     def test_humanize_plan_reports_metrik_once_per_guide(self):
         skill = self.repo.path / "fake-skill"

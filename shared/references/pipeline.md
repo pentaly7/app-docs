@@ -19,12 +19,13 @@ You are the orchestrator. `pipeline.py` decides everything: which app needs what
 `PIPE` = `python3 <this skill's base directory>/../../shared/scripts/pipeline.py`. Run it from the folder the user is in, with no `cd`. On Windows without `python3`, use `py -3`; the commands the script gives you afterwards already have the right Python.
 
 ```
-PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--unattended]
+PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--restart [app,app]] [--unattended]
 ```
 
 - `--drawio`: the arguments contain `drawio`, or the draw.io skill's instructions are already in this conversation (a "Base directory for this skill: …drawio…" header). Otherwise leave it out: diagrams are Mermaid.
 - `--fsm`: the arguments contain `fsm`. It's remembered per app for later runs.
 - `--max-apps N`: the arguments contain a number of apps (`max-apps 4`, `4 apps`). Without it, every app that needs work is started.
+- `--restart`: the arguments contain `restart`, with app ids behind it when only those are meant (`restart billing,wallet` → `--restart billing,wallet`). These apps' docs are written again from zero.
 - `--unattended`: nobody can answer (a scheduled run). Every question takes its safe default.
 
 `start` resumes an unfinished run of the same command instead of starting a new one. Every command prints one JSON **action**.
@@ -59,11 +60,11 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 
 `start`, for every repo of the run (one repo, or a workspace: §7):
 1. `docs_tool.py meta`; warnings for a missing `origin` remote, an unpushed HEAD, a repo on a Windows drive under WSL.
-2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: titles, subtitles, code links, Docmost page keys; it drops 2.x Dev Guide page keys).
+2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: Docmost page keys and the place of diagram specs from older versions).
 3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill, draw.io and Graphviz (`setup_check.py` tries them: the run stops before any agent when one doesn't work, or continues with Mermaid when it's unattended). `skill-pin` reports a changed skill.
 4. The code parser (tree-sitter), when a repo has Go or Java code: missing → stop with the install command, or continue without an index when unattended.
-5. Planning (§5): new apps to classify, `drift`, `upgrade-plan`, and the jobs of each app.
-6. Questions, asked once for the whole run: uncommitted changes, plugin upgrades (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now, not now, stop.
+5. Planning (§5): new apps to classify, `drift`, apps to start again, and the jobs of each app.
+6. Questions, asked once for the whole run: uncommitted changes, starting apps again from zero (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now (yes when `--restart` was given), not now, stop.
 
 Then `next` advances every app as far as script steps go, queues agent tasks, and launches up to **3 at a time** across all repos, in run order. More at once doesn't use fewer tokens; it only reaches a usage limit sooner, with more work cut off when it does.
 
@@ -75,19 +76,18 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 
 | Job | When | Steps |
 |---|---|---|
-| `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
+| `fresh` | new app; with `restart`: a documented app that starts again | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
 | `update` | drift, or FSM newly enabled | check → app (`update`, only when an app-level section or the list of flows is stale) → pick → per chunk: flows (stale or new ones, and ones whose level changed) or data (when its section is stale) → … as fresh |
-| `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every flow with a section, and the data chunk |
 | `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
-| `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → recheck → humanize → finish |
-| `facts` | accepted upgrade, or template 3 with drift | app (`facts`) → finish |
-| `redraw` | accepted upgrade, same diagram mode | app and flows (`redraw`) at once → assemble → humanize → finish |
-| `restory` | accepted upgrade | flows (`story`) → assemble → humanize → finish |
-| `rehumanize` | accepted upgrade | humanize (whole User Guide) → finish |
 
-Template jobs come first, then update, data, redraw, restory, rehumanize. When every app of a repo is done, `state.json → template_version` is the lowest app's; after an accepted upgrade the other versions are set to the plugin's.
+There are no upgrade jobs: a newer plugin rule (diagrams, stories, voice, levels) applies to a section when its code changes and it is rewritten.
 
-**Pick.** After the app agent: its questions for the dev (a real answer sends it back once, with the answers, to fix the inventory), then, for an app with more than 10 flows, which flows are full (fresh and regenerate; with a saved `flow_pick`, only new flows are asked about), whether to save the choice, and, when the flow sections cost more than about 400k tokens in more than one group, whether to work in chunks. Unattended: the rule's list, not saved, no chunks. `docs_tool.py flow-pick` makes the guides match.
+**Starting again** (`restart.py`). For the apps named with `restart`, for docs with a template below 4 (asked; until then they aren't updated), for a repo that gets split files, and for apps left mid-run by 2.x. The old guides, diagrams, specs, facts and app state are set aside in `.work/restart/<app>/`, and a `fresh` job writes new ones without reading them. Kept: Docmost page addresses and the dev's answers (their files aren't touched), `app-docs:keep` blocks, the facts file's `manual` part, `flow_pick`, and flow ids (same label, same id). A block whose section doesn't exist any more moves to the section around it, or to `dev-notes` / `troubleshooting`; this also holds for a normal update.
+
+**What scripts record.** Agents write text, flows and `files`. After them the script writes the rest (`record_sections`): commit, branch, date, author, diagram kind and dependent files of each section that was written or checked, and its subtitle. The last step links every plain `path:line` in the Dev Guide to the section's commit; reviewers read the guides before that, without the long links. When a section is checked again after its code moved, its old links are moved to the lines where that code is now.
+
+
+**Pick.** After the app agent: its questions for the dev (a real answer sends it back once, with the answers, to fix the inventory), then, for an app with more than 10 flows, which flows are full (`fresh` jobs; with a saved `flow_pick`, only new flows are asked about), whether to save the choice, and, when the flow sections cost more than about 1M tokens in more than one group, whether to work in chunks. Unattended: the rule's list, not saved, no chunks. `docs_tool.py flow-pick` makes the guides match.
 
 **Levels.** `flow_levels.py` gives every flow its level from the `effects` that the app agent stated (conventions §9): full (at most 15 by the rule), short, or a row of the index. On an update, flows keep their level and only new flows get one. The scripts own `level`: what an agent writes there is undone. A flow agent whose brief has only short flows gets no diagram rules in its reading list. The report names risky flows that have a short section.
 
@@ -97,7 +97,7 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 
 **Data.** The data agent lists the tables the app uses and the stored procedures it calls (`.work/data-<app>-tables.json`); the dev confirms the master and config tables and gives procedure sources or continues without; the agent writes `.work/data/<app>/`; `data-assemble` masks card numbers, merges `data` into the facts, places the section and sets the app's template to 5. No tables → no writer, a section that says so.
 
-**Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`, `regenerate` and `rehumanize`). An empty scope skips review, fix and humanizer.
+**Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`). An empty scope skips review, fix and humanizer.
 
 **What an update rewrites.** Three filters, the cheapest first:
 1. `drift` (`code_change.py`, no model). A file in a section's `files` changed: for Go and Java it compares functions, without comments, formatting and imports, against the version the section was written for (git blobs). A flow is touched by a change in a function that it can reach (`CodeIndex.reached`) or that its section cites, by code outside functions, and by a deleted function. An app-level section is touched by any function of its files. Other files are compared as a whole. Changed code that no flow reaches goes to `app-flow`, the list of flows. New entry points in added files, and flows whose entry is gone, make `app-flow` stale without a check, so the app agent runs.
@@ -110,12 +110,12 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 
 **Code index.** `code_index.py` reads the Go and Java syntax trees (seconds, no model). The app agent and the data agent get the overview (`.work/index/<app>.md`: entry points, selections, tables); each flow in a brief gets `code`, the line ranges behind its entry in call order. By hand: `code_index.py show --repo <repo>`, `code_index.py trace --repo <repo> <file>:<line>`. A new way to register entry points goes into `code_java.py` or `code_go.py` (syntax), or `entries()` in `code_index.py` (meaning), with an example in `tests/fixtures/`.
 
-**Reading lists.** The script puts each agent's reading list in its prompt, per mode (`reading_list` in pipeline.py): story and redraw agents don't get the writing templates, Mermaid runs don't get the draw.io spec rules, FSM rules only with FSM on.
+**Reading lists.** The script puts each agent's reading list in its prompt (`reading_list` in pipeline.py): Mermaid runs don't get the draw.io spec rules, FSM rules only with FSM on.
 
 ## 6. Checks between agents
 
 - **Keep blocks:** `keep-snapshot` before the first agent touches an app in a run; `keep-restore` after every agent that writes the guides, and after assemble. Restored blocks are reported: an agent that drops them needs its prompt checked.
-- **Agent output:** app-documenter must leave a readable app state with flows and both guides (`facts`: template 4; `extend`: the named sections). A flow is done only when its fragment `state.json` exists. A reviewer must leave a findings (or results) file. Anything missing fails the app at that step, or, for flows, is reported and left as a placeholder (the validator flags `flow-not-assembled`).
+- **Agent output:** app-documenter must leave a readable app state with flows and both guides. A flow is done only when its fragment `state.json` exists. A reviewer must leave a findings (or results) file. Anything missing fails the app at that step, or, for flows, is reported and left as a placeholder (the validator flags `flow-not-assembled`).
 - **Assemble:** fragments into the guides, facts and app state; `render --refresh-owners` once per run (the owners snapshot), then a facts snapshot (`draft`).
 - **Fix:** `render`, then `facts-diff` against the draft. Fixes may change facts, so this is reported, not blocked ("Fix changed facts").
 - **Humanizer:** `humanize-plan` (nothing to polish → no agent), a facts snapshot, the agent, `render`, then `facts-diff --only op --strict`. Any change gets one more humanizer pass with the `changes` list ("put back exactly these facts"); still changed → validator failure `humanizer-fact-changed`. Never a loop.

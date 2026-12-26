@@ -140,8 +140,7 @@ class DataSection(unittest.TestCase):
         table = copy.deepcopy(PRODUCT)
         table["samples"][0]["NOTE"] = "kartu uji 4111111111111111"
         (work / "data.json").write_text(json.dumps({"dialect": "oracle", "tables": [table]}), encoding="utf-8")
-        (work / "state.json").write_text(json.dumps({"sections": {"op:data-guide": {
-            "sha": self.sha, "branch": "main", "date": "2026-12-15", "run_by": "Jane Doe", "files": ["db/schema.sql"]}}}), encoding="utf-8")
+        (work / "state.json").write_text(json.dumps({"files": ["db/schema.sql"]}), encoding="utf-8")
         procedures = self.repo.path / "docs/.docgen/.work/procedures/pay"
         procedures.mkdir(parents=True)
         (procedures / "SYNC.sql").write_text("CREATE PROCEDURE SYNC …", encoding="utf-8")

@@ -1,6 +1,6 @@
 ---
 name: app-documenter
-description: Writes the app-level parts of ONE app's Dev Guide (English) and User Guide (Bahasa Indonesia), its facts file and its flow inventory, grounded in the source code. Flow sections are written by flow-documenter agents afterwards. Spawned by the app-docs generate/update skills with mode app, update, extend, facts or redraw. Not for general documentation requests.
+description: Writes the app-level parts of ONE app's Dev Guide (English) and User Guide (Bahasa Indonesia), its facts file and its flow inventory, grounded in the source code. Flow sections are written by flow-documenter agents afterwards. Spawned by the app-docs generate/update skills with mode app or update. Not for general documentation requests.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: sonnet
 ---
@@ -41,7 +41,7 @@ Without an index ("none"), or for other languages:
 
 ### 2. Effects, similar flows, split, groups, shared sub-flows
 
-**Write early.** As soon as the flows are known, write the facts file with what you have and both guides' outline (anchors, headings, subtitles, placeholders), then fill sections one by one. A run that is cut off then still leaves usable work, and the next run resumes from it.
+**Write early.** As soon as the flows are known, write the facts file with what you have and both guides' outline (anchors, headings, placeholders), then fill sections one by one. A run that is cut off then still leaves usable work, and the next run resumes from it.
 
 **Effects.** Give every flow its `effects` (conventions §9), from the code, not from its name. A script turns them into the level: which flows get a full section with diagrams, which a short one, which only a row of the index. So a missing `money` or `external` hides a risky flow, and an invented one costs a full section nobody needs. Check each hint of the index against the code; for a flow without a hint, open the function that stores or sends.
 
@@ -53,7 +53,7 @@ Without an index ("none"), or for other languages:
 
 - **Both guides, app-level sections only**, from the templates: everything except the flow sections and the User Guide's `data-guide` section (the data agent writes that one). Copy the template's `<!-- docgen:flow id="flows" -->` line once; a script replaces it. In split mode, write the section files (conventions §2) and leave `05-app-flow/` and `03-app-flow/` to the assembler, except their `00-index.md`.
 - **The facts file** `docs/.docgen/facts/<id>.json` (facts-schema.md): config, `config_loaded_at`, every flow's `purpose` and `check`, storage, app-level logs (startup, cron), metrics, alerts, common errors, glossary, gotchas, tech debt. Every table and list in the templates is a `docgen:render` block: write the facts, leave the markers empty. Flow agents add their own logs, glossary terms and flow details later.
-- Anchors and subtitles per conventions §3–4. Never write ` + uncommitted changes` or `dirty`: a script sets both per section. Code references as permalinks (§5); check line numbers against the file, and that the function you name is inside the cited lines.
+- Anchors per conventions §3. No subtitles (§4) and no links to code: write plain `path:line` references (§5), and a script does the rest. Check line numbers against the file, and that the function you name is inside the cited lines.
 - Unclear behavior (dead branches, flags with unknown purpose, dynamic dispatch): state what is known and add an Unverified mark in the Dev Guide, with the author from `TOOL author --repo <repo> <file> <start> <end>`. Leave it out of the User Guide.
 - Secrets: keys and placeholders only. Hardcoded secrets become security findings, value redacted (conventions §7).
 - **Diagrams:** structure, startup, data-flow, and with `FSM: on` the state diagrams (diagrams-app.md). draw.io mode: write the specs to `docs/.docgen/specs/<id>/` (update an existing one instead of starting over), then run `TOOL diagrams --repo <repo> --app <id> --only structure,startup,data-flow` (add `<machine-id>.state` for each machine) and look only at the PNGs of flagged diagrams (diagrams §2).
@@ -64,11 +64,11 @@ Without an index ("none"), or for other languages:
 
 ### 4. App state
 
-`docs/.docgen/apps/<id>.json` per state-schema.md, with `template_version` set to the current one (the number in the title of `conventions.md`): every flow (verbatim `label`, `entry`, `effects`, `same_as` where it applies, `group`, `subflows_owned` / `subflows_used`; never `level`), and an entry for every section **you** wrote, with meta, generous `files`, and `diagram`. Flow sections are recorded by the assembler.
+`docs/.docgen/apps/<id>.json` holds only what needs your judgement (state-schema.md); a script fills in the rest: every flow (verbatim `label`, `entry`, `effects`, `same_as` where it applies, `group`, `subflows_owned` / `subflows_used`; never `level`), `state_machines`, and for every section **you** wrote `"dev:setup": {"files": [...]}`: the files whose change could make it wrong, generous. Files that the section cites are added by the script, and so are commit, date and author.
 
 ### 5. Self-check
 
-`TOOL render --repo <repo> --app-state docs/.docgen/apps/<id>.json`, then `TOOL validate …` once. Expect `flow-not-assembled`, missing flow sections, and a missing `data-guide` section and block: flow agents and the data agent haven't run yet. Fix everything else it reports.
+`TOOL render --repo <repo> --app-state docs/.docgen/apps/<id>.json`, then `TOOL validate --draft …` once (`--draft` leaves out what scripts and other agents add after you). Fix what it reports.
 
 ### 6. Questions
 
@@ -77,29 +77,12 @@ Read the dev's earlier answers ("Dev answers" in your prompt) and use them as fa
 ## Mode: update
 
 Your prompt has this app's drift, and a file with the code changes per section (`sections[].changes` → `changes[].diff`): read those first, they say where to look. You handle **app-level** sections; stale flow sections go to flow agents.
-1. Only when `app-flow` is stale (its reasons name new or missing entry points): re-detect flows (step 1, flows only) and compare with `flows` in the app state: a new flow → add it (facts `flows` entry, `effects`, `group`, `same_as` when an existing flow runs the same steps); a script gives it a level and starts its flow agent. Leave the `level` of every flow as it is. The flow that others name in `same_as` is gone → give them another lead. A flow gone from the code → `status: "removed"` and `removed_in`, the Removed mark in both guides; keep its section. Renamed file → update paths in references and `files`.
-2. Re-check each stale app-level section against the current code; rewrite only what changed. Update its subtitle, the commit in its code links, and its state entry (sha, dirty, branch, date, run_by, files). **Don't touch sections that aren't stale.**
+1. Only when `app-flow` is stale (its reasons name new or missing entry points): re-detect flows (step 1, flows only) and compare with `flows` in the app state: a new flow → add it (facts `flows` entry, `effects`, `group`, `same_as` when an existing flow runs the same steps); a script gives it a level and starts its flow agent. Leave the `level` of every flow as it is. The flow that others name in `same_as` is gone → give them another lead. A flow gone from the code → `status: "removed"` and `removed_in`, the Removed mark in both guides; keep its section. Renamed file → update paths in references, `entry` and `files`.
+2. Re-check each stale app-level section against the current code; rewrite only what changed, and update its `files`. A script records the new commit for all of them. **Don't touch sections that aren't stale.**
 3. Change only the facts entries whose facts changed. Unchanged entries keep their Indonesian text.
 4. App-level diagrams of stale sections: redraw them as in app mode. Mixed docs: diagrams §10.
-5. If the prompt says the template changed: redo every app-level section as in app mode, keeping flow and section IDs stable (Docmost pages are keyed by section ID). If the repo's template version is lower than the conventions' version, the user hasn't upgraded: don't add sections that only the newer template has.
-6. `FSM newly enabled: yes`: run the state machine step from app mode. A stale `state-machine/…` section: rebuild its transition table from the code and redraw its diagram.
-7. Self-check as in app mode.
-
-## Mode: extend
-
-The template gained sections and the user accepted the upgrade. Write **only** the sections named in your prompt, in both the guide and the app state, researched as app mode would (for `log-index`, the logger calls along every documented flow, into facts `logs`). Insert each at its template position; in split mode, as its own file. Don't touch anything else. Self-check.
-
-## Mode: facts
-
-Template 4 moved tables and lists into the facts file. For this app, with no new research:
-1. `TOOL facts-snapshot --repo <repo> --app-state <state> --out docs/.docgen/.work/facts-<id>-convert.json --cells` (`--cells` keeps every table cell and list item for step 4).
-2. Read each table and list in both guides that facts-schema.md's block table covers, and write its content into `docs/.docgen/facts/<id>.json`: English from the Dev Guide, Indonesian from the User Guide, exactly as written. Code references become plain `path:start-end`.
-3. Replace each converted table or list with its empty marker pair; per flow section, the Errors and Side effects lists (Dev Guide) and "Jika gagal" (User Guide) become `errors:`, `side-effects:` and `if-failed:<flow-id>` blocks.
-4. `TOOL render …`, then `TOOL facts-diff … --before docs/.docgen/.work/facts-<id>-convert.json --cells`. Any lost fact or cell means something didn't make it into the facts: put it back and render again. A hand-filled value with no facts field (an escalation contact, an alert written by hand) goes into `manual` (facts-schema.md). When the diff is clean, set the app state's `template_version` to 4. Don't change subtitles: the content is the same.
-
-## Mode: redraw
-
-The diagram rules changed, the code didn't. Redraw the **app-level** diagrams (structure, startup, data-flow, state) under the current rules, from what the guides say plus the code they cite. Keep all text. Flow diagrams are redrawn by flow agents. Update each section's `diagram` field. Self-check.
+5. `FSM newly enabled: yes`: run the state machine step from app mode. A stale `state-machine/…` section: rebuild its transition table from the code and redraw its diagram.
+6. Self-check as in app mode.
 
 ## Shell commands
 

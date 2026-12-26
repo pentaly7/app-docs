@@ -92,37 +92,27 @@ Put an anchor comment on the line directly above every `##` and `###` heading th
 
 ## 4. Section subtitle
 
-The line directly under every anchored heading **[checked]**:
+**A script writes it; you never do.** The line directly under every anchored heading **[checked]**, in both guides:
 
 ```markdown
 > generated at `a1b2c3d` on `main`, 2026-11-15, run by Jane Doe
 ```
 
-- Short SHA (7 characters), branch, date (YYYY-MM-DD), `git config user.name` of whoever ran the plugin. All four values come from `docs_tool.py meta`.
-- It says **generated**, not verified: it records which commit the text was written from and who ran the plugin. Nobody signed off on it.
-- Write the subtitle **without** a dirty mark. `docs_tool.py stamp` adds ` + uncommitted changes` afterwards, only to sections whose own files have uncommitted changes (and removes it once they're committed):
-  ```markdown
-  > generated at `a1b2c3d` + uncommitted changes on `feature/x`, 2026-11-15, run by Jane Doe
-  ```
-- Same format in the User Guide. It isn't a mark, it's provenance.
-- Only update the subtitle of a section you actually re-checked.
-- Docs from template version 2 (`· verified by`) are converted by `docs_tool.py migrate`; don't rewrite them by hand.
+It says which commit the text was written from, and who ran the plugin. It isn't a mark, and nobody signed off on it. A section whose files have uncommitted changes gets ` + uncommitted changes` after the commit. When you write a new section, go from the heading straight to the text; when you rewrite one, leave the line that is there.
 
 ## 5. Code references
 
-Dev Guide only. Every reference is a GitLab permalink pinned to the **section's** commit, so it opens the exact lines the text was written from, even after the code moves on **[checked]**:
+Dev Guide only. Write every reference as a plain span with the lines as they are in the code now **[checked]**:
 
 ```markdown
-[`services/payment/internal/handler/payment.go:42-88`](https://gitlab.example.com/team/shop/-/blob/a1b2c3d4e5f6/services/payment/internal/handler/payment.go#L42-88)
-[`app/Http/Controllers/OrderController.php:120`](https://gitlab.example.com/team/shop/-/blob/a1b2c3d4e5f6/app/Http/Controllers/OrderController.php#L120)
+`services/payment/internal/handler/payment.go:42-88`
+`app/Http/Controllers/OrderController.php:120`
 ```
 
-- The link base is `meta.web_url`; the commit is the full SHA from `meta.sha` for the section you're writing. Link text stays the plain `path:line` span, so the doc still reads well as plain text.
-- Marks (§6) use the same linked form.
-- `meta.web_url` is null (no `origin` remote): write the plain span without a link. The validator only asks for links when a remote exists.
-- `meta.head_pushed` is false: write the links anyway. They 404 until the commit is pushed; the final report says so.
-- The validator checks that the file exists at the section's commit, that the lines are within the file, that the link points at the section's commit, and warns when none of the functions named in the same sentence appear in the cited lines.
-- No code snippets. Name the function or class in prose next to the reference: "`CreatePayment` handler ([`.../payment.go:42-88`](…)) validates the amount, then …".
+- **A script turns it into a GitLab link** pinned to the section's commit, so it opens the exact lines the text was written from, even after the code moves on. Never write such a link yourself.
+- A link that already stands in a section you rewrite can stay as it is: the script moves it to where its lines are now. Changed what the sentence says about the code → write a new plain reference.
+- The validator checks that the file exists at the section's commit, that the lines are within the file, and warns when none of the functions named in the same sentence appear in the cited lines.
+- No code snippets. Name the function or class in prose next to the reference: "`CreatePayment` handler (`internal/handler/payment.go:42-88`) validates the amount, then …".
 - Reference where the process **runs**, not only where it's declared.
 
 ## 6. Marks

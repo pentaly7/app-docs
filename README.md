@@ -11,7 +11,7 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 
 | Command | What it does |
 |---|---|
-| `/app-docs:generate [drawio] [fsm] [max-apps N]` | Main command. Fresh docs for new apps, drift update for documented ones, plugin upgrades only when you accept them (with a token estimate), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
+| `/app-docs:generate [drawio] [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [drawio] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:sync [docmost-url]` | One-way sync of the User Guides to Docmost, by script: no browser, no page text through the model. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, tech stack, quick start, configuration, structure diagram, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
@@ -83,7 +83,7 @@ An app with more than 10 flows asks you which are full:
 - **Plugin's pick:** the rule above. **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
 - **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short section.
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
-- **Chunks:** when the flow sections cost more than about 400k tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
+- **Chunks:** when the flow sections cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
 
 ## The data guide
@@ -102,7 +102,7 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 
 - **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents and syncs callees before their callers, so cross-service links work on the first pass. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
 - **Links between services:** in the markdown, a GitLab link to the other repo's guide (it works in GitLab). Sync turns a User Guide link into the other service's Docmost page once that page exists, and plain text until then.
-- **Questions once:** uncommitted changes, upgrades and the like are asked once for the whole run, not per repo.
+- **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
 - **One sync for all repos:** run `/app-docs:sync` from the parent folder. Links between services, in both directions, are real links after that one run.
 - **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one page directly under the root URL.
 - **One Docmost address:** the workspace file keeps the root URL for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
@@ -112,9 +112,9 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 
 ```
 generate/update (your session, on Sonnet) → pipeline.py start / done / next → one action at a time
-  pipeline.py: meta, migrate, drift, upgrade plan, questions (once per run), jobs per app, 3 agents at a time,
+  pipeline.py: meta, migrate, drift, questions (once per run), jobs per app, 3 agents at a time,
                every script step between agents, checks on each agent's output, resume, the report
-  └─ per app, per job (fresh, update, data, extend, facts, redraw, restory, rehumanize)
+  └─ per app, per job (fresh, update, data)
        app-documenter (Sonnet)        → app-level sections, facts file, flow inventory, app diagrams
        pick                           → you: its questions, which flows get a full section, chunks
        per chunk (one flow group, all flows, or the data guide):
@@ -143,7 +143,7 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
 
 **Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning (in Docmost too), and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the guide or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
 
-Each agent gets a reading list made for its mode (story and redraw agents skip the writing templates, Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
+Each agent gets a reading list made for its work (Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
 
 Fact checks (no LLM): numbers with units, backtick names and status codes are compared before and after the humanizer (any change fails, and the humanizer gets one retry), before and after the fix step (reported), and between the two guides (mismatches reported for you to decide). Log messages and metric names in the User Guide must exist in the code.
 
@@ -175,7 +175,7 @@ Some facts aren't in the repository: how production is deployed, who is on call,
 
 ## Customizing
 
-All writing rules live in `shared/references/`: `conventions.md` (the hard rules), the two guide templates and `flow-template.md`, `facts-schema.md`, `diagrams*.md` (split by who reads them), `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. If you change them in a way that should regenerate existing docs, bump `TEMPLATE_VERSION` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The next `generate` regenerates everything. If you only change the humanizer rules or the voice preset, bump `HUMANIZER_VERSION` instead: the next run re-humanizes the operator guides and touches nothing else. If you only change diagram rules, bump `DIAGRAM_VERSION`: the next run redraws diagrams only. The dark palette lives in `DARK_FILL` / `DARK_STROKE` / `DARK_TEXT` in `docs_tool.py`; keep it in step with diagrams-style.md §8. Each agent's reading list per mode is `reading_list` in `pipeline.py` (app-documenter and flow-documenter); the other agents name theirs in their own files under `agents/`.
+All writing rules live in `shared/references/`: `conventions.md` (the hard rules), the two guide templates and `flow-template.md`, `facts-schema.md`, `diagrams*.md` (split by who reads them), `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. A changed rule applies to a section when its code changes and it is rewritten; to apply it everywhere now, run `/app-docs:generate restart`. Only a change that old docs can't live with (other sections, other files) needs a new `TEMPLATE_VERSION` and `OLDEST_TEMPLATE` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The dark palette lives in `DARK_FILL` / `DARK_STROKE` / `DARK_TEXT` in `docs_tool.py`; keep it in step with diagrams-style.md §8. Each agent's reading list per mode is `reading_list` in `pipeline.py` (app-documenter and flow-documenter); the other agents name theirs in their own files under `agents/`.
 
 ## State machines (`fsm`)
 
@@ -183,7 +183,22 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 
 ## Upgrading
 
-Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+A new plugin version never rewrites your docs by itself. New rules (levels, diagrams, stories, voice) apply to a section when its code changes, so old and new styles exist next to each other for some time.
+
+**Start again from zero:** `/app-docs:generate restart` for every documented app, or `restart billing,wallet` for some. The docs are written new, as for a new app, and you see the token estimate first. These stay:
+- the addresses of the Docmost pages (the next sync updates the same pages)
+- hand-written `app-docs:keep` blocks, and the `manual` part of the facts file. A block whose section doesn't exist any more moves to the section around it or to the notes, with the old section's name; the report lists it
+- your answers to agents' questions, and your saved choice of full flows
+
+Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 3.7.0 (to 4.0.0)
+
+Nothing is redone. Docs written by 2.10 or later keep working and are updated as before.
+- **No upgrade jobs and no upgrade question** any more, see above. Docs from before 2.10 (template 3 and older) can't be updated: the next run asks to start them again, and leaves them alone when you say no.
+- **Scripts write the mechanical parts:** commit, branch, date and author of each section, its subtitle, and all links from the Dev Guide to GitLab. Agents wrote each link in full before. When code moves, a checked section's links move with it.
+- **Hand-written blocks** no longer disappear when their section does.
+- Token estimates come from a real run now; they were less than half of the real cost.
 
 ### From 3.6.0 (to 3.7.0)
 
@@ -247,43 +262,9 @@ Nothing in your docs is redone. What changes:
 - **Workspaces**, `max-apps N`, 3 agents at a time, questions once per run. Sync covers one repo per conversation: from the parent folder it picks the next repo, callees first, and tells you when to start a new conversation for the one after.
 - **Removed:** `usage-record` and `usage-report` (the local token log). The report shows real spend from `usage-spend`.
 
-From 2.10.2 (to 2.10.3): nothing to redo. The humanizer now polishes every paragraph and the table text of each User Guide section a run writes or changes (before: only flagged paragraphs, never tables). Sections that don't change aren't re-polished; to polish a whole existing guide once, bump `HUMANIZER_VERSION` and accept the upgrade.
+### From 2.x and 1.x
 
-From 2.10.1: nothing to redo. Before the next run, commit (or answer "Commit first" when asked): docs written by 2.10.1 from a dirty tree marked every section dirty, and the first 2.10.2 run re-marks each section by its own files. If the repo lives on a Windows drive under WSL (`/mnt/d/...`), clone it into the Linux home folder; it removes false "modified" files and speeds up every step. New: flows that share code are documented by one agent (groups), sequence diagrams only for flows that call another system, each diagram uploaded to Docmost once and linked from other pages, and real token spend in the report (`usage-spend`, from Claude Code's session transcripts).
-
-From 2.10.0: nothing to redo. The GitLab CI check is gone (it could let a failing merge request merge in repos that use branch pipelines); delete `docs/.docgen/bin/`, `docs/.docgen/gitlab-ci.app-docs.yml` and their `include:` line if you added them. The next run stamps each section's file contents (squash merges no longer mark everything stale) and takes an owners snapshot. Keep blocks and `manual` facts are new; see "Filling in what the code can't say".
-
-From 2.9.x: if you accept the upgrade, each app's tables and lists move into `docs/.docgen/facts/<app>.json` (one agent run per app, no new research; `facts-diff` proves nothing was lost), and are rendered by script from then on. Without it, the docs stay as they are and updates keep working. Upgrade from 2.9.1 if you can: its token report is the baseline that shows what 2.10 saves.
-
-From 2.9.0: nothing to redo. Runs now record each agent's tokens in `docs/.docgen/.work/usage.jsonl` (local, not committed), and the final report shows them per app and stage, with the previous run's total for comparison.
-
-From 2.8.x: the next run converts every subtitle to "generated at … run by …", wraps every Dev Guide code reference in a GitLab permalink, and re-keys Docmost pages by section ID (no LLM). If you accept the upgrade, it then adds three User Guide sections to every app (log message index, alerts and monitoring, owners and escalation) without touching the rest. Existing Docmost pages are found again under the new keys; inline comments on synced pages are still replaced by each sync (see Known limits).
-
-From 2.8.1: sequence stories use a bold capital-letter heading per phase and a plain numbered list whose numbers are the arrow numbers; the next `/app-docs:generate` rewrites them into this format.
-
-From 2.8.0: Dev Guide stories carry their code references inline in each arrow line; the next `/app-docs:generate` rewrites the stories once more.
-
-From 2.7.1: the next `/app-docs:generate` re-reads the code and rewrites every sequence story in detail: a line per arrow, with inline file and line references in the Dev Guide, and log messages, tables and timeouts in the User Guide. Diagrams and the rest of the text are untouched. The plugin's examples no longer contain real product or company names.
-
-From 2.7.0: the next `/app-docs:generate drawio` redraws flowcharts without step numbers, with branches that continue in their own column to the right (text untouched).
-
-From 2.6.1: the next `/app-docs:generate drawio` redraws every diagram top-down, with richer sequence diagrams (phases, `break` boxes, colored arrows, activation bars, participant shapes, notes), and rewrites each sequence story as lettered paragraphs. The rest of the text is untouched.
-
-From 2.6.0: the next `/app-docs:generate drawio` redraws diagrams with rounded lines, readable labels in dark mode, and fixed sequence label placement (text untouched).
-
-From 2.5: "Panduan Operator" is now titled "User Guide" (content stays Indonesian). The next generate or sync renames existing titles automatically, in the files and in Docmost.
-
-From 2.4: the next `/app-docs:generate drawio` redraws diagrams with separate storage types (text untouched).
-
-From 2.3: the next `/app-docs:generate drawio` redraws every diagram with the new layout script (text untouched). Install Graphviz first.
-
-From 2.2: the next `/app-docs:generate drawio` redraws every diagram with auto-layout and the new palette (text untouched), then themes them. Install Graphviz first, or draw.io desktop v30+.
-
-From 2.0: the next `/app-docs:generate` re-humanizes every operator guide (semiformal, no slang) and redraws the diagrams.
-
-### From 1.x
-
-Template version 2 changes diagrams, the operator guide's voice and its sections, so the next `/app-docs:generate` regenerates every documented app. Commit or stash first so you can compare.
+Docs written by 2.10 keep working, see the notes above. Docs written by an older version can't be updated: the next run asks to start them again (see "Upgrading"). 2.10.0 left a GitLab CI check in `docs/.docgen/`; you can delete it.
 
 ## Known limits
 

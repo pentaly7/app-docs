@@ -99,7 +99,6 @@ class Guides(unittest.TestCase):
     def test_the_agent_must_say_what_is_different(self):
         rules = {p["rule"] for p in self.tool("check-fragment", "--fragment-dir", str(self.fragment))["problems"]}
         self.assertIn("similar-missing", rules)
-        self.assertIn("similar-files", rules, "a change in the similar flow must make the section stale")
         self.assertNotIn("diagram-missing", rules, "a short section has no diagram")
 
     def test_the_difference_is_in_both_guides_and_in_the_index(self):
@@ -130,11 +129,9 @@ class LevelledAgents(FakeAgents):
 
     def app_documenter(self, repo, app, prompt):
         path = repo / ("docs/.docgen/apps/%s.json" % app)
-        before = json.loads(path.read_text(encoding="utf-8"))["sections"] if path.exists() else {}
         super().app_documenter(repo, app, prompt)
         state = json.loads(path.read_text(encoding="utf-8"))
         state["flows"] = [dict(f, entry="handler.go:3", level="full") for f in self.inventory]
-        state["sections"] = dict(before, **state["sections"])
         path.write_text(json.dumps(state), encoding="utf-8")
 
     def flow_documenter(self, repo, app, prompt):

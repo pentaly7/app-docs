@@ -152,7 +152,7 @@ class WholeRun(unittest.TestCase):
         say = self.generate(agents)
         self.assertEqual(len(agents.fixes), 2, "two rounds, never a loop")
         dev, op = self.guides()
-        self.assertRegex(dev, r"id=.app-flow/create. -->\n### 5.1 create\n\n<!-- docgen:render .*\n> ⚠️ \*\*Known error:\*\* Step 1 is wrong\. ")
+        self.assertRegex(dev, r"id=.app-flow/create. -->\n### 5.1 create\n> generated at .*\n\n<!-- docgen:render .*\n> ⚠️ \*\*Known error:\*\* Step 1 is wrong\. ")
         self.assertIn("> ⚠️ **Bagian ini belum benar:** Langkah 1 salah. ", op)
         self.assertIn("E1, still wrong after 2 fixes, published with a warning in app-flow/create: Step 1 is wrong Code: `handler.go:3-9`.", say)
         self.assertIn("close-error", say)

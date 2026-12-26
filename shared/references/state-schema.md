@@ -2,8 +2,10 @@
 
 State is committed, so drift detection, resume and Docmost page IDs work on any machine that pulls the repo. There are two kinds of file, so parallel app agents never write the same file:
 
-- `docs/.docgen/state.json`: global. Written **only by the orchestrator** (generate/update/sync skills).
-- `docs/.docgen/apps/<app-id>.json`: one per app. Written **only by the app-documenter** working on that app.
+- `docs/.docgen/state.json`: global. Written **only by scripts**.
+- `docs/.docgen/apps/<app-id>.json`: one per app. The app agent writes what needs judgement; scripts write the rest.
+
+**What agents write in `apps/<app-id>.json`:** `flows` (`id`, `label`, `kind`, `entry`, `effects`, `group`, `same_as`, `subflows_owned`, `subflows_used`, `status`, `removed_in`), `state_machines`, and `files` in `sections`. Everything else below is written by scripts: don't fill it in, and don't change it.
 
 Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
@@ -12,9 +14,6 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 ```json
 {
   "template_version": 5,
-  "humanizer_version": 2,
-  "diagram_version": 8,
-  "story_version": 4,
   "split_all": false,
   "skills": {
     "humanizer-indonesia": { "sha256": "3f2a…", "commit": "9c1d2e3f4a" },
@@ -23,7 +22,6 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
   "apps": {
     "payment-api": {
       "root": "services/payment-api",
-      "language": "go",
       "kind": "backend",
       "fsm": false,
       "stage": "done",
@@ -51,10 +49,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `chunks`, `chunk`, `chunked`: written by `pipeline.py` while a job runs: the job's chunks (a flow group each, or one for all flows, then `data`), the one it's on, and whether the dev asked for a review stop per chunk.
 - `job`, `step`, `jobs`, `job_started`, `flows_todo`, `flows_done`: written by `pipeline.py` only, while an app has work (pipeline §5). They're what lets a cut-off run resume at the same step; they're removed when the app is `done`. 2.x stages (`app-done`, `drafted`, …) aren't continued: the next run asks to start those apps fresh.
 - `flows_done`: flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
-- `diagram_version`: the diagram rules the diagrams were last drawn with. When it differs from the plugin's, the next run redraws the diagrams only (text untouched).
-- `story_version`: the sequence-story rules the stories were last written with. When it differs from the plugin's, the next run re-reads the code and rewrites only the stories.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
-- `humanizer_version`: the humanizer rules the operator guides were last polished with. When it differs from the plugin's, the next run re-humanizes only.
 - `split_all`: true when the repo has more than 10 apps (conventions §10).
 - `docmost.pages` holds **User Guide pages only**; the Dev Guide is read in GitLab. Keys follow the doc's structure, not its file paths, so splitting a doc or renaming a file keeps the same Docmost page (and its URL, history and comments):
   - `<app-id>`: the app's page. Its body is the User Guide (single mode) or the User Guide's top `00-index.md` (split mode; empty without one).
@@ -70,8 +65,6 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
   "app_id": "payment-api",
   "template_version": 5,
   "root": "services/payment-api",
-  "language": "go",
-  "framework": "gin",
   "kind": "backend",
   "split": false,
   "fsm": false,
@@ -124,10 +117,11 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `flows[].subflows_owned` / `subflows_used`: shared sub-flow ids (`shared.<sub-id>` diagrams). Exactly one full flow owns each; its agent draws it.
 - `flows[].label` must appear verbatim in both docs. The validator checks this.
 - Section keys: `dev:<section-id>` or `op:<section-id>`, matching the anchors.
+- `sha`, `branch`, `date`, `run_by`, `dirty`, `diagram`: recorded by a script when a section was written or checked again. The same values are in its subtitle.
 - `blobs` / `blobs_at`: written by `docs_tool.py stamp`, never by agents. The git blob id of each file in `files` at the section's commit, so drift compares file contents and still works after a squash merge or rebase removes the commit.
-- `template_version` (app state, top level): the template this app's docs follow. Apps can differ during an upgrade; `state.json → template_version` is the lowest.
+- `template_version` (app state, top level): the structure of this app's docs. Apps can differ; `state.json → template_version` is the lowest. Docs below 4 can't be updated, only started again (pipeline §5). Newer writing, diagram and humanizer rules need no number: they apply to a section when it is rewritten.
 - `checked`: `{path: blob id}`, written by the pipeline. The section was compared with these newer versions of its files, and is still right.
-- `files`: every repo-root-relative file whose change could make this section wrong. Drift detection depends on this list, so be generous. For `setup`, include the build files, config loader, `.env.example`, Dockerfile and CI files. `glossary` may be empty, since it's refreshed whenever any other section in the doc changes.
+- `files`: every repo-root-relative file whose change could make this section wrong. Drift detection depends on this list, so be generous. The script adds the files that the section cites, and for a flow every file with code it can run (Go, Java). For `setup`, include the build files, config loader, `.env.example`, Dockerfile and CI files. `glossary` may be empty, since it's refreshed whenever any other section in the doc changes.
 - `diagram`: `drawio` | `mermaid` | `none`.
 - `fsm` / `state_machines`: see `state-machines.md` §7.
 - `status`: `active` | `removed`.

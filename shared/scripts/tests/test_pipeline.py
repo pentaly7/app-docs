@@ -58,51 +58,51 @@ class FakeAgents:
         return next(l.split(": ", 1)[1] for l in task["prompt"].splitlines() if l.startswith("Repo root: "))
 
     def app_documenter(self, repo, app, prompt):
-        if "Mode: app" not in prompt and "Mode: update" not in prompt:
-            return
-        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8").stdout.strip()
-        sub = "> generated at `%s` on `main`, 2026-11-25, run by Jane Doe" % sha[:7]
-
-        def doc(title, ids):
-            out = ["# %s: %s" % (app, title), ""]
-            for sid in ids:
-                out += ['<!-- docgen:section id="%s" -->' % sid, "## %s" % sid, sub, "", "Teks tentang %s." % sid, ""]
-                if sid == "app-flow":
-                    out += ['<!-- docgen:flow id="create" -->', ""]
-            return "\n".join(out) + "\n"
-        dev_ids = ["overview", "app-flow", "glossary"]
-        op_ids = ["setup", "app-flow", "owners", "glossary"]
-        (repo / "docs" / app).mkdir(parents=True, exist_ok=True)
-        (repo / "docs" / app / "dev-guide.md").write_text(doc("Dev Guide", dev_ids), encoding="utf-8")
-        (repo / "docs" / app / "operator-guide.md").write_text(doc("User Guide", op_ids), encoding="utf-8")
-        sections = {"%s:%s" % (k, s): {"sha": sha, "files": ["handler.go"], "status": "active"} for k, ids in (("dev", dev_ids), ("op", op_ids)) for s in ids}
-        flows = [{"id": "create", "label": "POST /pay", "effects": ["money"], "group": "core", "entry": "handler.go:3"}]
-        flows += [{"id": "iso-%02d" % n, "label": "0200/0110%02d" % n, "effects": ["external"] if n < 10 else [], "group": "core" if n < 6 else "batch",
-                   "entry": "handler.go:%d" % (3 + n)} for n in range(1, self.flows)]
+        """Writes only what the real agent writes: guides without subtitles, and a state file with flows and extra files."""
+        state_file = repo / ("docs/.docgen/apps/%s.json" % app)
         if self.questions:
             ask = repo / prompt.split("Questions for the dev: ", 1)[1].splitlines()[0]
             ask.parent.mkdir(parents=True, exist_ok=True)
             ask.write_text(json.dumps({"questions": [{"question": q} for q in self.questions]}), encoding="utf-8")
             self.questions = []
-        state = {"app_id": app, "root": ".", "template_version": pipeline.dt.TEMPLATE_VERSION, "flows": flows,
-            "docs": {"dev": "docs/%s/dev-guide.md" % app, "operator": "docs/%s/operator-guide.md" % app}, "sections": sections}
-        (repo / "docs/.docgen/apps").mkdir(parents=True, exist_ok=True)
-        (repo / ("docs/.docgen/apps/%s.json" % app)).write_text(json.dumps(state), encoding="utf-8")
-        (repo / "docs/.docgen/facts").mkdir(parents=True, exist_ok=True)
-        if not (repo / ("docs/.docgen/facts/%s.json" % app)).exists():
-            (repo / ("docs/.docgen/facts/%s.json" % app)).write_text("{}", encoding="utf-8")
+        flows = [{"id": "create", "label": "POST /pay", "effects": ["money"], "group": "core", "entry": "handler.go:3"}]
+        flows += [{"id": "iso-%02d" % n, "label": "0200/0110%02d" % n, "effects": ["external"] if n < 10 else [], "group": "core" if n < 6 else "batch",
+                   "entry": "handler.go:%d" % (3 + n)} for n in range(1, self.flows)]
+        if "Mode: update" in prompt and state_file.exists():
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            known = {f["id"] for f in state["flows"]}
+            state["flows"] += [f for f in flows if f["id"] not in known]
+            state_file.write_text(json.dumps(state), encoding="utf-8")
+            return
+
+        def doc(title, ids):
+            out = ["# %s: %s" % (app, title), ""]
+            for sid in ids:
+                out += ['<!-- docgen:section id="%s" -->' % sid, "## %s" % sid, "", "Teks tentang %s." % sid, ""]
+                if sid == "overview":
+                    out += ["Starts in `cmd/main.go:3`.", ""]
+                if sid == "app-flow":
+                    out += ['<!-- docgen:flow id="create" -->', ""]
+            return "\n".join(out) + "\n"
+        (repo / "docs" / app).mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / app / "dev-guide.md").write_text(doc("Dev Guide", ["overview", "app-flow", "glossary"]), encoding="utf-8")
+        (repo / "docs" / app / "operator-guide.md").write_text(doc("User Guide", ["setup", "app-flow", "owners", "glossary"]), encoding="utf-8")
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(json.dumps({"flows": flows, "sections": {"op:setup": {"files": ["handler.go"]}}}), encoding="utf-8")
+        facts = repo / ("docs/.docgen/facts/%s.json" % app)
+        facts.parent.mkdir(parents=True, exist_ok=True)
+        if not facts.exists():
+            facts.write_text("{}", encoding="utf-8")
 
     def flow_documenter(self, repo, app, prompt):
         brief = json.loads((repo / prompt.split("Brief: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
-        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8").stdout.strip()
         for f in brief["flows"]:
             frag = repo / f["fragment_dir"]
             frag.mkdir(parents=True, exist_ok=True)
             flow_id = f["flow"]["id"]
             for kind in ("dev", "op"):
                 (frag / ("%s.md" % kind)).write_text('<!-- docgen:section id="app-flow/%s" -->\n### %s %s\n\nLangkah 30 detik.\n' % (flow_id, f["numbers"][kind], flow_id), encoding="utf-8")
-            (frag / "state.json").write_text(json.dumps({"sections": {"dev:app-flow/%s" % flow_id: {"sha": sha, "files": ["handler.go"]},
-                                                                      "op:app-flow/%s" % flow_id: {"sha": sha, "files": ["handler.go"]}}}), encoding="utf-8")
+            (frag / "state.json").write_text(json.dumps({"files": []}), encoding="utf-8")
 
     def data_documenter(self, repo, app, prompt):
         if "Mode: tables" in prompt:
@@ -112,14 +112,12 @@ class FakeAgents:
                                                   {"name": "TRX_LOG", "role": "transaction"}],
                                        "procedures": [{"name": p, "called_at": "handler.go:5"} for p in self.procedures]}), encoding="utf-8")
             return
-        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, encoding="utf-8").stdout.strip()
         folder = repo / prompt.split("Write to: ", 1)[1].split(" (", 1)[0]
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "data.json").write_text(json.dumps({"dialect": "postgres", "tables": [{
             "name": "PRODUCT", "role": "master", "columns": [{"name": "CODE", "type": "text", "key": True}],
             "samples": [{"CODE": "4111111111111111"}], "ops": {}}]}), encoding="utf-8")
-        (folder / "state.json").write_text(json.dumps({"sections": {"op:data-guide": {
-            "sha": sha, "branch": "main", "date": "2026-12-15", "run_by": "Jane Doe", "files": ["handler.go"]}}}), encoding="utf-8")
+        (folder / "state.json").write_text(json.dumps({"files": ["handler.go"]}), encoding="utf-8")
 
     def goldfish_reviewer(self, repo, app, prompt):
         out = repo / prompt.split("Write findings to: ", 1)[1].splitlines()[0]
@@ -218,7 +216,7 @@ class WholeRun(unittest.TestCase):
         git = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], check=True, capture_output=True)
         git("add", "-A")
         git("commit", "-q", "-m", "docs")
-        (self.root / "handler.go").write_text(HANDLER + "\nfunc Extra() {}\n", encoding="utf-8")
+        (self.root / "handler.go").write_text(HANDLER.replace("payment created", "payment stored"), encoding="utf-8")
         git("commit", "-q", "-am", "code")
         agents = FakeAgents()
         prompts = []
@@ -288,8 +286,7 @@ class WholeRun(unittest.TestCase):
 
     def test_legacy_mid_run_apps_are_refused_until_confirmed(self):
         self.root.joinpath("docs/.docgen").mkdir(parents=True)
-        self.root.joinpath("docs/.docgen/state.json").write_text(json.dumps({"template_version": 4, "humanizer_version": pipeline.dt.HUMANIZER_VERSION, "diagram_version": pipeline.dt.DIAGRAM_VERSION,
-                                                                                "story_version": pipeline.dt.STORY_VERSION, "apps": {"shop": {"root": ".", "stage": "drafted"}}, "docmost": {}}), encoding="utf-8")
+        self.root.joinpath("docs/.docgen/state.json").write_text(json.dumps({"template_version": 4, "apps": {"shop": {"root": ".", "stage": "drafted"}}, "docmost": {}}), encoding="utf-8")
         action = pipe(self.root, "start")
         self.assertEqual(action["action"], "ask")
         self.assertIn("legacy", [q["id"] for q in action["questions"]])
@@ -299,8 +296,8 @@ class WholeRun(unittest.TestCase):
         self.assertEqual(action["launch"][0]["subagent_type"], "app-documenter")
 
 
-class WithTheDev(unittest.TestCase):
-    """Runs where the dev answers: the flow pick, chunks with a review stop each, agents' questions, the data tables."""
+class ShopRepo(unittest.TestCase):
+    """The fixture for runs in one repo with one app, `shop`."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="docgen-pipe-dev-"))
@@ -316,6 +313,10 @@ class WithTheDev(unittest.TestCase):
 
     def app_state(self):
         return json.loads((self.root / "docs/.docgen/apps/shop.json").read_text(encoding="utf-8"))
+
+
+class WithTheDev(ShopRepo):
+    """Runs where the dev answers: the flow pick, chunks with a review stop each, agents' questions, the data tables."""
 
     def test_pick_by_pattern_chunks_and_review_notes(self):
         agents = FakeAgents(flows=12, procedures=["PKG_PRODUCT.SYNC"])

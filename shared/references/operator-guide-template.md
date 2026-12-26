@@ -23,14 +23,13 @@ Audience: an operator who runs and monitors the app and wants to investigate an 
 
 The document title is the English "User Guide" (that's how it appears in GitLab and Docmost). Everything under it, headings included, stays in Bahasa Indonesia.
 
-Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked `docgen:render` are filled by `docs_tool.py render` from the facts file (`facts-schema.md`): write the facts, with their `id` text in this voice, and leave the markers empty. Diagrams as in `diagrams.md`: the same files as the dev guide.
+Anchors exactly as in conventions §3; a script writes the subtitles (§4). Tables and lists marked `docgen:render` are filled by `docs_tool.py render` from the facts file (`facts-schema.md`): write the facts, with their `id` text in this voice, and leave the markers empty. Diagrams as in `diagrams.md`: the same files as the dev guide.
 
 ```markdown
 # <App name>: User Guide
 
 <!-- docgen:section id="setup" -->
 ## 1. Setup
-> generated at `a1b2c3d` on `main`, 2026-11-16, run by Jane Doe
 
 <1 sampai 2 kalimat: fungsi aplikasi dan penggunanya.>
 
@@ -49,7 +48,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="how-it-works" -->
 ## 2. Cara Aplikasi Bekerja
-> …
 
 ### Komponen
 <structure diagram>
@@ -61,7 +59,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="app-flow" -->
 ## 3. Alur Aplikasi
-> …
 
 <!-- docgen:render id="flow-index" -->
 <!-- /docgen:render -->
@@ -70,19 +67,16 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="state-machine" -->
 ## Status dan Perubahannya          ← hanya jika app memakai fsm dan state machine ditemukan (state-machines.md §6)
-> …
 
 <status apa saja yang ada dan bagaimana satu status memicu status lain>
 
 <!-- docgen:section id="state-machine/payment-status" -->
 ### Status pembayaran (`payments.status`)
-> …
 
 <state diagram, tabel per status: artinya, pindah jika, jika tertahan periksa apa; cara mencari record yang tertahan>
 
 <!-- docgen:section id="data-flow" -->
 ## 4. Alur Data
-> …
 
 <data-flow diagram, lalu tabel yang dirender (facts `storage`):>
 
@@ -91,7 +85,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="troubleshooting" -->
 ## 5. Troubleshooting
-> …
 
 ### Lokasi log
 <di mana log ditulis, format, field penting, contoh perintah: `kubectl logs …`, `grep …`>
@@ -109,7 +102,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="log-index" -->
 ## 6. Indeks Pesan Log
-> …
 
 <Satu kalimat pengantar jika perlu. Tabel dirender dari facts `logs`: setiap pesan WARN ke atas dari flow yang didokumentasikan, ditambah pesan INFO yang menandai berhasil, dengan teks tetap persis seperti di kode.>
 
@@ -118,7 +110,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="alerts" -->
 ## 7. Alert dan Monitoring
-> …
 
 ### Metric
 <!-- docgen:render id="metrics" -->
@@ -132,7 +123,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="owners" -->
 ## 8. Pemilik dan Eskalasi
-> …
 
 <Dirender dari `docs_tool.py owners` (conventions §11).>
 
@@ -141,7 +131,6 @@ Anchors and subtitles exactly as in conventions §3–4. Tables and lists marked
 
 <!-- docgen:section id="data-guide" -->
 ## Panduan Ubah Data Manual          ← ditulis oleh data agent dan docs_tool.py data-assemble, bukan oleh app agent
-> generated at …
 
 <!-- docgen:render id="data-guide" -->
 <!-- /docgen:render -->

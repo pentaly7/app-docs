@@ -1,7 +1,7 @@
 ---
 name: generate
-description: Generate or refresh the Dev Guide (English) and User Guide (Bahasa Indonesia) for every app in the current git repository, or in every repository of a workspace folder (repos one or two folders below), writing to each repo's /docs. Fresh docs for undocumented apps, a drift update for documented ones, plugin upgrades only when the user accepts them, and resume after an interrupted run. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to draw auto-arranged diagrams with draw.io instead of Mermaid, "fsm" to detect and document state machines (remembered for later runs), and "max-apps N" to start at most N apps in this run.
-argument-hint: "[drawio] [fsm] [max-apps N]"
+description: Generate or refresh the Dev Guide (English) and User Guide (Bahasa Indonesia) for every app in the current git repository, or in every repository of a workspace folder (repos one or two folders below), writing to each repo's /docs. Fresh docs for undocumented apps, a drift update for documented ones, docs written again from zero with "restart", and resume after an interrupted run. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to draw auto-arranged diagrams with draw.io instead of Mermaid, "fsm" to detect and document state machines (remembered for later runs), "max-apps N" to start at most N apps in this run, and "restart" (with app ids for only some) to write documented apps again from zero.
+argument-hint: "[drawio] [fsm] [max-apps N] [restart [app,app]]"
 disable-model-invocation: true
 model: sonnet
 ---
@@ -18,7 +18,7 @@ This is the main command. It works out what each app needs, so running it again 
 | App left unfinished by an earlier run | Resume at the step it stopped |
 | App `done`, but its code changed since its sections' commits | Update the stale sections |
 | New app found in the repo | Fresh docs for it |
-| The plugin's template, diagram, story or humanizer rules are newer than the repo's | Ask first, with a token estimate. Yes → extend, regenerate, redraw, restory or re-humanize. No → only real drift is fixed |
+| `restart` in the arguments, or docs too old to update (before 2.10) | Ask first, with a token estimate. Yes → written again from zero; Docmost addresses, hand-written text, answers and flow choices are kept. No → they stay as they are |
 | An app with more than 10 flows | You pick which flows get a full section (the plugin's rule, all, or patterns such as `0200/*`), and can save the choice. The others get a short section or a row of the flow index. With many sections to write, you can work in chunks: one flow group at a time, each reviewed by an agent and then by you |
 | Every app | A data guide in the User Guide: the master and config tables you confirm, with SQL to add, change, delete and deactivate rows (added to documented apps without asking) |
 | An agent can't tell something from the code | It asks you at the next stop; your answers are kept in `docs/.docgen/answers/` |

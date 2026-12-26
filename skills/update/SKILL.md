@@ -16,4 +16,4 @@ The narrow version of `generate`: it never creates docs for apps or repos that a
 
 1. Read `<this skill's base directory>/../../shared/references/pipeline.md` §1–3, and nothing else from references.
 2. Run `PIPE start --command update` with the flags the arguments call for (pipeline §1).
-3. Act on each action as pipeline §2 says, until `done` or `stop`. The report lists stale sections fixed, apps already up to date stay out of it. A documented app without the data guide gets it in this run, without an upgrade question; you still confirm its tables.
+3. Act on each action as pipeline §2 says, until `done` or `stop`. The report lists stale sections fixed, apps already up to date stay out of it. A documented app without the data guide gets it in this run; you still confirm its tables.

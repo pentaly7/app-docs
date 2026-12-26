@@ -1,8 +1,8 @@
 # Dev guide template
 
-Audience: a developer who has never seen this app and must change it safely next week. Software-engineering English. Concise but complete: one fact per sentence, no filler ("This section describes…", "It is important to note…"), no marketing. Prefer tables and numbered steps over paragraphs. Every process gets a `path:line` reference, written as a GitLab permalink pinned to the section's commit (conventions §5). In this template `(…)` stands for that permalink: `<meta.web_url>/-/blob/<meta.sha>/<path>#L42-60`. Never leave `(…)` in a real doc.
+Audience: a developer who has never seen this app and must change it safely next week. Software-engineering English. Concise but complete: one fact per sentence, no filler ("This section describes…", "It is important to note…"), no marketing. Prefer tables and numbered steps over paragraphs. Every process gets a plain `path:line` reference (conventions §5); a script links it.
 
-Structure below. Keep the anchors and subtitles exactly as conventions §3–4 say; the example values are illustrative. Tables and lists marked `docgen:render` are filled by `docs_tool.py render` from the facts file (`facts-schema.md`): write the facts, leave the markers empty.
+Structure below. Keep the anchors exactly as conventions §3 says (a script writes the subtitles, §4); the example values are illustrative. Tables and lists marked `docgen:render` are filled by `docs_tool.py render` from the facts file (`facts-schema.md`): write the facts, leave the markers empty.
 
 ---
 
@@ -11,7 +11,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="overview" -->
 ## 1. What is this app
-> generated at `a1b2c3d` on `main`, 2026-11-15, run by Jane Doe
 
 <2–4 sentences: what business problem it solves, who/what calls it, what it calls.>
 
@@ -19,13 +18,12 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 |---|---|
 | Type | backend API / frontend / worker / CLI / library |
 | Language & framework | Go 1.22, Gin |
-| Entry point | [`cmd/server/main.go:14`](…) |
+| Entry point | `cmd/server/main.go:14` |
 | Talks to | PostgreSQL `payments`, Kafka `order.created`, PayGate API |
 | Called by | `checkout-web`, `order-service` |
 
 <!-- docgen:section id="structure" -->
 ## 2. How the app is structured
-> …
 
 <structure diagram (diagrams-app.md §6)>
 
@@ -34,7 +32,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="setup" -->
 ## 3. Setup
-> …
 
 ### Requirements
 <runtimes, services (DB, broker, cache) and versions, from build files / docker-compose>
@@ -51,7 +48,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="startup" -->
 ## 4. Startup
-> …
 
 <startup diagram (diagrams-app.md §6)>
 
@@ -59,7 +55,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="app-flow" -->
 ## 5. App flow
-> …
 
 <One or two sentences on how the flows group (modules/domains). The index of ALL flows is rendered:>
 <!-- docgen:render id="flow-index" -->
@@ -70,19 +65,16 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="state-machine" -->
 ## State machines          ← only when the app has fsm on and a machine was found (state-machines.md §6)
-> …
 
 <which machines exist, and how they drive each other: state-overview diagram when 2+>
 
 <!-- docgen:section id="state-machine/payment-status" -->
 ### Payment status (`payments.status`)
-> …
 
 <state diagram, transition table with path:line, initial / final / unreachable / dead-end states, Unverified marks for inferred names>
 
 <!-- docgen:section id="data-flow" -->
 ## 6. Data flow
-> …
 
 <Diagram of where data comes from, where it's stored and where it goes (DFD). Then the rendered table of every place data lives (facts `storage`: full field lists, flows, retention):>
 
@@ -93,7 +85,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 
 <!-- docgen:section id="dev-notes" -->
 ## 7. Dev notes
-> …
 
 ### Gotchas
 <!-- docgen:render id="notes:gotchas" -->
@@ -126,6 +117,6 @@ Structure below. Keep the anchors and subtitles exactly as conventions §3–4 s
 ## A good flow step vs. a weak one
 
 Weak: "The service handles the payment and saves it to the database."
-Good: "`PaymentService.Create` ([`internal/service/payment.go:30-55`](…)) inserts a `payments` row with status `PENDING` inside the same transaction that locks `orders.id`, so a retry with the same `order_id` returns the existing payment instead of creating a second one."
+Good: "`PaymentService.Create` (`internal/service/payment.go:30-55`) inserts a `payments` row with status `PENDING` inside the same transaction that locks `orders.id`, so a retry with the same `order_id` returns the existing payment instead of creating a second one."
 
 The good version names the code, says where it runs, what it writes, and the behavior a maintainer would otherwise trip over.

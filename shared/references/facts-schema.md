@@ -7,7 +7,7 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
 ## Rules
 
 - **Bilingual fields** are objects: `{"en": "…", "id": "…"}`. `en` is software-engineering English, `id` is semiformal Bahasa Indonesia (operator template voice: no slang, no Anda/kamu, no dashes). Fields marked *id only* are for the User Guide alone.
-- **Code references** are plain `"path:start-end"` strings. The renderer turns them into permalinks pinned to the section's commit. Never write URLs here.
+- **Code references** are plain `"path:start-end"` strings. The renderer turns them into GitLab links pinned to the section's commit. Never write URLs here.
 - **Names** (keys, tables, log messages, metrics) are written exactly as in the code, without backticks; the renderer adds them.
 - **On update, change only entries whose facts changed.** An unchanged entry keeps its `id` text, so nothing is translated twice.
 - The `id` text is polished by the humanizer at the end of the run, through `docs_tool.py facts-set`, like the User Guide's prose. Write it plainly; don't try to sound polished.

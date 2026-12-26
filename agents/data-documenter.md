@@ -53,7 +53,7 @@ Write `data.json` (`{"dialect": "…", "tables": [...]}`) in the folder your pro
 - `TOOL pan-check <that folder>`: nothing found.
 - Every table and column name you used appears in the code or a `.sql` file (grep each one). The validator fails a name it can't find.
 
-Then write `state.json` last (it tells the pipeline you finished): `{"sections": {"op:data-guide": {"sha", "branch", "date", "run_by", "files"}}}` from your meta, with generous `files`: the DDL, every file with the tables' queries or mappings, the cache and reload code.
+Then write `state.json` last (it tells the pipeline you finished): `{"files": [...]}`, generous: the DDL, every file with the tables' queries or mappings, the cache and reload code.
 
 ## Questions
 
