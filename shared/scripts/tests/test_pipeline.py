@@ -127,6 +127,12 @@ class FakeAgents:
 
     section_reviewer = goldfish_reviewer
 
+    def change_checker(self, repo, app, prompt):
+        """Every change matters."""
+        plan = json.loads((repo / prompt.split("Changes and sections: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
+        results = [{"section": s["section"], "changed": True, "reason": "a new check"} for s in plan["sections"]]
+        (repo / prompt.split("Write results to: ", 1)[1].splitlines()[0]).write_text(json.dumps({"results": results}), encoding="utf-8")
+
     def doc_fixer(self, repo, app, prompt):
         pass
 
@@ -220,9 +226,9 @@ class WholeRun(unittest.TestCase):
         agents.run = lambda task: (prompts.append(task["prompt"]), original(task))
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
         self.assertEqual(action["action"], "done", action)
-        self.assertEqual([k for k, _ in agents.calls][:2], ["app-documenter", "flow-documenter"])
-        self.assertIn("Mode: update", prompts[0])
-        self.assertIn('"stale_sections"', prompts[0])
+        self.assertEqual([k for k, _ in agents.calls][:3], ["change-checker", "app-documenter", "flow-documenter"])
+        self.assertIn("Mode: update", prompts[1])
+        self.assertIn('"stale_sections"', prompts[1])
         plan = next(p for p in prompts if "Sections to review" in p).split("diagram specs: ", 1)[1].splitlines()[0]
         self.assertEqual([s["section"] for s in json.loads((self.root / plan).read_text(encoding="utf-8"))["sections"]], ["op:data-guide"], "only what changed")
         self.assertIn("shop  ✅ update", action["say"])

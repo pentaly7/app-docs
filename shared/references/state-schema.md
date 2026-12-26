@@ -114,6 +114,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `flows[].kind`: `http` | `grpc` | `consumer` | `cron` | `cli` | `page` | `iso8583` | `other`.
 - `open_errors` (app state, top level): serious review findings that two corrections didn't solve: `id`, `section`, `docs` (`dev`, `op`), `text` (`en`, `id`), `evidence`, and for the data guide `no_sql` (the changes whose SQL isn't published). **Scripts own it** (`review_rules.py`). A review of the rewritten section replaces it; after a correction by hand, `docs_tool.py close-error` takes it away.
 - `flows[].effects`: what the flow does: any of `money`, `irreversible`, `external`, `write`, `logic`, or `[]` (conventions §9). Written by the app agent for every flow; a flow agent corrects it. Older docs have `external` (true or false) instead.
+- `flows[].entry_at`: `{entry, blob}`, written by scripts: the version of the file that the line in `entry` is about, so the entry is found again after the code moves. Agents write `entry` from the code as it is, and leave this alone.
 - `flows[].level`: `full` | `short` | `list`. **Scripts own it** (`flow_levels.py`): agents never write or change it. Older docs have `important` (true: full, false: list) until an update touches the app.
 - `flows[].same_as`: the id of the flow whose section documents this one, because it runs the same steps on other data (conventions §9).
 - `sections["…:app-flow/<id>"].level`, `.similar`: the level and the similar flows that the section was written for, recorded by the assembler. A section is written again when they no longer match.
@@ -125,6 +126,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - Section keys: `dev:<section-id>` or `op:<section-id>`, matching the anchors.
 - `blobs` / `blobs_at`: written by `docs_tool.py stamp`, never by agents. The git blob id of each file in `files` at the section's commit, so drift compares file contents and still works after a squash merge or rebase removes the commit.
 - `template_version` (app state, top level): the template this app's docs follow. Apps can differ during an upgrade; `state.json → template_version` is the lowest.
+- `checked`: `{path: blob id}`, written by the pipeline. The section was compared with these newer versions of its files, and is still right.
 - `files`: every repo-root-relative file whose change could make this section wrong. Drift detection depends on this list, so be generous. For `setup`, include the build files, config loader, `.env.example`, Dockerfile and CI files. `glossary` may be empty, since it's refreshed whenever any other section in the doc changes.
 - `diagram`: `drawio` | `mermaid` | `none`.
 - `fsm` / `state_machines`: see `state-machines.md` §7.

@@ -54,6 +54,7 @@ claude plugin install app-docs@app-docs
 | Your session (the orchestrator) for generate and update | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
 | app-documenter, flow-documenter, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
 | goldfish-reviewer | **Opus** | The quality check where an error costs money or data: full flows, the data guide, and every serious error once more after its fix. Keep it on Opus. |
+| change-checker | Sonnet | On an update: reads only the changed lines and says which sections are still right. |
 | section-reviewer | Sonnet | The same check for the other sections. A serious finding sends the section to Opus. |
 
 The skill setting switches the model for the run's turn. If the final report's "Main session model" line says Opus anyway, run `/model sonnet` before the next run.
@@ -135,6 +136,11 @@ generate/update (your session, on Sonnet) â†’ pipeline.py start / done / next â†
 
 **Code index (Go and Java).** Before the agents start, a script reads the syntax trees of the repo, in seconds and without a model. It lists the entry points (HTTP routes, sockets, message listeners, schedules, background threads, menus), what chooses the code for a message (a switch, an if-chain, a map, a config file, a database table), and the tables in SQL text. Each flow agent gets the exact line ranges that run for its flow, in call order, so agents search less and read ranges, not whole files. The index can miss calls made by reflection or injection, so agents still check the code. See it for your repo: `python3 shared/scripts/code_index.py show --repo <repo>`. Other languages work as before, without an index.
 
+**What an update rewrites.** A change in a file doesn't rewrite every section that depends on it:
+1. A script compares functions (Go and Java), without comments and formatting. A flow is touched only by the functions it can run or cites. Config, SQL and other languages are compared as whole files.
+2. A small agent reads only the changed lines and the sections they can touch, and decides if the text is still right. The report lists every section that stays, with the reason, so you can check the decision.
+3. Only sections with a real change are rewritten and reviewed. When no app-level section changed, the app agent doesn't run.
+
 **Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning (in Docmost too), and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the guide or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
 
 Each agent gets a reading list made for its mode (story and redraw agents skip the writing templates, Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
@@ -178,6 +184,13 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 ## Upgrading
 
 Upgrades are opt-in. When the plugin's rules are newer than the ones a repo's docs were written with, `generate`/`update` show what would be redone and a rough token estimate, and ask. "Not now" keeps the repo's versions: only real drift is fixed, the validator doesn't ask for newer sections, and you're asked again next run. Mechanical changes (titles, subtitles, links, page keys) are applied by `docs_tool.py migrate` without asking, because they cost nothing and the new conventions depend on them.
+
+### From 3.6.0 (to 3.7.0)
+
+Nothing is redone, and existing docs need no new run.
+- **Smaller updates:** see "What an update rewrites". Go and Java repos need the code parser for the first step (`setup_check.py install`); without it, whole files are compared, and the second step still works.
+- **Moved code:** a flow's entry is found again when lines above it were added or removed.
+- **New entry points** in new files are found, also when no documented file changed (Go and Java).
 
 ### From 3.5.0 (to 3.6.0)
 

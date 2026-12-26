@@ -122,7 +122,8 @@ class CodeIndex:
         for function in self._functions:
             if ":" in function.owner:
                 self._go_methods.setdefault(function.owner, set()).add(function.name)
-        self._edges = {id(f): self._find_edges(f) for f in self._functions}
+        self._called = {id(f): self._find_called(f) for f in self._functions}
+        self._edges = {key: [e for e in called if e[1].calls or e[1].sql or e[1].end - e[1].start > 3] for key, called in self._called.items()}
         callers = {}
         for function in self._functions:
             for _, target, _ in self._edges[id(function)]:
@@ -235,12 +236,12 @@ class CodeIndex:
 
     # ------------------------------------------------------------ calls
 
-    def _find_edges(self, function):
+    def _find_called(self, function):
         """[(line, called function, "" | "one of")] in source order."""
         out = []
         for call in function.calls:
             for target, how in self._targets(call, function):
-                if target is not function and (target.calls or target.sql or target.end - target.start > 3) and not self._is_abstract(target):
+                if target is not function and not self._is_abstract(target):
                     out.append((call.line, target, how))
             if call.name != "table":
                 for handed in self._runs(call, function):
@@ -484,6 +485,17 @@ class CodeIndex:
         """The innermost function around a line, or None."""
         return max((f for f in self._functions if f.file == path and f.start <= line <= f.end), key=lambda f: f.start, default=None)
 
+    @staticmethod
+    def _range_at(function, line):
+        """The lines that an entry stands for: the smallest branch or inline function around it, else the whole function."""
+        start, end = function.start, function.end
+        branches = [(b.start, b.end) for s in function.selections for b in s.branches]
+        branches += [(v.start, v.end) for c in function.calls for v in c.functions if not v.name]
+        for low, high in branches:
+            if low <= line <= high and high - low < end - start:
+                start, end = low, high
+        return start, end
+
     def trace(self, path, line):
         """The code that runs from an entry, or None when no function is there:
         {"start": place, "steps": [{place, function, depth, how}], "helpers": [place], "choices": [...], "more": count}.
@@ -491,12 +503,7 @@ class CodeIndex:
         function = self._function_at(path, line)
         if function is None:
             return None
-        start, end = function.start, function.end
-        branches = [(b.start, b.end) for s in function.selections for b in s.branches]
-        branches += [(v.start, v.end) for c in function.calls for v in c.functions if not v.name]
-        for low, high in branches:
-            if low <= line <= high and high - low < end - start:
-                start, end = low, high
+        start, end = self._range_at(function, line)
         steps, helpers, choices, more = self._reach(function, start, end)
 
         def place(target):
@@ -504,6 +511,21 @@ class CodeIndex:
         return {"start": "%s:%d-%d" % (path, start, end), "in_function": "%s %s" % (place(function), function.title),
                 "steps": [{"code": place(target), "function": target.title, "depth": depth, **({"how": how} if how else {})} for target, depth, how in steps],
                 "helpers": ["%s %s" % (place(target), target.title) for target in helpers], "choices": choices, "more": more}
+
+    def reached(self, path, line):
+        """Every function that can run from an entry, as {(file, first line)}, or None when no function is there. Unlike
+        `trace`, without limits: shared helpers and what they call, every possible target, and one-line functions."""
+        function = self._function_at(path, line)
+        if function is None:
+            return None
+        start, end = self._range_at(function, line)
+        seen, todo = {id(function): function}, [t for number, t, _ in self._called[id(function)] if start <= number <= end]
+        while todo:
+            target = todo.pop()
+            if id(target) not in seen:
+                seen[id(target)] = target
+                todo += [t for _, t, _ in self._called[id(target)]]
+        return {(f.file, f.start) for f in seen.values()}
 
     def _reach(self, function, start, end):
         """What runs from these lines of a function: ([(function, depth, how)] in call order, [shared helper], [choice], count left out)."""

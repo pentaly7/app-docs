@@ -204,7 +204,8 @@ def render_block(block_id, facts, ctx, section):
             if f.get("status") == "removed":
                 continue
             d = details.get(f["id"], {})
-            third = ctx.ref(f.get("entry"), section) if dev else t(d.get("check"))
+            own = "app-flow/%s" % f["id"]
+            third = ctx.ref(f.get("entry"), own if "dev:" + own in ctx.app_state.get("sections", {}) else section) if dev else t(d.get("check"))
             lead = flow_levels.lead_id(f, ctx.app_state["flows"])
             same = ("Same steps as %s." if dev else "Langkahnya sama dengan %s.") % _code(labels[lead]) if lead != f["id"] else ""
             rows.append([_code(f.get("label")), " ".join(x for x in (t(d.get("purpose")), same) if x), third])

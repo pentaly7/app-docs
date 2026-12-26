@@ -76,7 +76,7 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 | Job | When | Steps |
 |---|---|---|
 | `fresh` | new app | app (`app`) → pick → per chunk: flows (`flow`) or data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
-| `update` | drift, or FSM newly enabled | app (`update`) → pick → per chunk: flows (stale or new ones, and ones whose level changed) or data (when its section is stale) → … as fresh |
+| `update` | drift, or FSM newly enabled | check → app (`update`, only when an app-level section or the list of flows is stale) → pick → per chunk: flows (stale or new ones, and ones whose level changed) or data (when its section is stale) → … as fresh |
 | `regenerate` | template upgrade with no step path, split forced, or a 2.x app restarted | as update, with "Template changed: yes", every flow with a section, and the data chunk |
 | `data` | a documented app at template 4: the data-guide section, added **without asking** | data → assemble → review → fix → recheck → devreview → devfix → humanize → finish |
 | `extend` | accepted upgrade | app (`extend`) → assemble → review → fix → recheck → humanize → finish |
@@ -98,6 +98,11 @@ Template jobs come first, then update, data, redraw, restory, rehumanize. When e
 **Data.** The data agent lists the tables the app uses and the stored procedures it calls (`.work/data-<app>-tables.json`); the dev confirms the master and config tables and gives procedure sources or continues without; the agent writes `.work/data/<app>/`; `data-assemble` masks card numbers, merges `data` into the facts, places the section and sets the app's template to 5. No tables → no writer, a section that says so.
 
 **Scope.** Before each job the script hashes every section's text. Review and humanizer scope is the sections whose text the job changed (the whole guide for `fresh`, `regenerate` and `rehumanize`). An empty scope skips review, fix and humanizer.
+
+**What an update rewrites.** Three filters, the cheapest first:
+1. `drift` (`code_change.py`, no model). A file in a section's `files` changed: for Go and Java it compares functions, without comments, formatting and imports, against the version the section was written for (git blobs). A flow is touched by a change in a function that it can reach (`CodeIndex.reached`) or that its section cites, by code outside functions, and by a deleted function. An app-level section is touched by any function of its files. Other files are compared as a whole. Changed code that no flow reaches goes to `app-flow`, the list of flows. New entry points in added files, and flows whose entry is gone, make `app-flow` stale without a check, so the app agent runs.
+2. The `check` step: change-checker (Sonnet) reads only the diffs and those sections, and says which are still right, with a reason (in the report). For these the script records `checked` (the file versions they are right for), so the same change isn't checked again. No answer, or more than 400 changed lines, means a rewrite.
+3. Only the rest is rewritten and reviewed.
 
 **Review.** `review_rules.py` gives each section to a reviewer: full flows and the data guide to goldfish-reviewer (Opus), the rest to section-reviewer (Sonnet), at most 20 sections each. A User Guide section whose Dev Guide twin is reviewed is left out. Each reviewer gets a plan (`.work/review/<app>/`) with the lines of its sections, the code behind each flow and the diagram specs. Sections where Sonnet has a `high` finding go to Opus once more, and its findings replace Sonnet's high ones.
 

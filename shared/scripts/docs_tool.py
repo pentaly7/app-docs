@@ -475,6 +475,74 @@ def _blob_ids(repo, sha, paths):
     return out
 
 
+def blob_at(repo, sha, path):
+    """The blob id of a file at a commit, or None."""
+    return _blob_ids(repo, sha, [path])[path] if sha else None
+
+
+def file_text(repo, path, blob):
+    """The text of a blob, or with None of the file as it is now. None when it doesn't exist (in this clone)."""
+    if blob is None:
+        file = Path(repo) / path
+        return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else None
+    proc = host.run(["git", "-C", str(repo), "cat-file", "blob", blob])
+    return proc.stdout if proc.returncode == 0 else None
+
+
+# ---------------------------------------------------------------- a flow's entry after the code moved
+
+ENTRY_RE = re.compile(r"^(.+?):(\d+)(?:-(\d+))?$")
+
+
+def entry_blob(repo, app_state, flow, path):
+    """The version of the file that the line in a flow's `entry` is about, as a blob id, or None."""
+    known = flow.get("entry_at") or {}
+    if known.get("entry") == flow.get("entry"):
+        return known.get("blob")
+    sections = app_state.get("sections", {})
+    section = sections.get("dev:app-flow/%s" % flow["id"]) or sections.get("dev:app-flow") or {}
+    return (section.get("blobs") or {}).get(path) or blob_at(repo, section.get("sha"), path)
+
+
+def entries_now(repo, app_state, flow):
+    """A flow's `entry` as lines of the code as it is now, best guess first. Two when docs from before 3.7.0 don't tell
+    which version of the file the line is about."""
+    import code_change
+    found = ENTRY_RE.match(flow.get("entry") or "")
+    if not found:
+        return []
+    path, start, end = found.group(1), int(found.group(2)), found.group(3)
+    old, new = file_text(repo, path, entry_blob(repo, app_state, flow, path) or "-"), file_text(repo, path, None)
+    if old is None or new is None or old == new:
+        return [flow["entry"]]
+    line = code_change.moved_line(old, new, start)
+    moved = "%s:%d%s" % (path, line, "-%d" % max(line, code_change.moved_line(old, new, int(end))) if end else "")
+    return [moved] if flow.get("entry_at", {}).get("entry") == flow["entry"] or moved == flow["entry"] else [moved, flow["entry"]]
+
+
+def pin_entries(repo, app_state, working, move=()):
+    """Record which version of its file each flow's `entry` is about (`entry_at`), so the line can be found again after
+    the code moves. `move`: ids of flows whose entry is changed to where the line is now."""
+    head = git(repo, "rev-parse", "HEAD").strip()
+    for flow in flow_levels.active(app_state.get("flows", [])):
+        found = ENTRY_RE.match(flow.get("entry") or "")
+        if not found:
+            continue
+        path, known = found.group(1), flow.get("entry_at")
+        if flow["id"] in move:
+            flow["entry"], blob = entries_now(repo, app_state, flow)[0], blob_at(repo, head, path)
+        elif known is None:
+            blob = entry_blob(repo, app_state, flow, path) or blob_at(repo, head, path)
+        elif known.get("entry") != flow["entry"]:           # an agent wrote it, from the code as it is now
+            blob = blob_at(repo, head, path)
+        else:
+            continue
+        if path in working or blob is None:
+            flow.pop("entry_at", None)
+        else:
+            flow["entry_at"] = {"entry": flow["entry"], "blob": blob}
+
+
 DIRTY_MARK = " + uncommitted changes"
 
 
@@ -494,7 +562,9 @@ def _stamp(repo, app_state):
             continue
         section["blobs"] = _blob_ids(repo, sha, section.get("files", []))
         section["blobs_at"] = sha
+        section.pop("checked", None)            # it was about the version before this one
         stamped += 1
+    pin_entries(repo, app_state, working)
     for kind, doc_key in (("dev", "dev"), ("op", "operator")):
         for path in _doc_files(Path(repo), app_state.get("docs", {}).get(doc_key, "")):
             doc = Doc(path, Path(repo))
@@ -524,6 +594,42 @@ def cmd_stamp(args):
     stamped = _stamp(args.repo, app_state)
     save_json(args.app_state, app_state)
     emit({"stamped": stamped})
+
+
+def _changes_to_check(repo, app_state, stale, direct, modified, file_reasons, added):
+    """Sort the sections whose files were modified: nothing that they use changed → they stay out of `stale`; the change
+    is certain to matter → `stale`; else `stale` too, and returned as {section id: [{path, what, diff}]}, for an agent
+    that reads the change. `direct`: section ids that are stale for another reason."""
+    import code_change
+    if not (modified or direct or added):
+        return {}
+    sections = app_state.get("sections", {})
+    found = code_change.SectionChanges(repo, app_state)
+
+    def mark(sid, reasons):
+        for key in ("dev:" + sid, "op:" + sid):
+            if key in sections and sections[key].get("status") != "removed":
+                stale[key] = sorted(set(stale.get(key, []) + reasons + file_reasons.get(key, [])))
+    entries = found.new_entries(added)
+    if entries:
+        direct.add("app-flow")
+        mark("app-flow", ["new entry point %s" % e for e in entries])
+    for flow in flow_levels.active(app_state.get("flows", [])):
+        if found.is_gone(flow):                 # the app agent marks it as removed, or finds its new name
+            direct |= {"app-flow", "app-flow/%s" % flow["id"]}
+            mark("app-flow", ["the entry of flow %s is gone (%s)" % (flow["id"], flow["entry"])])
+            mark("app-flow/%s" % flow["id"], ["its entry is gone (%s)" % flow["entry"]])
+    out = {}
+    changes = found.of(modified)
+    for sid in direct:
+        mark(sid, [])
+    for sid, changed in changes.items():
+        if sid in direct or not any(k + sid in sections for k in ("dev:", "op:")):
+            continue
+        mark(sid, ["%s: %s" % (c.path, c.what) for c in changed])
+        if sum(c.diff.count("\n") + 1 for c in changed) <= code_change.BIG_CHANGE and not any(c.diff == code_change.NO_OLD_VERSION for c in changed):
+            out[sid] = [c._asdict() for c in changed]
+    return out
 
 
 def cmd_drift(args):
@@ -556,6 +662,7 @@ def cmd_drift(args):
             continue
         app_state = load_json(app_file)
         stale, renamed, deleted, added = {}, {}, set(), set()
+        direct, modified, checked_reasons = set(), {}, {}
         for key, section in sorted(app_state.get("sections", {}).items()):
             if section.get("status") == "removed":
                 continue
@@ -566,40 +673,50 @@ def cmd_drift(args):
                 except RuntimeError:
                     diff_cache[sha] = None
             diff = diff_cache[sha]
-            reasons = []
+            reasons, changed_files = [], {}
+            known = dict(section.get("blobs") or {}, **section.get("checked", {}))
             if section.get("dirty"):
                 reasons.append("generated from uncommitted changes")
             if diff is None and section.get("blobs"):
                 head = _blob_ids(repo, "HEAD", list(section["blobs"]))
-                for path, blob in sorted(section["blobs"].items()):
-                    if head.get(path) != blob:
-                        reasons.append("%s %s" % ("deleted" if head.get(path) is None else "modified", path))
-                        if head.get(path) is None:
-                            deleted.add(path)
-                reasons += ["uncommitted change in %s" % p for p in section.get("files", []) if p in working]
+                for path in sorted(section["blobs"]):
+                    if head.get(path) is None and known[path] is not None:
+                        reasons.append("deleted %s" % path)
+                        deleted.add(path)
+                    elif head.get(path) != known[path]:
+                        changed_files[path] = "modified %s" % path
             elif diff is None:
                 reasons.append("commit %s not found (rebased or squashed)" % sha[:7])
             else:
                 for path in section.get("files", []):
-                    if path in diff:
+                    if path in diff and diff[path][0] == "M":
+                        if path not in section.get("checked", {}) or section["checked"][path] != blob_at(repo, "HEAD", path):
+                            changed_files[path] = "modified %s" % path
+                    elif path in diff:
                         status, new = diff[path]
-                        reasons.append("%s %s" % ({"M": "modified", "D": "deleted", "R": "renamed", "A": "added"}.get(status, status), path))
+                        reasons.append("%s %s" % ({"D": "deleted", "R": "renamed", "A": "added"}.get(status, status), path))
                         if status == "R":
                             renamed[path] = new
                         if status == "D":
                             deleted.add(path)
-                for path in section.get("files", []):
-                    if path in working:
-                        reasons.append("uncommitted change in %s" % path)
                 root = app_state.get("root", ".").rstrip("/")
                 for path, (status, new) in diff.items():
                     if status == "A" and (root == "." or new.startswith(root + "/")):
                         added.add(new)
+            changed_files.update({p: "uncommitted change in %s" % p for p in section.get("files", []) if p in working})
+            sid = key.split(":", 1)[1]
             if reasons:
+                direct.add(sid)
                 stale[key] = sorted(set(reasons))
+            if changed_files:
+                checked_reasons[key] = sorted(changed_files.values())
+                for path in changed_files:
+                    modified.setdefault(sid, {}).setdefault(path, known.get(path) or blob_at(repo, sha, path) or "-")
+        to_check = _changes_to_check(repo, app_state, stale, direct, modified, checked_reasons, added)
         result["apps"][app_id] = {
             "up_to_date": not stale,
             "stale_sections": stale,
+            "to_check": to_check,
             "renamed": renamed,
             "deleted": sorted(deleted),
             "added_files": sorted(added)[:200],
@@ -1552,6 +1669,11 @@ def _code_behind(index, entry):
     return index.trace(match.group(1), int(match.group(2))) if index and match else None
 
 
+def code_of(repo, index, app_state, flow):
+    """The same for a flow, also when its code moved since its entry was written."""
+    return _code_behind(index, next(iter(entries_now(repo, app_state, flow)), None))
+
+
 def cmd_briefs(args):
     """One brief per flow group (the app agent groups flows that share most of their code), so one agent
     reads a shared core once. A flow's brief also holds the similar flows its section covers. Derived from the app state and facts; the orchestrator never writes them."""
@@ -1577,8 +1699,8 @@ def cmd_briefs(args):
         brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
                  "spec_dir": _specs(repo, app_id).relative_to(repo).as_posix(),
                  "flows": [{"flow": f, "level": flow_levels.level(f), "numbers": numbering[f["id"]],
-                            "code": _code_behind(index, f.get("entry")),
-                            "similar": [{"flow": s["id"], "label": s.get("label"), "code": _code_behind(index, s.get("entry"))}
+                            "code": code_of(repo, index, app_state, f),
+                            "similar": [{"flow": s["id"], "label": s.get("label"), "code": code_of(repo, index, app_state, s)}
                                         for s in flow_levels.similar(f, app_state["flows"])],
                             "subflows_owned": f.get("subflows_owned", []),
                             "subflows_used": {sub: owned.get(sub) for sub in f.get("subflows_used", [])},
@@ -1955,34 +2077,46 @@ def cmd_close_error(args):
     emit({"closed": args.ids, "open": [e["id"] for e in app_state["open_errors"]]})
 
 
+def guide_docs(repo, app_state, kind):
+    """The files of the "dev" or "op" guide of an app."""
+    target = app_state.get("docs", {}).get("dev" if kind == "dev" else "operator")
+    return [Doc(p, Path(repo).resolve()) for p in _doc_files(Path(repo).resolve(), target)] if target else []
+
+
+def section_place(docs, sid):
+    """{"file", "lines"} and the text of a section in these guide files, or (None, None)."""
+    for doc in docs:
+        text = doc.section_text(sid)
+        if text is not None:
+            start = next(i for i, s in doc.anchors if s == sid) + 1
+            return {"file": doc.rel, "lines": "%d-%d" % (start, start + text.count("\n"))}, text
+    return None, None
+
+
 def review_sections(repo, app_state, keys):
     """What a reviewer needs to find these sections and their code without searching: [{section, file, lines, files,
     specs}], and for a flow its level, its similar flows and the code behind its entry."""
     repo = Path(repo).resolve()
     index = _code_index(repo)
     flows = {f["id"]: f for f in app_state.get("flows", [])}
-    docs = {"dev": [Doc(p, repo) for p in _doc_files(repo, app_state["docs"]["dev"])], "op": [Doc(p, repo) for p in _doc_files(repo, app_state["docs"]["operator"])]}
+    docs = {kind: guide_docs(repo, app_state, kind) for kind in ("dev", "op")}
     out = []
     for key in keys:
         kind, sid = key.split(":", 1)
-        for doc in docs[kind]:
-            text = doc.section_text(sid)
-            if text is None:
-                continue
-            start = next(i for i, s in doc.anchors if s == sid) + 1
-            item = {"section": key, "file": doc.rel, "lines": "%d-%d" % (start, start + text.count("\n")),
-                    "files": app_state.get("sections", {}).get(key, {}).get("files", [])}
-            diagrams = [Path(image).name[:-len(".drawio.svg")] for image in IMAGE_RE.findall(text)]
-            if diagrams:
-                specs = {name: _specs(repo, app_state["app_id"]) / (name + ".json") for name in diagrams}
-                item["specs"] = [(spec if spec.exists() else repo / DOCS_DIR / app_state["app_id"] / "diagrams" / (name + ".drawio.svg")).relative_to(repo).as_posix()
-                                 for name, spec in specs.items()]
-            flow = flows.get(sid.split("/", 1)[1]) if sid.startswith("app-flow/") else None
-            if flow:
-                item.update(level=flow_levels.level(flow), effects=flow.get("effects"), code=_code_behind(index, flow.get("entry")),
-                            similar=[{"flow": s["id"], "code": _code_behind(index, s.get("entry"))} for s in flow_levels.similar(flow, app_state["flows"])])
-            out.append(item)
-            break
+        place, text = section_place(docs[kind], sid)
+        if place is None:
+            continue
+        item = dict(place, section=key, files=app_state.get("sections", {}).get(key, {}).get("files", []))
+        diagrams = [Path(image).name[:-len(".drawio.svg")] for image in IMAGE_RE.findall(text)]
+        if diagrams:
+            specs = {name: _specs(repo, app_state["app_id"]) / (name + ".json") for name in diagrams}
+            item["specs"] = [(spec if spec.exists() else repo / DOCS_DIR / app_state["app_id"] / "diagrams" / (name + ".drawio.svg")).relative_to(repo).as_posix()
+                             for name, spec in specs.items()]
+        flow = flows.get(sid.split("/", 1)[1]) if sid.startswith("app-flow/") else None
+        if flow:
+            item.update(level=flow_levels.level(flow), effects=flow.get("effects"), code=code_of(repo, index, app_state, flow),
+                        similar=[{"flow": s["id"], "code": code_of(repo, index, app_state, s)} for s in flow_levels.similar(flow, app_state["flows"])])
+        out.append(item)
     return out
 
 

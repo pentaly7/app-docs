@@ -76,8 +76,8 @@ Read the dev's earlier answers ("Dev answers" in your prompt) and use them as fa
 
 ## Mode: update
 
-Your prompt has this app's drift. You handle **app-level** sections; stale flow sections go to flow agents.
-1. Re-detect flows (step 1, flows only) and compare with `flows` in the app state: a new flow → add it (facts `flows` entry, `effects`, `group`, `same_as` when an existing flow runs the same steps); a script gives it a level and starts its flow agent. Leave the `level` of every flow as it is. The flow that others name in `same_as` is gone → give them another lead. A flow gone from the code → `status: "removed"` and `removed_in`, the Removed mark in both guides; keep its section. Renamed file → update paths in references and `files`.
+Your prompt has this app's drift, and a file with the code changes per section (`sections[].changes` → `changes[].diff`): read those first, they say where to look. You handle **app-level** sections; stale flow sections go to flow agents.
+1. Only when `app-flow` is stale (its reasons name new or missing entry points): re-detect flows (step 1, flows only) and compare with `flows` in the app state: a new flow → add it (facts `flows` entry, `effects`, `group`, `same_as` when an existing flow runs the same steps); a script gives it a level and starts its flow agent. Leave the `level` of every flow as it is. The flow that others name in `same_as` is gone → give them another lead. A flow gone from the code → `status: "removed"` and `removed_in`, the Removed mark in both guides; keep its section. Renamed file → update paths in references and `files`.
 2. Re-check each stale app-level section against the current code; rewrite only what changed. Update its subtitle, the commit in its code links, and its state entry (sha, dirty, branch, date, run_by, files). **Don't touch sections that aren't stale.**
 3. Change only the facts entries whose facts changed. Unchanged entries keep their Indonesian text.
 4. App-level diagrams of stale sections: redraw them as in app mode. Mixed docs: diagrams §10.

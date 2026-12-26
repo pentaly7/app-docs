@@ -44,12 +44,12 @@ RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
 # Steps of each job. "app" and "flows" (and "redraw", both at once) are agent steps; "data", "review", "fix",
-# "recheck", "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
+# "check", "recheck", "devfix" and "humanize" have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are
 # script only. In a job with chunks, "flows" (or "data") to "devfix" runs once per chunk (pipeline §5).
 FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
     "fresh": FLOW_JOB,
-    "update": FLOW_JOB,
+    "update": ["check"] + FLOW_JOB,
     "regenerate": FLOW_JOB,
     "data": ["data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"],
     "extend": ["app", "assemble", "review", "fix", "recheck", "humanize", "finish"],
@@ -674,7 +674,11 @@ def app_prompt(repo, app_id, job, run):
              "Other apps (cross-app links, conventions §12):\n%s" % other_apps(repo, app_id, run)]
     if mode == "update":
         drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
+        drift.pop("to_check", None)
+        if job["name"] == "update":             # the check already sorted out what needs no change
+            drift["stale_sections"] = {k: v for k, v in drift.get("stale_sections", {}).items() if k in job.get("stale", [])}
         lines.append("Drift: %s" % json.dumps(drift, ensure_ascii=False))
+        lines += changes_line(repo, app_id, job)
         lines.append("Template changed: %s   FSM newly enabled: %s" % ("yes" if job["name"] == "regenerate" else "no", "yes" if job.get("fsm_new") else "no"))
     if mode in ("app", "update"):
         lines.append(index_line(repo, app_id, app.get("root")))
@@ -687,6 +691,16 @@ def app_prompt(repo, app_id, job, run):
     lines.append("Questions for the dev: %s" % (WORK / "questions" / app_id / "app.json").as_posix())
     lines.append("Write: per your mode. Return a summary of 10 lines or fewer.")
     return "\n".join(lines)
+
+
+def changes_line(repo, app_id, job):
+    """The prompt line that points a writing agent at the code changes since its sections were written."""
+    plan = check_file(repo, app_id, "plan")
+    return ["Code changes since these sections were written (`changes` per section): %s" % rel(repo, plan)] if job["name"] == "update" and plan.exists() else []
+
+
+def check_prompt(repo, app_id, plan, out):
+    return "\n".join(locations(repo) + ["App: %s" % app_id, "Changes and sections: %s" % rel(repo, plan), "Write results to: %s" % rel(repo, out)])
 
 
 def index_line(repo, app_id, root):
@@ -714,7 +728,8 @@ def flow_prompt(repo, made, mode, run, fsm):
     questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
     return "\n".join([header(repo, run), "Mode: %s" % mode, "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
                       "Questions for the dev: %s" % questions.as_posix(),
-                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm, made["short_only"]))])
+                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", mode, run, fsm, made["short_only"]))]
+                     + changes_line(repo, Path(brief).parent.name, load_state(repo)["apps"][Path(brief).parent.name]["job"]))
 
 
 def review_prompt(repo, app_id, keys, out, doubts=None):
@@ -972,6 +987,84 @@ def scope(repo, app_id, job):
 
 
 # Each step handler returns "next" (step finished), "wait" (an agent task is queued or running) or "failed".
+
+def check_file(repo, app_id, name):
+    return in_work(repo, "check", app_id, "%s.json" % name)
+
+
+def step_check(run, repo, app_id, job):
+    """Before an update rewrites anything: a small agent reads the changed lines of the sections that the script can't
+    decide, and says which ones are still right. Those stay as they are, also in later runs. Then only the steps that the
+    rest needs: no app agent when only flow sections changed, nothing at all when no section did."""
+    ensure_job_start(run, repo, app_id)
+    plan, out = check_file(repo, app_id, "plan"), check_file(repo, app_id, "results")
+    tasks = step_tasks(run, repo, app_id, "check")
+    if any(t["status"] in ("queued", "running") for t in tasks):
+        return "wait"
+    if not tasks:
+        for path in (plan, out):
+            path.unlink(missing_ok=True)
+        drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
+        to_check = drift.get("to_check") or {}
+        job["stale"] = sorted(k for k in drift.get("stale_sections", {}) if k.split(":", 1)[1] not in to_check)
+        set_app(repo, app_id, job=job)
+        if to_check:
+            app_state = dt.load_json(app_file(repo, app_id))
+            docs = {kind: dt.guide_docs(repo, app_state, kind) for kind in ("dev", "op")}
+            entries = {"app-flow/%s" % f["id"]: dt.entries_now(repo, app_state, f)[:1] for f in app_state.get("flows", [])}
+            changes, sections = [], []
+            for sid, found in sorted(to_check.items()):
+                for change in found:
+                    if change not in changes:
+                        changes.append(change)
+                place = dt.section_place(docs["dev"], sid)[0] or dt.section_place(docs["op"], sid)[0]
+                sections.append(dict(place or {}, section=sid, changes=["C%d" % (changes.index(c) + 1) for c in found],
+                                     **({"entry": entries[sid][0]} if entries.get(sid) else {})))
+            dt.save_json(plan, {"changes": [dict(c, id="C%d" % n) for n, c in enumerate(changes, 1)], "sections": sections})
+            add_task(run, repo, app_id, "change-checker", check_prompt(repo, app_id, plan, out), "check", job_seq=task_seq(repo, app_id), out=str(out),
+                     description="%s: check %d changes against %d sections" % (app_id, len(changes), len(sections)))
+            return "wait"
+    apply_check(run, repo, app_id, job, plan, read_result(out, "results"))
+    job = load_state(repo)["apps"][app_id]["job"]
+    sections = {k.split(":", 1)[1] for k in job["stale"]}
+    if any(not s.startswith("app-flow/") and s != dt.DATA_SECTION for s in sections) or job.get("fsm_new"):
+        return "next"
+    waits = pick_waits(repo, load_state(repo)["apps"][app_id], app_id)
+    set_app(repo, app_id, step="pick" if sections or waits else "finish")
+    return "again"
+
+
+def apply_check(run, repo, app_id, job, plan, results):
+    """Add the sections that need a rewrite to the job, and remember for the others up to which version of the code they
+    are right. A section without a result needs a rewrite."""
+    planned = dt.load_json(plan) if plan.exists() else {"changes": [], "sections": []}
+    told = {r.get("section"): r for r in results or []}
+    if planned["sections"] and results is None:
+        add_problem(run, repo, app_id, "the change check wrote no results: every section that a change can touch is written again")
+    app_state = dt.load_json(app_file(repo, app_id))
+    known = app_state.get("sections", {})
+    working = set(dt.changed_paths_outside_docs(repo))
+    paths = {c["id"]: c["path"] for c in planned["changes"]}
+    stale = {k.split(":", 1)[1] for k in job["stale"]}
+    report = []
+    for section in planned["sections"]:
+        result = told.get(section["section"], {})
+        same = result.get("changed") is False
+        report.append({"section": section["section"], "changed": not same, "reason": result.get("reason") or "no answer from the check"})
+        if not same:
+            stale |= {section["section"]} | set(result.get("also") or [])
+            continue
+        for key in ("dev:" + section["section"], "op:" + section["section"]):
+            for path in {paths[c] for c in section["changes"]} - working:
+                if path in known.get(key, {}).get("files", []):
+                    known[key].setdefault("checked", {})[path] = dt.blob_at(repo, "HEAD", path)
+    job["stale"] = sorted(k for k in known if k.split(":", 1)[1] in stale and known[k].get("status") != "removed")
+    dt.pin_entries(repo, app_state, working)
+    dt.pin_entries(repo, app_state, working, move=[s.split("/", 1)[1] for s in stale if s.startswith("app-flow/")])
+    dt.save_json(app_file(repo, app_id), app_state)
+    set_app(repo, app_id, job=job)
+    report_of(run, repo, app_id)["check"] = report
+
 
 def step_app(run, repo, app_id, job):
     ensure_job_start(run, repo, app_id)
@@ -1614,7 +1707,7 @@ def step_devfix(run, repo, app_id, job):
 
 
 STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, "redraw": step_redraw,
-                 "assemble": step_assemble, "review": step_review, "fix": step_fix, "recheck": step_recheck, "devreview": step_devreview,
+                 "assemble": step_assemble, "review": step_review, "fix": step_fix, "recheck": step_recheck, "check": step_check, "devreview": step_devreview,
                  "devfix": step_devfix, "humanize": step_humanize, "finish": step_finish}
 
 
@@ -1783,6 +1876,10 @@ def report_text(run, spend):
             if r.get("validator"):
                 row.append("  Validator: %d failures" % len(r["validator"]))
                 row += ["    - %s" % v for v in r["validator"][:5]]
+            if r.get("check"):
+                same = [c for c in r["check"] if not c["changed"]]
+                row.append("  Code changes: %d sections checked, %d still right%s" % (len(r["check"]), len(same), ":" if same else ""))
+                row += ["  - `%s` stays: %s" % (c["section"], c["reason"]) for c in same[:15]] + (["  - … %d more" % (len(same) - 15)] if len(same) > 15 else [])
             if r.get("review"):
                 row.append("  Review: %d findings %s" % (r["review"]["findings"], json.dumps(r["review"]["by_severity"])))
             errors = app_state.get("open_errors", [])
