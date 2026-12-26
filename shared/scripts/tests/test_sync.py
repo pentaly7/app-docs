@@ -62,7 +62,7 @@ class FakeDocmost(http.server.BaseHTTPRequestHandler):
     def nodes(markdown):
         out = []
         for line in markdown.splitlines():
-            image = re.match(r"!\[[^\]]*\]\((.+)\)", line)
+            image = re.match(r'<img src="([^"]+)"', line)
             if image:
                 out.append({"type": "image", "attrs": {"src": image.group(1)}})
             elif line and not line.startswith("<!--"):
@@ -147,6 +147,28 @@ class OneRepo(SyncCase):
         self.assertEqual(out["commit"], [str(self.state.resolve())])
         self.assertEqual(self.run_sync()["unchanged"], 1, "nothing changed, nothing sent")
 
+    def test_a_wrapped_paragraph_is_one_line_in_docmost(self):
+        """Docmost turns every line break into a visible one; GitLab shows a single one as a space."""
+        self.add("\n".join([
+            "", "## Contoh", "> generated at `abc1234` on `main`, 2026-12-26, run by Jane Doe", "Dipakai oleh tim", "operasional.", "",
+            "Baris satu  ", "baris dua", "", "- butir panjang", "  yang lanjut", "- butir dua", "",
+            "| A |", "|---|", "| 1 |", "<!-- docgen:render id=\"x\" -->", "", "<!-- /docgen:render -->", "",
+            "> `a`: generated at `abc1234`", "> `b`: generated at `abc1235`", "",
+            "    kode satu", "    kode dua", "", "```bash", "make run", "", "", "make <stop>", "```", "Sesudah kode.", ""]))
+        self.run_sync("--root-url", self.root_url)
+        self.assertEqual(self.published("Pay")["markdown"].split("## Contoh\n")[1].splitlines(), [
+            "> generated at `abc1234` on `main`, 2026-12-26, run by Jane Doe", "", "Dipakai oleh tim operasional.", "",
+            "Baris satu  ", "baris dua", "", "- butir panjang yang lanjut", "- butir dua", "",
+            "| A |", "|---|", "| 1 |", "",
+            "> `a`: generated at `abc1234`", "> `b`: generated at `abc1235`", "",
+            "    kode satu", "    kode dua", "", "<pre><code class=\"language-bash\">make run", "", "", "make &lt;stop&gt;</code></pre>", "Sesudah kode."])
+
+    def test_text_next_to_a_diagram_gets_no_stray_break(self):
+        (self.repo.path / "docs/pay/a.drawio.svg").write_text("<svg/>", encoding="utf-8")
+        self.add("\nTeks:\n![Alur](a.drawio.svg)\nSesudahnya.\n")
+        self.run_sync("--root-url", self.root_url)
+        self.assertIn('Teks:\n\n<img src="/api/files/file1/d.svg" alt="Alur">\n\nSesudahnya.', self.published("Pay")["markdown"])
+
     def test_no_session_and_expired_session_give_the_login_command(self):
         for token in (None, "expired"):
             self.save_session(token)
@@ -167,7 +189,7 @@ class OneRepo(SyncCase):
         svg.write_text("<svg/>", encoding="utf-8")
         self.add("\n![Create: flowchart](diagrams/create.flow.drawio.svg)\n")
         self.run_sync("--root-url", self.root_url)
-        self.assertIn("![Create: flowchart](/api/files/file1/d.svg)", self.published("Pay")["markdown"])
+        self.assertIn('<img src="/api/files/file1/d.svg" alt="Create: flowchart">', self.published("Pay")["markdown"])
         self.add("\nTambahan.\n")
         self.assertEqual(len(self.run_sync()["updated"]), 1)
         self.assertEqual(len(self.server.uploads), 1, "text changed, diagram didn't")

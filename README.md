@@ -199,6 +199,10 @@ A new plugin version never rewrites your docs by itself. New rules (levels, diag
 
 Commit your docs first: the old files are only kept until the new ones are finished.
 
+### From 4.0.1 (to 4.0.2)
+
+**Synced pages have no stray line breaks.** Docmost shows every line break inside a paragraph, and adds an empty line above a diagram and at the end of a code block. Sync now sends text in a form that avoids this; the docs in git don't change. The next `/app-docs:sync` publishes every page once more.
+
 ### From 4.0.0 (to 4.0.1)
 
 Nothing is redone.

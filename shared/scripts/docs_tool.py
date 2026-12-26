@@ -2529,9 +2529,37 @@ def _readme_plan(repo):
 MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
 
 
+PAGE_FORMAT = 2         # raise it when sync sends the same text in another form: every page is then published once more
+
+# A line that is a block of its own: heading, quote, table row, list item, image, HTML, fence, rule.
+BLOCK_LINE_RE = re.compile(r"\s*(#{1,6}\s|>|\||[-*+]\s|\d+[.)]\s|!\[|<|```|~~~|(-{3,}|={3,}|\*{3,}|_{3,})\s*$)")
+LIST_ITEM_RE = re.compile(r"\s*([-*+]|\d+[.)])\s")
+IMAGE_LINE_RE = re.compile(r"\s*!\[[^\]]*\]\([^)]*\)\s*$")
+HARD_BREAK_RE = re.compile(r"( {2,}|\\|<br\s*/?>)$")
+
+
+def _add_line(out, line):
+    """Add a line to markdown for Docmost, which shows every line break, while GitLab shows one inside a paragraph as a
+    space. So a wrapped line goes back on the line before it, unless that one ends with a break on purpose."""
+    before = out[-1] if out else ""
+    if not line.strip():
+        if before.strip():
+            out.append("")
+    elif before.strip() and (IMAGE_LINE_RE.match(before) or IMAGE_LINE_RE.match(line)):
+        out.extend(["", line])              # a diagram is a block in Docmost: a break next to it would stay visible
+    elif not before.strip() or BLOCK_LINE_RE.match(line) or HARD_BREAK_RE.search(before):
+        out.append(line)
+    elif before.lstrip().startswith(">"):
+        out.extend(["", line])              # text right under a quote, such as the subtitle, isn't part of it
+    elif (BLOCK_LINE_RE.match(before) or before.startswith(("    ", "\t"))) and not LIST_ITEM_RE.match(before):
+        out.append(line)
+    else:
+        out[-1] = before + " " + line.lstrip()
+
+
 def _prepare_markdown(path, links):
     """A guide file as Docmost should get it: without docgen markers and the H1 (Docmost shows the page title
-    separately). A diagram's target becomes the file's content hash, so the text changes when the diagram does.
+    separately), and with each paragraph on one line. A diagram's target becomes the file's content hash, so the text changes when the diagram does.
     `links(target, source)` turns a markdown link target into a Docmost URL, "" for plain text, or None to leave it.
     Returns (text, {hash: diagram file}, [missing diagram files], [links left as text])."""
     diagrams, missing, pending, out = {}, [], [], []
@@ -2556,14 +2584,17 @@ def _prepare_markdown(path, links):
         return "[%s](%s)" % (match.group(1), url)
 
     for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("```"):
+        fence = line.lstrip().startswith("```")
+        if fence:
             in_fence = not in_fence
-        if ANCHOR_RE.match(line.strip()) or re.match(r"^<!--\s*/?(docgen:(render|flow)|app-docs:keep)\b", line.strip()):
-            continue
-        if not title_dropped and line.startswith("# "):
+        if in_fence or fence:
+            out.append(line)
+        elif ANCHOR_RE.match(line.strip()) or re.match(r"^<!--\s*/?(docgen:(render|flow)|app-docs:keep)\b", line.strip()):
+            _add_line(out, "")
+        elif not title_dropped and line.startswith("# "):
             title_dropped = True
-            continue
-        out.append(line if in_fence else MD_LINK_RE.sub(link, IMAGE_RE.sub(swap, line)))
+        else:
+            _add_line(out, MD_LINK_RE.sub(link, IMAGE_RE.sub(swap, line)))
     return "\n".join(out).strip() + "\n", diagrams, missing, pending
 
 
@@ -2721,7 +2752,7 @@ class SyncSource:
         for key, parent, title, guide in self._guides():
             text, diagrams, missing, pending = _prepare_markdown(guide, links) if guide else ("", {}, [], [])
             page = known.get(key, {})
-            digest = "sha256:" + hashlib.sha256((title + "\n" + text).encode()).hexdigest()
+            digest = "sha256:" + hashlib.sha256(("%s\n%s\n%s" % (PAGE_FORMAT, title, text)).encode()).hexdigest()
             out.append({"key": key, "title": title, "url": page.get("url"), "parent": parent,
                         "parent_url": known.get(parent, {}).get("url") if parent else None,
                         "markdown": text, "diagrams": diagrams, "missing_diagrams": missing, "uploads": page.get("uploads", {}),

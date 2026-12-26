@@ -7,6 +7,7 @@ Only this file knows the endpoints, the session cookie and the page address form
     url = docmost.create(None, "Payment API")
     docmost.write(url, "Payment API", "## Setup\\n...")
 """
+import html
 import json
 import os
 import re
@@ -19,6 +20,8 @@ from pathlib import Path
 
 HEADING_RE = re.compile(r"^#{1,6} ")
 UPLOAD_RE = re.compile(r"!\[[^\]]*\]\((/api/files/[^)\s]+)\)")
+FENCE_OR_IMAGE_RE = re.compile(r"^(?P<fence>`{3,})(?P<language>[\w+-]*)[^\n`]*\n(?P<code>.*?)^(?P=fence)[ \t]*$"
+                               r"|^(?P<indent> *)!\[(?P<alt>[^\]]*)\]\((?P<src>/api/files/[^)\s]+)\)[ \t]*$", re.M | re.S)
 SAVE_TIMEOUT = 20       # seconds; Docmost saves a page a moment after it accepts it
 
 
@@ -179,7 +182,7 @@ class Docmost:
     def write(self, url, title, markdown):
         """Replace a page's title and whole body, and wait until Docmost has saved every heading and diagram."""
         # an empty string means "no change" to Docmost; a comment has no visible text and clears the body
-        self._http.call("/pages/update", pageId=self._id(url), title=title, content=markdown or "<!-- -->",
+        self._http.call("/pages/update", pageId=self._id(url), title=title, content=_without_empty_lines(markdown) or "<!-- -->",
                         format="markdown", operation="replace")
         headings, uploads = _count_headings(markdown), set(UPLOAD_RE.findall(markdown))
         deadline = time.time() + SAVE_TIMEOUT
@@ -219,6 +222,17 @@ class Docmost:
     def _url(self, page):
         slug = re.sub(r"[^a-z0-9]+", "-", (page.get("title") or "untitled").lower()).strip("-")
         return "%s/s/%s/p/%s" % (self._http.base, self._space, "-".join(filter(None, [slug, page["slugId"]])))
+
+
+def _without_empty_lines(markdown):
+    """Code blocks and diagrams as HTML. From markdown, Docmost gives each code block an empty last line, and puts an
+    empty paragraph above each diagram."""
+    def as_html(match):
+        if match.group("src"):
+            return '%s<img src="%s" alt="%s">' % (match.group("indent"), match.group("src"), html.escape(match.group("alt")))
+        language = ' class="language-%s"' % match.group("language") if match.group("language") else ""
+        return "<pre><code%s>%s</code></pre>" % (language, html.escape(match.group("code"), quote=False).rstrip("\n"))
+    return FENCE_OR_IMAGE_RE.sub(as_html, markdown)
 
 
 def _nodes(document):
