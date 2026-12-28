@@ -42,7 +42,7 @@ docs/
 │   ├── state.json            # global index (see state-schema.md)  — committed
 │   ├── apps/<app-id>.json    # per-app section map               — committed
 │   ├── facts/<app-id>.json   # every table and list, as data      — committed (facts-schema.md)
-│   ├── specs/<app-id>/       # what each draw.io diagram is drawn from — committed
+│   ├── specs/<app-id>/       # what each diagram is drawn from (not Mermaid) — committed
 │   ├── .gitignore            # contains: .work/
 │   └── .work/                # briefs, fragments, reviews         — not committed
 └── <app-id>/
@@ -50,7 +50,7 @@ docs/
     ├── operator-guide.md     # single mode
     ├── dev/                  # split mode (replaces dev-guide.md)
     ├── operator/             # split mode (replaces operator-guide.md)
-    └── diagrams/              # draw.io mode; names in diagrams.md §3
+    └── diagrams/              # draw.io mode (archify: .archify.svg); names in diagrams.md §3
         ├── <flow-id>.flow.drawio.svg
         ├── <flow-id>.seq.drawio.svg
         └── ...
@@ -135,7 +135,7 @@ Both docs:
 
 ```markdown
 > 🗑️ **Removed in `<short-sha>`** (<YYYY-MM-DD>): <one line on what replaced it, or "no replacement">.
-> 🖼️ **Diagram possibly outdated:** code changed in `<short-sha>`; rerun with draw.io to redraw.
+> 🖼️ **Diagram possibly outdated:** code changed in `<short-sha>`; rerun with `drawio` or `archify` to redraw.
 ```
 
 Written by a script, never by an agent, when two corrections didn't solve a serious review finding (app state `open_errors`):
@@ -146,7 +146,7 @@ Written by a script, never by an agent, when two corrections didn't solve a seri
 ```
 
 - Removed sections stay in the doc, marked. Never delete them.
-- "Diagram possibly outdated" appears only when a section has a `.drawio.svg` diagram, its code changed, and the current run has no draw.io. Leave the old diagram in place.
+- "Diagram possibly outdated" appears only when a section has a `.drawio.svg` or `.archify.svg` diagram, its code changed, and the current run draws Mermaid. Leave the old diagram in place.
 
 ## 7. Secrets
 

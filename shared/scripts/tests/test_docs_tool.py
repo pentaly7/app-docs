@@ -526,6 +526,38 @@ class Rendering(unittest.TestCase):
         self.assertEqual(out["exported"], 1)
         self.assertTrue((self.repo.path / "docs/pay/diagrams/create.flow.drawio.svg").is_file())
 
+    def test_archify_diagrams_without_archify_flag_everything(self):
+        specs = self.repo.path / "docs/.docgen/specs/pay"
+        specs.mkdir(parents=True)
+        shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
+        (specs / "create.seq.json").write_text("{", encoding="utf-8")
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, USERPROFILE=home)
+            done = subprocess.run([sys.executable, str(HERE.parent / "docs_tool.py"), "diagrams", "--repo", str(self.repo.path), "--mode", "archify",
+                                   "--app", "pay", "--only", "create"], capture_output=True, encoding="utf-8", env=env)
+        out = json.loads(done.stdout)
+        self.assertEqual({f["name"] for f in out["flagged"]}, {"create.flow", "create.seq"})
+        self.assertIn("not valid JSON", next(f for f in out["flagged"] if f["name"] == "create.seq")["problems"][0])
+
+    def test_a_split_flow_is_one_diagram_and_needs_all_its_parts(self):
+        folder = self.repo.path / "docs/pay/diagrams"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("create.flow.1", "create.flow.2", "other.flow.1", "create.seq"):
+            (folder / (name + ".archify.svg")).write_text('<svg><path d="M 311.66666666666663 9"/></svg>', encoding="utf-8")
+        one, two = ("![x](diagrams/create.flow.%d.archify.svg)\n" % i for i in (1, 2))
+        self.assertEqual(docs_tool.missing_parts(one, folder), ["create.flow.2.archify.svg"])
+        self.assertEqual(docs_tool.missing_parts(one + two, folder), [])
+        self.assertEqual([kind for kind, _ in docs_tool._diagrams_in(one + two)], ["flowchart"])
+        guide = self.repo.path / "docs/pay/operator-guide.md"
+        guide.write_text(guide.read_text(encoding="utf-8") + "\n" + one, encoding="utf-8")
+        failures = self.tool("validate", "--app-state", self.state)["failures"]
+        self.assertEqual([f["rule"] for f in failures if "archify" in f["message"]], ["diagram-part-missing"])
+
+    def test_coordinates_are_not_card_numbers_but_labels_are_checked(self):
+        svg = self.repo.path / "a.archify.svg"
+        svg.write_text('<svg><path d="M 1.6666666666666 9"/><text x="1.5">4111111111111111</text></svg>', encoding="utf-8")
+        self.assertEqual(len(run(self.repo.path, "pan-check", str(svg))[1]["found"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

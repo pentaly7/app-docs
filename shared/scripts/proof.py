@@ -76,7 +76,7 @@ def prepare(folder, old):
         print('%s version (%s)\n  cd "%s"\n  claude --plugin-dir "%s"\n  /app-docs:generate\n  /usage   → copy the lines below "Usage by model" to %s\n'
               % (side.capitalize(), version(folder, side), folder / side / APP, folder / ("plugin-%s" % side), folder / side / "usage.txt"))
     print("Give the same answers in both runs: take the first option, approve each review, and answer agents' questions with \"Don't know\".\n"
-          "If you use draw.io, type `/app-docs:generate drawio` in both runs.\n"
+          "If you use draw.io or archify, add `drawio` or `archify` to the command in both runs.\n"
           "Type /usage only when the run is finished, and before you close the session or type /clear.\n\nThen: proof.py review \"%s\"" % folder)
 
 

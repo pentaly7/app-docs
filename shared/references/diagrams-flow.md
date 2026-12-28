@@ -37,7 +37,7 @@ A sequence diagram shows **who calls whom, in order**, for the same flow. One pe
 **The story under the diagram.** The arrow numbers belong to the diagram, and the text walks through them in detail, in plain markdown that renders the same everywhere:
 
 - One **bold heading per phase band**, with a **capital letter**: `**A. Receive and validate**`, `**B. Call the partner**`, …
-- Under it, a normal markdown **numbered list**, one item per arrow, and **the item number is the arrow number**. Phases cover consecutive arrows, so phase B's list simply starts where A's ended (`5.`, `6.`, …), and every number matches its circle in the diagram.
+- Under it, a normal markdown **numbered list**, one item per arrow, and **the item number is the arrow number**. Phases cover consecutive arrows, so phase B's list simply starts where A's ended (`5.`, `6.`, …), and every number matches its circle in the diagram (in archify mode, the number in front of the label).
 - Leave a blank line between items, so each arrow reads as its own short paragraph.
 - Every arrow in the diagram gets its item, in order.
 

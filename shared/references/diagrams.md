@@ -11,8 +11,8 @@ The diagram rules are split so each agent reads only what it draws:
 | `diagrams.md` (this file) | 1 Which diagrams · 2 Mode and layout · 3 Files · 7 Detail · 9 Sub-flows · 10 Mixed docs | every agent that draws |
 | `diagrams-flow.md` | 4 Flowcharts · 5 Sequence diagrams and their story | flow agent |
 | `diagrams-app.md` | 6 Structure, startup, data-flow · 12 State diagrams | app agent |
-| `diagrams-spec.md` | 13 Spec format | both, draw.io mode |
-| `diagrams-style.md` | 8 Colors, shapes, legend · 11 Mermaid version | Mermaid mode only (in draw.io mode the layout script applies the colors) |
+| `diagrams-spec.md` | 13 Spec format | both, draw.io and archify mode |
+| `diagrams-style.md` | 8 Colors, shapes, legend · 11 Mermaid version | Mermaid mode only (in the other modes a script applies the colors) |
 
 Section numbers are the same in every file, so "diagrams §5" means section 5 wherever it lives.
 
@@ -33,9 +33,9 @@ Every cell above is required **[checked]**. "Another system" means anything outs
 
 ## 2. Mode and layout: never place shapes by hand
 
-The orchestrator gives you the mode and, in draw.io mode, the layout engine. Don't guess.
+The orchestrator gives you the mode: `drawio`, `archify` or `mermaid`. Don't guess. In draw.io and archify mode you write the same specs and run the same command; only the drawing program differs.
 
-**You never place shapes or route lines.** You write a small JSON **spec** of what is in the diagram (section 13): nodes, edges, which nodes form the happy path, notes, zones, sequence messages. The plugin's layout script places and routes everything with Graphviz and writes a styled, editable draw.io file:
+**You never place shapes or route lines.** You write a small JSON **spec** of what is in the diagram (section 13): nodes, edges, which nodes form the happy path, notes, zones, sequence messages. In draw.io mode, the plugin's layout script places and routes everything with Graphviz and writes a styled, editable draw.io file:
 
 ```
 python3 <Shared>/scripts/diagram_layout.py docs/.docgen/.work/<diagram-id>.json -o docs/.docgen/.work/<diagram-id>.drawio --preview docs/.docgen/.work/<diagram-id>.preview.svg < /dev/null
@@ -48,13 +48,19 @@ What the script guarantees, so you don't have to:
 - **Labels:** every line label is moved along its own line to a spot that doesn't touch a shape, another label or another line. Sideways lines get room for their label.
 - **All:** the colors in section 8 and a legend of exactly the kinds used.
 
-Write each spec to `docs/.docgen/specs/<app-id>/<diagram-id>.json`, which is committed: reviewers read it instead of the drawing, and the next change starts from it (`<diagram-id>` = the file name without `.drawio.svg`, section 3). Then, in draw.io mode, run **one** command for all of yours:
+Write each spec to `docs/.docgen/specs/<app-id>/<diagram-id>.json`, which is committed: reviewers read it instead of the drawing, and the next change starts from it (`<diagram-id>` = the file name without `.drawio.svg` or `.archify.svg`, section 3). Then run **one** command for all of yours, the `Diagram command` of your prompt with your app and prefixes:
 
 ```
-python3 <Shared>/scripts/docs_tool.py diagrams --repo <repo> --app <app-id> --only <your prefixes> < /dev/null
+python3 <Shared>/scripts/docs_tool.py diagrams --repo <repo> --mode <drawio|archify> --app <app-id> --only <your prefixes> < /dev/null
 ```
 
-It lays out every spec, exports the editable `docs/<app-id>/diagrams/<diagram-id>.drawio.svg`, and returns only the **flagged** ones: label overlaps, shapes over 3 lines (`long_labels`), layout errors, failed exports. Each flagged diagram comes with a PNG. **Look at those PNGs and nothing else**: an image stays in your context for the rest of your run, so viewing clean diagrams costs tokens on every later turn. Fix a flagged diagram by changing its **spec** (shorter labels, a sub-flow, `rejoin` instead of `error`, a note instead of a long diamond label) and run the command again with `--only <that diagram-id>`. Never edit coordinates in a `.drawio` file. The light/dark theme is applied afterwards by the orchestrator (`svg-theme`); don't add your own dark-mode styling.
+In draw.io mode it lays out every spec, exports the editable `docs/<app-id>/diagrams/<diagram-id>.drawio.svg`, and returns only the **flagged** ones: label overlaps, shapes over 3 lines (`long_labels`), layout errors, failed exports. Each flagged diagram comes with a PNG. **Look at those PNGs and nothing else**: an image stays in your context for the rest of your run, so viewing clean diagrams costs tokens on every later turn. Fix a flagged diagram by changing its **spec** (shorter labels, a sub-flow, `rejoin` instead of `error`, a note instead of a long diamond label) and run the command again with `--only <that diagram-id>`. Never edit coordinates in a `.drawio` file. The light/dark theme is applied afterwards by the orchestrator (`svg-theme`); don't add your own dark-mode styling.
+
+**archify** mode: [archify](https://github.com/tt-a1i/archify) draws the same specs, checks each drawing in a browser, and writes `docs/<app-id>/diagrams/<diagram-id>.archify.svg`. Give the command a timeout of 10 minutes: a drawing takes about 4 seconds. What differs for you:
+- **Long flowcharts need `phase`** (section 13). A flow with phases gets one file per phase: `<diagram-id>.1.archify.svg`, `<diagram-id>.2.archify.svg`, … The command lists them under `split`. Embed **all** of them, in order **[checked]**.
+- **Flagged diagrams come with `problems`**, a text that says what to change in the spec. There is no PNG. A flagged diagram may still be written; fix it anyway.
+- **Notes** of a flowchart, structure, data-flow or state diagram are listed under the drawing. In a sequence, an arrow from a participant to itself, a note and a frame's condition are written under the arrow before or at that point. Arrow numbers stand in front of the labels and count the same as in draw.io mode, so the story (section 5) doesn't change.
+- A decision is a yellow box with a diamond icon. Colors, legend, light and dark mode are done.
 
 **mermaid** mode: fenced ` ```mermaid ` blocks in the markdown, identical in both docs. Mermaid lays itself out. Section 11 shows the colors. The spec rules (spine, side exits, rejoin) still guide what you write, even though Mermaid can't enforce them.
 
@@ -74,6 +80,8 @@ docs/<app-id>/diagrams/
   (.drawio sources, previews)          → docs/.docgen/.work/
   state-overview.drawio.svg            # how machines drive each other (fsm, 2+ machines)
 ```
+
+In archify mode every name ends in `.archify.svg` instead, and a flow with phases has a number before it (`create-payment.flow.1.archify.svg`). Caption each part with its phase: `**Flowchart, part 1 of 3: Receive and validate**`.
 
 Embed each with a caption line, without em/en dashes because the operator guide uses the same lines (paths relative to the markdown file; split-mode files sit deeper, so adjust `../`):
 
@@ -113,14 +121,14 @@ No file paths in diagrams (they're shared with the operator guide). Function and
 
 There is no node limit. Completeness beats compactness. Readability comes from splitting, not from leaving branches out:
 
-- A `.drawio.svg` shows only its **first page**, so never use multiple pages. Split into files instead.
+- One spec is one drawing. A `.drawio.svg` shows only its **first page**, so never use multiple pages. Split into files instead.
 - The main flowchart shows the whole flow end to end. Move a sub-process into its own sub-flow file when it has more than about 8 nodes of its own, or when 2 or more flows use it (then it's `shared.<sub-id>`).
 - In the main flowchart, a sub-flow is one "sub-flow reference" node labelled `▶ <Sub-flow name>`, with the same name as its caption in the doc. Its outgoing edges still show every outcome the sub-flow can return (`valid`, `invalid → 400`).
 - A sub-flow diagram starts with a Start node named after the parent step and ends with terminals that match those outcomes.
 
 ## 10. Mixed docs on update
 
-- Mode mermaid, a stale section has `.drawio.svg` diagrams: keep them and add the "Diagram possibly outdated" mark (conventions §6). Don't replace them with Mermaid.
-- Mode drawio, a stale section has Mermaid: redraw in draw.io.
+- Mode mermaid, a stale section has `.drawio.svg` or `.archify.svg` diagrams: keep them and add the "Diagram possibly outdated" mark (conventions §6). Don't replace them with Mermaid.
+- Mode drawio or archify, a stale section has diagrams of another kind: redraw them in the current mode, from their specs when they have one, and replace them in both guides.
 - New sections use the current mode. A doc with both kinds is fine.
 

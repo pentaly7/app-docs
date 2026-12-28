@@ -11,14 +11,15 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 
 | Command | What it does |
 |---|---|
-| `/app-docs:generate [drawio] [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
-| `/app-docs:update [drawio] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
+| `/app-docs:generate [drawio\|archify] [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
+| `/app-docs:update [drawio\|archify] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:sync [docmost-url]` | One-way sync of the User Guides to Docmost, by script: no browser, no page text through the model. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, tech stack, quick start, configuration, structure diagram, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 
 Skills this plugin uses:
 - **[humanizer-indonesia](https://github.com/adhiprib/humanizer-indonesia)** (dependency, always used): polishes every changed User Guide section, prose and table text in `semiformal` register, with the plugin's own voice preset (`shared/references/voice-operator-docs.md`). If it isn't installed, the plugin warns and uses its fallback rules. Install it with `git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`.
 - **[draw.io skill](https://github.com/Agents365-ai/drawio-skill)** (optional): add `drawio` to the command, or run the skill first in the same session, to get editable `.drawio.svg` diagrams. Shapes are never placed by hand: agents write a small spec per diagram and the plugin's `shared/scripts/diagram_layout.py` lays it out with **Graphviz**: a straight happy path, side exits for errors, one shared channel for errors that continue, notes on the left, zones for data-flow, numbered circles in sequence diagrams. If the skill, draw.io or Graphviz doesn't work on your computer, the run stops before it starts any agent and tells you how to install what is missing. Without `drawio` in the command, diagrams are colored Mermaid blocks. It uses `disable-model-invocation`, so when you ask for it the plugin reads its `SKILL.md` directly, because subagents can't inherit skills loaded in your session.
+- **[archify](https://github.com/tt-a1i/archify)** (optional, a program and not a skill): add `archify` to the command to draw the same specs with archify instead of draw.io. A flow with more than 8 steps on its happy path becomes several linked diagrams. Each diagram gets an `.archify.svg` for the guides, which GitLab and Docmost show like any image, and an interactive HTML page in `docs/.docgen/.work/archify/<app>/`. The pages aren't committed (about 1.2 MB each): draw them again on any computer with `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. If something is missing, the run stops first, as with `drawio`. You can't edit an archify drawing by hand: change its spec.
 
 ## Diagrams
 
@@ -30,7 +31,7 @@ Skills this plugin uses:
 | Data-flow diagram, with one group per storage type (database, file storage, object storage, cache) | `data-flow`, both docs |
 | State diagram per state machine, plus an overview (with `fsm`) | `state-machine`, both docs |
 
-Colored by component kind and outcome, with a legend. Long decision conditions go into a Note beside a short diamond label. Every `.drawio.svg` carries a light and a dark palette and follows the viewer's dark mode, in GitLab and in Docmost. The validator checks that each one exists, is editable, is a single page, is colored and has a legend. Full rules: `shared/references/diagrams.md`.
+Colored by component kind and outcome, with a legend. Long decision conditions go into a Note beside a short diamond label. Every `.drawio.svg` carries a light and a dark palette and follows the viewer's dark mode, in GitLab and in Docmost. The validator checks that each one exists, is editable, is a single page, is colored and has a legend. An `.archify.svg` has both palettes too; archify checks each drawing in a browser when it is made, and the validator checks that every part of a split flow is in the guide. Full rules: `shared/references/diagrams.md`.
 
 ## Install
 
@@ -44,7 +45,8 @@ claude plugin install app-docs@app-docs
 - git, Python 3.8+ (the scripts are stdlib-only)
 - repos with Go or Java code: Python 3.9+ and the tree-sitter parser. Install it once per computer, in a terminal: `python3 shared/scripts/setup_check.py install`. It goes to `~/.app-docs/`, not into your Python
 - draw.io mode: the draw.io skill, the draw.io desktop app and Graphviz
-- macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`, or `setup_check.py drawio` for draw.io mode: it tries each program and says how to install what is missing
+- archify mode: Node 18+, Chrome, Chromium or Edge, and once per computer `python3 shared/scripts/setup_check.py install archify` (a pinned version, in `~/.app-docs/`)
+- macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`, or `setup_check.py drawio` or `setup_check.py archify` for these modes: it tries each program and says how to install what is missing
 - sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
 
 ## Models
@@ -143,7 +145,7 @@ generate/update (your session, on Sonnet) â†’ pipeline.py start / done / next â†
 
 **Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning (in Docmost too), and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the guide or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
 
-Each agent gets a reading list made for its work (Mermaid runs skip the draw.io spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the PNGs of diagrams it flags.
+Each agent gets a reading list made for its work (Mermaid runs skip the diagram spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the diagrams it flags.
 
 Fact checks (no LLM): numbers with units, backtick names and status codes are compared before and after the humanizer (any change fails, and the humanizer gets one retry), before and after the fix step (reported), and between the two guides (mismatches reported for you to decide). Log messages and metric names in the User Guide must exist in the code.
 
@@ -198,6 +200,16 @@ A new plugin version never rewrites your docs by itself. New rules (levels, diag
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 4.0.2 (to 4.1.0)
+
+Nothing is redone, and `drawio` and Mermaid work as before.
+- **archify diagrams:** `/app-docs:generate archify`, see "Commands". Install it once per computer: `python3 shared/scripts/setup_check.py install archify`.
+- **Switch documented apps now, without a model:** `python3 shared/scripts/docs_tool.py redraw --repo <repo>` in a terminal (`--app <app>` for one app). It draws every draw.io diagram of the guides again from its spec and shows the new files in the guides and the app's README. No other text changes. Commit your docs first.
+  - A diagram without a spec, or one that archify can't draw well, keeps its draw.io file. The output lists it under `kept_drawio` with the reason; correct the spec and run it again.
+  - Changes you made by hand in draw.io aren't in the spec, so they aren't in the new drawing.
+  - Replaced files are deleted when git has them. To go back, use git.
+  - Mermaid diagrams have no spec and stay. They change with their section, or with `/app-docs:generate archify restart`.
 
 ### From 4.0.1 (to 4.0.2)
 

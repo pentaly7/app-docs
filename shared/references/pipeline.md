@@ -19,10 +19,11 @@ You are the orchestrator. `pipeline.py` decides everything: which app needs what
 `PIPE` = `python3 <this skill's base directory>/../../shared/scripts/pipeline.py`. Run it from the folder the user is in, with no `cd`. On Windows without `python3`, use `py -3`; the commands the script gives you afterwards already have the right Python.
 
 ```
-PIPE start --command <generate|update> [--drawio] [--fsm] [--max-apps N] [--restart [app,app]] [--unattended]
+PIPE start --command <generate|update> [--drawio | --archify] [--fsm] [--max-apps N] [--restart [app,app]] [--unattended]
 ```
 
 - `--drawio`: the arguments contain `drawio`, or the draw.io skill's instructions are already in this conversation (a "Base directory for this skill: …drawio…" header). Otherwise leave it out: diagrams are Mermaid.
+- `--archify`: the arguments contain `archify`. It wins over a draw.io skill that is only loaded in this conversation. Both words in the arguments: ask which one.
 - `--fsm`: the arguments contain `fsm`. It's remembered per app for later runs.
 - `--max-apps N`: the arguments contain a number of apps (`max-apps 4`, `4 apps`). Without it, every app that needs work is started.
 - `--restart`: the arguments contain `restart`, with app ids behind it when only those are meant (`restart billing,wallet` → `--restart billing,wallet`). These apps' docs are written again from zero.
@@ -61,7 +62,7 @@ Mid-run questions come from apps that need the dev (§5): which flows get a full
 `start`, for every repo of the run (one repo, or a workspace: §7):
 1. `docs_tool.py meta`; warnings for a missing `origin` remote, an unpushed HEAD, a repo on a Windows drive under WSL.
 2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: Docmost page keys and the place of diagram specs from older versions).
-3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill, draw.io and Graphviz (`setup_check.py` tries them: the run stops before any agent when one doesn't work, or continues with Mermaid when it's unattended). `skill-pin` reports a changed skill.
+3. Outside skills: humanizer-indonesia (always; the plugin's fallback rules when it's missing) and, with `--drawio`, the draw.io skill, draw.io and Graphviz (`setup_check.py` tries them: the run stops before any agent when one doesn't work, or continues with Mermaid when it's unattended). With `--archify`, the same for Node.js, archify and a browser. `skill-pin` reports a changed skill.
 4. The code parser (tree-sitter), when a repo has Go or Java code: missing → stop with the install command, or continue without an index when unattended.
 5. Planning (§5): new apps to classify, `drift`, apps to start again, and the jobs of each app.
 6. Questions, asked once for the whole run: uncommitted changes, starting apps again from zero (with the token estimate), splitting when a repo passes 10 apps, and apps left mid-run by 2.x. Unattended defaults: continue, not now (yes when `--restart` was given), not now, stop.

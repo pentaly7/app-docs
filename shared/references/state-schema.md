@@ -122,7 +122,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `template_version` (app state, top level): the structure of this app's docs. Apps can differ; `state.json → template_version` is the lowest. Docs below 4 can't be updated, only started again (pipeline §5). Newer writing, diagram and humanizer rules need no number: they apply to a section when it is rewritten.
 - `checked`: `{path: blob id}`, written by the pipeline. The section was compared with these newer versions of its files, and is still right.
 - `files`: every repo-root-relative file whose change could make this section wrong. Drift detection depends on this list, so be generous. The script adds the files that the section cites, and for a flow every file with code it can run (Go, Java). For `setup`, include the build files, config loader, `.env.example`, Dockerfile and CI files. `glossary` may be empty, since it's refreshed whenever any other section in the doc changes.
-- `diagram`: `drawio` | `mermaid` | `none`.
+- `diagram`: `drawio` | `archify` | `mermaid` | `none`.
 - `fsm` / `state_machines`: see `state-machines.md` §7.
 - `status`: `active` | `removed`.
 

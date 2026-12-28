@@ -1,7 +1,7 @@
 ---
 name: generate
-description: Generate or refresh the Dev Guide (English) and User Guide (Bahasa Indonesia) for every app in the current git repository, or in every repository of a workspace folder (repos one or two folders below), writing to each repo's /docs. Fresh docs for undocumented apps, a drift update for documented ones, docs written again from zero with "restart", and resume after an interrupted run. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to draw auto-arranged diagrams with draw.io instead of Mermaid, "fsm" to detect and document state machines (remembered for later runs), "max-apps N" to start at most N apps in this run, and "restart" (with app ids for only some) to write documented apps again from zero.
-argument-hint: "[drawio] [fsm] [max-apps N] [restart [app,app]]"
+description: Generate or refresh the Dev Guide (English) and User Guide (Bahasa Indonesia) for every app in the current git repository, or in every repository of a workspace folder (repos one or two folders below), writing to each repo's /docs. Fresh docs for undocumented apps, a drift update for documented ones, docs written again from zero with "restart", and resume after an interrupted run. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to draw auto-arranged diagrams with draw.io instead of Mermaid, "archify" to draw them with archify, "fsm" to detect and document state machines (remembered for later runs), "max-apps N" to start at most N apps in this run, and "restart" (with app ids for only some) to write documented apps again from zero.
+argument-hint: "[drawio|archify] [fsm] [max-apps N] [restart [app,app]]"
 disable-model-invocation: true
 model: sonnet
 ---

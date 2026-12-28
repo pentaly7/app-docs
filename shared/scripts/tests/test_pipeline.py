@@ -240,6 +240,14 @@ class WholeRun(unittest.TestCase):
         self.assertIn("diagrams-style.md", prompt, "Mermaid mode reads the style rules")
         self.assertNotIn("diagrams-spec.md", prompt)
         self.assertNotIn("state-machines.md", prompt, "FSM is off")
+        self.assertNotIn("Diagram command", prompt)
+
+    def test_agents_of_both_drawing_programs_get_the_spec_rules_and_their_command(self):
+        for mode in ("drawio", "archify"):
+            run = {"env": {"diagram_mode": mode}, "repos": {str(self.root): {"meta": {}}}}
+            for agent in ("app-documenter", "flow-documenter"):
+                self.assertIn("diagrams-spec.md", pipeline.reading_list(agent, run, fsm=False))
+            self.assertIn("docs_tool.py diagrams --repo %s --mode %s" % (self.root.as_posix(), mode), pipeline.header(self.root, run))
 
     def test_humanizer_gets_one_retry_when_it_changes_a_fact(self):
         agents = FakeAgents(humanizer_breaks_facts=True)

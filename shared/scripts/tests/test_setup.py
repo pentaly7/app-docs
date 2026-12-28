@@ -11,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from test_archify import fake_archify  # noqa: E402
 from test_docs_tool import documented_repo  # noqa: E402
 from test_pipeline import service_repo  # noqa: E402
 import docs_tool  # noqa: E402
@@ -81,6 +82,42 @@ class Computer(unittest.TestCase):
         self.assertNotIn("Graphviz", say)
         self.install("drawio", EXPORTS)
         self.assertEqual(self.start("--drawio")["action"], "classify")
+
+    def environment(self):
+        return json.loads((self.repo.path / "docs/.docgen/.work/run.json").read_text(encoding="utf-8"))["env"]
+
+    def test_an_archify_run_needs_node_archify_and_a_drawing_that_works(self):
+        self.assertIn("Node.js: not found", self.start("--archify")["say"])
+        node = fake_archify(self.folder, {"ok": False, "diagnostics": [{"message": "no browser"}]})
+        node.rename(self.bin / "node")
+        say = self.start("--archify")["say"]
+        self.assertIn("no browser", say)
+        self.assertIn("without `archify`", say)
+        self.assertFalse((self.repo.path / "docs").exists())
+        self.install("node", (self.bin / "node").read_text(encoding="utf-8").replace('"ok": false', '"ok": true'))
+        self.assertEqual(self.start("--archify")["action"], "classify")
+        self.assertEqual(self.environment()["diagram_mode"], "archify")
+
+    def test_the_last_choice_of_drawing_program_stays_until_another_is_named(self):
+        fake_archify(self.folder, {"ok": True}).rename(self.bin / "node")
+        self.install_skill()
+        self.install("dot", DOT)
+        self.install("drawio", EXPORTS)
+        for args, mode in ((["--drawio"], "drawio"), ([], "drawio"), (["--archify"], "archify"), ([], "archify")):
+            self.start(*args)
+            self.assertEqual(self.environment()["diagram_mode"], mode, args)
+
+    def test_a_run_of_an_older_version_keeps_drawio(self):
+        self.install_skill()
+        self.install("dot", DOT)
+        self.install("drawio", EXPORTS)
+        self.start("--drawio")
+        path = self.repo.path / "docs/.docgen/.work/run.json"
+        run = json.loads(path.read_text(encoding="utf-8"))
+        del run["options"]["diagrams"]
+        path.write_text(json.dumps(dict(run, options=dict(run["options"], drawio=True))), encoding="utf-8")
+        self.start()
+        self.assertEqual(self.environment()["diagram_mode"], "drawio")
 
     def test_no_git(self):
         (self.bin / "git").unlink()

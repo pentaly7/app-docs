@@ -1,7 +1,7 @@
 ---
 name: update
-description: Report drift between the existing app docs in /docs and the current code, then fix only the affected sections (new flows added, removed flows marked, renamed files followed). Only touches apps that are already documented, in the current repository or in every repository of a workspace folder; use generate to document new apps. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to redraw changed diagrams with draw.io, "fsm" to add state machine sections to every documented app (remembered for later runs), and "max-apps N" to start at most N apps.
-argument-hint: "[drawio] [fsm] [max-apps N]"
+description: Report drift between the existing app docs in /docs and the current code, then fix only the affected sections (new flows added, removed flows marked, renamed files followed). Only touches apps that are already documented, in the current repository or in every repository of a workspace folder; use generate to document new apps. The User Guide is humanized with the humanizer-indonesia skill. Add "drawio" (or run the draw.io skill first) to redraw changed diagrams with draw.io, "archify" to redraw them with archify, "fsm" to add state machine sections to every documented app (remembered for later runs), and "max-apps N" to start at most N apps.
+argument-hint: "[drawio|archify] [fsm] [max-apps N]"
 disable-model-invocation: true
 model: sonnet
 ---

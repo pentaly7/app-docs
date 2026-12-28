@@ -261,9 +261,9 @@ def find_skill(repo, name):
     return None
 
 
-def environment(repos, drawio_asked, unattended):
-    """Diagram mode and outside skills, once per run. Stops when the code parser is missing,
-    or when draw.io was asked for and can't work here."""
+def environment(repos, drawing_program, unattended):
+    """Diagram mode and outside skills, once per run. Stops when the code parser is missing, or when the drawing
+    program that was asked for ("drawio", "archify" or None) can't work here."""
     env = {"diagram_mode": "mermaid", "drawio_skill": None, "humanizer_skill": None, "notes": []}
     humanizer = find_skill(repos[0], "humanizer-indonesia")
     env["humanizer_skill"] = str(humanizer) if humanizer else None
@@ -275,16 +275,17 @@ def environment(repos, drawio_asked, unattended):
         raise Stop("Nothing was started. The code index, which saves the agents most of their searching, needs a parser.\n%s" % setup_check.explain(found))
     if found:
         env["notes"].append("no code index, so the agents searched the code themselves:\n%s" % setup_check.explain(found))
-    if drawio_asked:
-        skill = find_skill(repos[0], "*drawio*")
-        found = setup_check.drawio_problems(skill)
+    if drawing_program:
+        name = {"drawio": "draw.io", "archify": "archify"}[drawing_program]
+        skill = find_skill(repos[0], "*drawio*") if drawing_program == "drawio" else None
+        found = setup_check.drawio_problems(skill) if drawing_program == "drawio" else setup_check.archify_problems()
         if not found:
-            env.update(diagram_mode="drawio", drawio_skill=str(skill))
+            env.update(diagram_mode=drawing_program, drawio_skill=str(skill) if skill else None)
         elif unattended:
-            env["notes"].append("draw.io isn't ready on this computer, so the diagrams are Mermaid:\n%s" % setup_check.explain(found))
+            env["notes"].append("%s isn't ready on this computer, so the diagrams are Mermaid:\n%s" % (name, setup_check.explain(found)))
         else:
-            raise Stop("draw.io isn't ready on this computer. Nothing was started.\n%s\n"
-                       "Install these and run again, or run without `drawio` to get Mermaid diagrams." % setup_check.explain(found))
+            raise Stop("%s isn't ready on this computer. Nothing was started.\n%s\n"
+                       "Install these and run again, or run without `%s` to get Mermaid diagrams." % (name, setup_check.explain(found), drawing_program))
     return env
 
 
@@ -586,8 +587,8 @@ def set_app(repo, app_id, **fields):
 def reading_list(agent, run, fsm, short_only=False):
     """The reference files a writing agent reads: only what it needs. `short_only`: a flow agent
     without a full flow draws nothing."""
-    drawio = run["env"]["diagram_mode"] == "drawio"
-    diagram_rules = ["diagrams-spec.md", "spec-examples/ (the closest example only)"] if drawio else ["diagrams-style.md"]
+    mermaid = run["env"]["diagram_mode"] == "mermaid"
+    diagram_rules = ["diagrams-style.md"] if mermaid else ["diagrams-spec.md", "spec-examples/ (the closest example only)"]
     if agent == "app-documenter":
         return ["conventions.md", "state-schema.md", "facts-schema.md", "dev-guide-template.md", "operator-guide-template.md",
                     "diagrams.md", "diagrams-app.md"] + diagram_rules[:1] + (["state-machines.md"] if fsm else [])
@@ -600,10 +601,12 @@ def header(repo, run):
     meta = dict(run["repos"][str(repo)]["meta"])
     for k in ("dirty_files", "windows_drive"):
         meta.pop(k, None)
-    return "\n".join(locations(repo) + [
-        "Meta: %s" % json.dumps(meta, ensure_ascii=False),
-        "Diagram mode: %s   Draw.io skill: %s" % (run["env"]["diagram_mode"], run["env"].get("drawio_skill") or "none"),
-    ])
+    mode = run["env"]["diagram_mode"]
+    lines = locations(repo) + ["Meta: %s" % json.dumps(meta, ensure_ascii=False),
+                               "Diagram mode: %s   Draw.io skill: %s" % (mode, run["env"].get("drawio_skill") or "none")]
+    if mode != "mermaid":
+        lines.append("Diagram command: %s" % host.bash_command(TOOL, "diagrams", "--repo", Path(repo), "--mode", mode))
+    return "\n".join(lines)
 
 
 def gitlab_doc_url(repo, path):
@@ -1919,7 +1922,8 @@ def cmd_start(args):
     old = dt.load_json(path) if path.exists() else None
     if kind == "workspace":
         repos, _ = sync_workspace(root, repos)
-    options = {"drawio": args.drawio, "fsm": args.fsm, "max_apps": args.max_apps, "restart": args.restart}
+    drawing_program = "archify" if args.archify else "drawio" if args.drawio else None
+    options = {"diagrams": drawing_program, "fsm": args.fsm, "max_apps": args.max_apps, "restart": args.restart}
     if args.restart not in (None, "all"):
         documented = {a for r in repos for a in (load_state(r) or {"apps": {}})["apps"]}
         unknown = sorted(set(args.restart.split(",")) - documented)
@@ -1934,7 +1938,9 @@ def cmd_start(args):
     else:
         run = {"version": 3, "run": now(), "command": args.command, "root": str(root), "kind": kind, "options": options,
                "unattended": args.unattended, "answers": {}, "tasks": {}, "report": {}, "notes": [], "repos": {}}
-    run["env"] = environment(repos, bool(args.drawio or (old or {}).get("options", {}).get("drawio")), args.unattended)
+    before = (old or {}).get("options", {})
+    drawing_program = drawing_program or before.get("diagrams") or ("drawio" if before.get("drawio") else None)     # "drawio": from an older version
+    run["env"] = environment(repos, drawing_program, args.unattended)
     retry_failed(run, repos)
     run["order"] = [str(r) for r in repos]
     for r in repos:
@@ -1990,7 +1996,9 @@ def main():
     p = sub.add_parser("start")
     p.add_argument("--root", default=".")
     p.add_argument("--command", choices=["generate", "update"], default="generate")
-    p.add_argument("--drawio", action="store_true")
+    drawing = p.add_mutually_exclusive_group()
+    drawing.add_argument("--drawio", action="store_true")
+    drawing.add_argument("--archify", action="store_true")
     p.add_argument("--fsm", action="store_true")
     p.add_argument("--max-apps", type=int, help="start work on at most this many apps in this run (default: all)")
     p.add_argument("--restart", nargs="?", const="all", metavar="APP,APP", help="write documented apps again from zero (all of them, or the ones named)")

@@ -20,6 +20,7 @@ Subcommands (all print JSON to stdout):
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
   diagrams    lay out, export and check an app's diagrams in one call; PNGs only for flagged ones
+  redraw      switch documented apps from draw.io to archify, from their specs (no model)
   assemble    merge flow agents' fragments into the guides, facts and app state, then render
   readme      rewrite the READMEs from the Dev Guides and facts (no model)
   check-fragment  a flow agent's self-check of its fragment before it finishes
@@ -112,7 +113,9 @@ UNIT_ALIASES = {"sec": "s", "second": "s", "seconds": "s", "detik": "s",
                 "hour": "h", "hours": "h", "jam": "h", "day": "d", "days": "d", "hari": "d",
                 "kb": "kb", "mb": "mb", "gb": "gb"}
 SYMBOL_RE = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\(.*\))?$")
-IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+\.drawio\.svg)\)")
+IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+\.(?:drawio|archify)\.svg)\)")
+# a long flow drawn by archify has several files: pay.flow.1.archify.svg, pay.flow.2.archify.svg
+IMAGE_NAME_RE = re.compile(r"(?P<id>.*?)(?:(?:\.(?P<part>\d+))?\.archify|\.drawio)\.svg$")
 MERMAID_BLOCK_RE = re.compile(r"^```mermaid[ \t]*\n(.*?)^```", re.M | re.S)
 PRONOUN_RE = re.compile(r"\b(Anda|kamu)\b", re.I)
 SLANG_RE = re.compile(r"\b(nggak|ngga|gak|enggak|udah|aja|banget|bikin|kalo|gimana|nyimpen|ngecek|nandain)\b", re.I)
@@ -540,7 +543,7 @@ def record_sections(repo, app_state, keys, files=None):
                 entry = sections.setdefault(key, {})
                 entry.update(now, status=entry.get("status", "active"),
                              files=sorted(set(entry.get("files", [])) | cited | set((files or {}).get(key, []))),
-                             diagram="drawio" if ".drawio.svg)" in text else "mermaid" if "```mermaid" in text else "none")
+                             diagram=_diagram_program(text))
                 for known in ("blobs", "blobs_at", "checked"):
                     entry.pop(known, None)
                 heading = next((i for i, line in enumerate(body[1:4], 1) if HEADING_RE.match(line)), None)
@@ -551,6 +554,10 @@ def record_sections(repo, app_state, keys, files=None):
                 changed = True
             if changed:
                 host.write_text(doc.path, "\n".join(lines) + "\n")
+
+
+def _diagram_program(text):
+    return "archify" if ".archify.svg)" in text else "drawio" if ".drawio.svg)" in text else "mermaid" if "```mermaid" in text else "none"
 
 
 def _unlink_old(line, repo, sha):
@@ -906,10 +913,13 @@ def _is_code_ref(path, ext, repo):
 
 
 def _diagrams_in(text):
-    """(kind, source) for every diagram in a markdown fragment; kind is flowchart, sequence or other."""
+    """(kind, source) for every diagram in a markdown fragment; kind is flowchart, sequence, state or other.
+    The parts of a split flow are one diagram."""
     found = []
     for image in IMAGE_RE.findall(text):
         name = Path(image).name
+        if IMAGE_NAME_RE.match(name).group("part") not in (None, "1"):
+            continue
         kind = "sequence" if ".seq." in name else "flowchart" if ".flow." in name else "state" if ".state." in name else "other"
         found.append((kind, image))
     for body in MERMAID_BLOCK_RE.findall(text):
@@ -955,6 +965,22 @@ def _drawio_problems(path):
         warnings.append("diagram theme not applied yet (docs_tool.py svg-theme)")
     return failures, warnings
 
+
+
+def _searchable_text(path):
+    """Everything a diagram file says, for the card number check."""
+    text = _read(path, 20_000_000)
+    if path.name.endswith(".archify.svg"):
+        return re.sub(r"(?<=\d)\.\d+", "", text)       # coordinates such as 311.6666666666667 look like card numbers
+    return text + "\n" + (_drawio_xml(text)[0] or "") if path.name.endswith(".drawio.svg") else text
+
+
+def missing_parts(text, diagrams_dir):
+    """Files of a split flow that the text doesn't show, although it shows another part of the same flow."""
+    shown = {Path(image).name for image in IMAGE_RE.findall(text)}
+    split = {m.group("id") for m in map(IMAGE_NAME_RE.match, shown) if m.group("part")}
+    drawn = [(path.name, IMAGE_NAME_RE.match(path.name)) for path in sorted(Path(diagrams_dir).glob("*.archify.svg"))]
+    return [name for name, m in drawn if m.group("part") and m.group("id") in split and name not in shown]
 
 
 def flow_section_problems(text, prefix, flow):
@@ -1072,15 +1098,12 @@ def data_problems(repo, app_state, facts):
 
 
 def cmd_pan_check(args):
-    """Unmasked card numbers in the given files (and the diagram XML inside .drawio.svg files)."""
+    """Unmasked card numbers in the given files, diagrams included."""
     found = []
     for name in args.paths:
         path = Path(name)
         for file in (sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]):
-            text = _read(file, 20_000_000)
-            if file.name.endswith(".drawio.svg"):
-                text += "\n" + (_drawio_xml(text)[0] or "")
-            for i, line in enumerate(text.splitlines(), start=1):
+            for i, line in enumerate(_searchable_text(file).splitlines(), start=1):
                 found += [{"file": str(file), "line": i, "pan": pan[:6] + "…"} for pan in find_pans(line)]
     emit({"ok": not found, "found": found}, 1 if found else 0)
 
@@ -1129,6 +1152,8 @@ def cmd_check_fragment(args):
             target = repo / DOCS_DIR / app_state.get("app_id", "") / image
             if not image.startswith("http") and not target.exists():
                 problems.append({"file": path.name, "rule": "image-missing", "message": image})
+        for name in missing_parts(text, repo / DOCS_DIR / app_state.get("app_id", "") / "diagrams"):
+            problems.append({"file": path.name, "rule": "diagram-part-missing", "message": "%s isn't shown: a split flow needs all its parts" % name})
     emit({"ok": not problems, "problems": problems}, 1 if problems else 0)
 
 
@@ -1205,6 +1230,8 @@ def cmd_validate(args):
 
         for doc in doc_list:
             text = "\n".join(doc.lines)
+            for name in missing_parts(text, repo / DOCS_DIR / app_state.get("app_id", "") / "diagrams"):
+                fail(doc.rel, 0, "diagram-part-missing", "%s isn't shown: a split flow needs all its parts" % name)
             for block in MERMAID_BLOCK_RE.finditer(text):
                 first = block.group(1).lstrip().split("\n", 1)[0]
                 if first.startswith(("flowchart", "graph")) and "classDef" not in block.group(1):
@@ -1223,11 +1250,10 @@ def cmd_validate(args):
                         fail(doc.rel, i, "diagram-file", "diagram file not found: %s" % image)
                     elif target not in checked_images:
                         checked_images.add(target)
-                        problems, notes = _drawio_problems(target)
+                        problems, notes = _drawio_problems(target) if image.endswith(".drawio.svg") else ([], [])  # archify checks its own
                         for rule, message in problems:
                             fail(doc.rel, i, rule, "%s: %s" % (image, message))
-                        svg = _read(target, 20_000_000)
-                        for pan in find_pans(svg + "\n" + (_drawio_xml(svg)[0] or "")):
+                        for pan in find_pans(_searchable_text(target)):
                             fail(doc.rel, i, "pan-unmasked", "%s: card number %s… not masked (first 6 and last 4 only)" % (image, pan[:6]))
                         warnings.extend("%s: %s" % (image, note) for note in notes)
                 if kind == "operator" and not ANCHOR_RE.match(line.strip()) and not line.startswith(">"):
@@ -1764,14 +1790,40 @@ def cmd_briefs(args):
     emit({"briefs": written})
 
 
+def _draw_with_archify(repo, app_id, names):
+    """One result per diagram, like the draw.io results of cmd_diagrams, with `images`: the SVG files to show, in order."""
+    import archify
+    specs, results = {}, []
+    for path in sorted(_specs(repo, app_id).glob("*.json")):
+        try:
+            specs[path.stem] = load_json(path)
+        except ValueError as error:
+            if path.stem in names:
+                results.append({"name": path.stem, "ok": False, "problems": ["not valid JSON: %s" % error]})
+    names = [name for name in names if name in specs]
+    try:
+        drawn = archify.draw(names, specs, repo / DOCS_DIR / app_id / "diagrams", _work(repo, "archify", app_id))
+    except archify.ArchifyMissing as error:
+        return results + [{"name": name, "ok": False, "problems": ["%s: run setup_check.py archify" % error]} for name in names]
+    return results + [{"name": name, "ok": not diagram["problems"], "problems": diagram["problems"],
+                       "images": [image.relative_to(repo).as_posix() for image in diagram["images"]]} for name, diagram in drawn.items()]
+
+
 def cmd_diagrams(args):
     """Lay out, export and check every diagram spec of an app (or those starting with --only) in one call.
-    Exports a PNG only for flagged diagrams, so an agent looks at those and nothing else."""
+    Exports a PNG only for flagged draw.io diagrams, so an agent looks at those and nothing else."""
     repo = Path(args.repo).resolve()
     specs = sorted(_specs(repo, args.app).glob("*.json"))
     if args.only:
         prefixes = tuple(args.only.split(","))
         specs = [p for p in specs if p.stem.startswith(prefixes)]
+    if args.mode == "archify":
+        results = _draw_with_archify(repo, args.app, [p.stem for p in specs])
+        emit({"diagrams": len(results), "flagged": [r for r in results if not r["ok"]],
+              "exported": sum(1 for r in results if r.get("images")),
+              "split": {r["name"]: r["images"] for r in results if len(r.get("images", [])) > 1},
+              "interactive": _work(repo, "archify", args.app).relative_to(repo).as_posix()})
+        return
     layout = Path(__file__).resolve().parent / "diagram_layout.py"
     drawio = args.drawio or host.find_drawio()
     if drawio and not (shutil.which(drawio) or Path(drawio).is_file()):
@@ -2121,6 +2173,13 @@ def section_place(docs, sid):
     return None, None
 
 
+def _shown_diagram(repo, app_state, sid):
+    """The first diagram file of a Dev Guide section, or None."""
+    images = IMAGE_RE.findall(section_place(guide_docs(repo, app_state, "dev"), sid)[1] or "")
+    path = repo / DOCS_DIR / app_state["app_id"] / "diagrams" / Path(images[0]).name if images else None
+    return path if path and path.exists() else None
+
+
 def review_sections(repo, app_state, keys):
     """What a reviewer needs to find these sections and their code without searching: [{section, file, lines, files,
     specs}], and for a flow its level, its similar flows and the code behind its entry."""
@@ -2135,11 +2194,14 @@ def review_sections(repo, app_state, keys):
         if place is None:
             continue
         item = dict(place, section=key, files=app_state.get("sections", {}).get(key, {}).get("files", []))
-        diagrams = [Path(image).name[:-len(".drawio.svg")] for image in IMAGE_RE.findall(text)]
-        if diagrams:
-            specs = {name: _specs(repo, app_state["app_id"]) / (name + ".json") for name in diagrams}
-            item["specs"] = [(spec if spec.exists() else repo / DOCS_DIR / app_state["app_id"] / "diagrams" / (name + ".drawio.svg")).relative_to(repo).as_posix()
-                             for name, spec in specs.items()]
+        images = [Path(image).name for image in IMAGE_RE.findall(text)]
+        if images:
+            app_id, sources = app_state["app_id"], {}
+            for name in images:
+                spec = _specs(repo, app_id) / (IMAGE_NAME_RE.match(name).group("id") + ".json")
+                source = spec if spec.exists() else repo / DOCS_DIR / app_id / "diagrams" / name
+                sources[source.relative_to(repo).as_posix()] = None
+            item["specs"] = list(sources)
         flow = flows.get(sid.split("/", 1)[1]) if sid.startswith("app-flow/") else None
         if flow:
             item.update(level=flow_levels.level(flow), effects=flow.get("effects"), code=code_of(repo, index, app_state, flow),
@@ -2306,6 +2368,88 @@ def cmd_svg_theme(args):
             host.write_text(svg, apply_theme(svg.read_text(encoding="utf-8"), mode))
             done.append(svg.relative_to(repo).as_posix())
     emit({"mode": mode, "themed": len(done), "files": done})
+
+
+def cmd_redraw(args):
+    """Switch documented apps from draw.io to archify: draw every draw.io diagram of the guides again from its spec, and
+    show the new files in the guides and the app's README. No model, and no other text changes. A diagram that can't be
+    drawn well keeps its draw.io file. A replaced file is deleted when git has the same version of it."""
+    import setup_check
+    repo = Path(args.repo).resolve()
+    state_path = repo / DOCS_DIR / ".docgen" / "state.json"
+    if not state_path.exists():
+        emit({"error": "no docs/.docgen/state.json: run /app-docs:generate first"}, 2)
+    apps = load_json(state_path).get("apps", {})
+    if args.app and args.app not in apps:
+        emit({"error": "no app %s. Documented: %s" % (args.app, ", ".join(sorted(apps)))}, 2)
+    found = setup_check.archify_problems()
+    if found:
+        emit({"error": "archify isn't ready on this computer. Nothing was changed.\n%s" % setup_check.explain(found)}, 2)
+    report = {app_id: _redraw_app(repo, app_id) for app_id in ([args.app] if args.app else sorted(apps))
+              if (repo / DOCS_DIR / ".docgen" / "apps" / (app_id + ".json")).exists()}
+    emit({"redrawn": sum(len(app["redrawn"]) for app in report.values()), "kept_drawio": sum(len(app["kept_drawio"]) for app in report.values()), "apps": report})
+
+
+def _redraw_app(repo, app_id):
+    state_path = repo / DOCS_DIR / ".docgen" / "apps" / (app_id + ".json")
+    app_state, folder = load_json(state_path), repo / DOCS_DIR / app_id / "diagrams"
+    pages = [doc.path for kind in ("dev", "op") for doc in guide_docs(repo, app_state, kind)]
+    pages += [readme for readme in [repo / app_state.get("root", ".") / "README.md"] if readme.is_file()]
+
+    def shown():
+        """The diagram files of this app that a page shows."""
+        targets = {(page.parent / image).resolve() for page in pages for image in IMAGE_RE.findall(page.read_text(encoding="utf-8"))}
+        return {path for path in targets if path.parent == folder.resolve()}
+
+    before = shown()
+    old = {IMAGE_NAME_RE.match(path.name).group("id"): path for path in sorted(before) if path.name.endswith(".drawio.svg")}
+    drawn = {result["name"]: result for result in _draw_with_archify(repo, app_id, list(old))}
+    kept, new = {}, {}
+    for name, path in old.items():
+        result = drawn.get(name, {"problems": ["no spec in docs/.docgen/specs/%s/" % app_id]})
+        images = [repo / image for image in result.get("images", [])]
+        if not result["problems"]:
+            new[path] = images
+            continue
+        kept[name] = result["problems"]
+        for image in images:
+            if image.resolve() not in before:
+                image.unlink()
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        changed = _show_instead(text, page.parent, new)
+        if changed != text:
+            host.write_text(page, changed)
+    for kind in ("dev", "op"):
+        for doc in guide_docs(repo, app_state, kind):
+            for _, sid in doc.anchors:
+                entry = app_state.get("sections", {}).get("%s:%s" % (kind, sid))
+                if entry and "diagram" in entry:
+                    entry["diagram"] = _diagram_program(doc.section_text(sid))
+    save_json(state_path, app_state)
+    unused = [path for path in new if path not in shown()]
+    deleted = [path for path in unused if _is_committed(repo, path)]
+    for path in deleted:
+        path.unlink()
+    return {"redrawn": sorted(name for name in old if name not in kept), "kept_drawio": kept,
+            "deleted": len(deleted), "not_deleted": [path.relative_to(repo).as_posix() for path in unused if path not in deleted]}
+
+
+def _show_instead(text, folder, new):
+    """The text with other images: new = {diagram file: [files that replace it]}. Links are relative to `folder`."""
+    def swap(match):
+        indent, alt, link = match.groups()
+        target = (folder / link).resolve()
+        images = ["%s%s" % (link[:-len(target.name)], image.name) for image in new.get(target, [])]
+        if len(images) < 2:
+            return "%s![%s](%s)" % (indent, alt, images[0] if images else link)
+        part = "%s**Part {0} of {1}**\n\n%s![{2}, part {0} of {1}]({3})" % (indent, indent)
+        return "\n\n".join(part.format(i, len(images), alt, image) for i, image in enumerate(images, start=1))
+    return re.sub(r"(?m)^([ \t]*)!\[([^\]]*)\]\(([^)\s]+\.drawio\.svg)\)", swap, text)
+
+
+def _is_committed(repo, path):
+    return bool(git(repo, "ls-files", "--", str(path), check=False).strip()) and not git(repo, "status", "--porcelain", "--", str(path), check=False).strip()
 
 
 # ---------------------------------------------------------------- migrate
@@ -2504,11 +2648,11 @@ def _readme_plan(repo):
 
         def rel(target):
             return os.path.relpath(repo / target, readme.parent).replace(os.sep, "/")
-        structure = repo / DOCS_DIR / app_id / "diagrams" / "structure.drawio.svg"
+        structure = _shown_diagram(repo, app_state, "structure")
         apps.append({
             "app_id": app_id, "root": root, "readme": readme.relative_to(repo).as_posix(),
             "dev_guide": rel(app_state["docs"]["dev"]), "user_guide": rel(app_state["docs"]["operator"]),
-            "structure_diagram": rel(structure.relative_to(repo).as_posix()) if structure.exists() else None,
+            "structure_diagram": rel(structure.relative_to(repo).as_posix()) if structure else None,
             "docmost_url": pages.get(app_id, {}).get("url"),
             "verified_sha": verified, "verified_date": latest.get("date"), "verified_branch": latest.get("branch"),
             "head_sha": head, "commits_since_verified": int(behind) if behind.isdigit() else None,
@@ -2874,6 +3018,7 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--app", required=True)
     p.add_argument("--only", help="comma-separated spec name prefixes, e.g. a flow id")
+    p.add_argument("--mode", choices=["drawio", "archify"], default="drawio", help="the program that draws (default: drawio)")
     p.add_argument("--drawio", help="path to the draw.io CLI (default: found on PATH)")
     p = sub.add_parser("assemble")
     p.add_argument("--repo", default=".")
@@ -2904,8 +3049,11 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--app")
     p.add_argument("--mode", choices=["adaptive", "light"])
+    p = sub.add_parser("redraw", help="switch documented apps from draw.io to archify, from their specs, without a model")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app", help="only this app (default: all)")
     args = parser.parse_args()
-    handlers = {"meta": cmd_meta, "detect": cmd_detect, "author": cmd_author, "drift": cmd_drift,
+    handlers = {"redraw": cmd_redraw, "meta": cmd_meta, "detect": cmd_detect, "author": cmd_author, "drift": cmd_drift,
                 "validate": cmd_validate, "svg-theme": cmd_svg_theme, "migrate": cmd_migrate, "readme-plan": cmd_readme_plan,
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,

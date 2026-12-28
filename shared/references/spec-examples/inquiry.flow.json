@@ -6,12 +6,14 @@
    "id": "s",
    "kind": "start",
    "spine": true,
+   "phase": "Receive & validate",
    "label": "POST /inquiry\nInquiryRequest JSON · header api_key"
   },
   {
    "id": "n1",
    "kind": "step",
    "spine": true,
+   "phase": "Receive & validate",
    "label": "Logger middleware\nStartTransaction(rrn, \"inquiry\")"
   },
   {
@@ -24,6 +26,7 @@
    "id": "d2",
    "kind": "decision",
    "spine": true,
+   "phase": "Receive & validate",
    "label": "api_key valid?"
   },
   {
@@ -41,6 +44,7 @@
    "id": "d3",
    "kind": "decision",
    "spine": true,
+   "phase": "Receive & validate",
    "label": "Content-Type JSON?"
   },
   {
@@ -58,6 +62,7 @@
    "id": "d3b",
    "kind": "decision",
    "spine": true,
+   "phase": "Receive & validate",
    "label": "body parses?"
   },
   {
@@ -75,6 +80,7 @@
    "id": "n4",
    "kind": "step",
    "spine": true,
+   "phase": "Call partner",
    "label": "Service.Inquiry\ntransid = TXN_ID_PREFIX + rrn"
   },
   {
@@ -87,6 +93,7 @@
    "id": "n6",
    "kind": "step",
    "spine": true,
+   "phase": "Call partner",
    "label": "partner.Client.Inquiry\nPOST PARTNER_INQUIRY_URL"
   },
   {
@@ -104,6 +111,7 @@
    "id": "d6a",
    "kind": "decision",
    "spine": true,
+   "phase": "Call partner",
    "label": "dial or DNS error?"
   },
   {
@@ -121,6 +129,7 @@
    "id": "d6b",
    "kind": "decision",
    "spine": true,
+   "phase": "Call partner",
    "label": "no usable reply?"
   },
   {
@@ -138,6 +147,7 @@
    "id": "d6c",
    "kind": "decision",
    "spine": true,
+   "phase": "Call partner",
    "label": "other error?"
   },
   {
@@ -155,6 +165,7 @@
    "id": "d7",
    "kind": "decision",
    "spine": true,
+   "phase": "Map response, write logs, respond",
    "label": "status in RC map?"
   },
   {
@@ -172,6 +183,7 @@
    "id": "d8",
    "kind": "decision",
    "spine": true,
+   "phase": "Map response, write logs, respond",
    "label": "name or ref too long?"
   },
   {
@@ -189,6 +201,7 @@
    "id": "n8",
    "kind": "step",
    "spine": true,
+   "phase": "Map response, write logs, respond",
    "label": "respCode = mapped RC\nbillData = NewBillData(...)"
   },
   {
@@ -201,12 +214,14 @@
    "id": "sub",
    "kind": "subflow",
    "spine": true,
+   "phase": "Map response, write logs, respond",
    "label": "▶ Write transaction log + ledger"
   },
   {
    "id": "ok",
    "kind": "ok",
    "spine": true,
+   "phase": "Map response, write logs, respond",
    "label": "HTTP 200 {respCode, billData}"
   },
   {

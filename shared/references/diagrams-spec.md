@@ -1,8 +1,8 @@
 # Diagrams: spec format (diagram version 8)
 
-The JSON input of `diagram_layout.py`, for draw.io mode.
+The JSON that a diagram is drawn from, in draw.io and in archify mode.
 
-## 13. Diagram spec format (input of `diagram_layout.py`)
+## 13. Diagram spec format
 
 One JSON file per diagram. Full worked examples (a real flowchart with notes and rejoins, a zoned data-flow, a sequence with frames, a state machine) are in `references/spec-examples/`. Labels may contain `\n` for line breaks; the script also wraps long lines.
 
@@ -31,6 +31,7 @@ One JSON file per diagram. Full worked examples (a real flowchart with notes and
 - `type`: `flowchart` (top-down, spine) · `state` (left-to-right) · `dataflow` / `structure` (zones, top-down).
 - Node `kind`: `start` `client` `step` `subflow` `decision` `db` `file` `object` `cache` `store` `queue` `internal` `external` `ok` `err` `note` `state` `initial` `final`. Colors and shapes come from the kind (section 8). Storage always uses the specific kind (`db`, `file`, `object`, `cache`); `store` is only for storage that is none of those.
 - `"spine": true` on every node of the happy path, in order. Exactly one straight column.
+- `"phase": "Call partner"` on the spine nodes of a long flowchart, only when its happy path has **more than 8 steps**. Give every spine node one: 2 to 6 phases, each with 3 to 6 consecutive steps. Use the phase names of the flow's sequence diagram, and join short ones (`Write logs, respond`). archify draws one diagram per phase, linked to each other, because its text gets too small on a long row; without phases it splits the flow evenly, and the parts have no good names. The draw.io drawing ignores it. Other nodes need no phase: they go with the step that leads to them.
 - `"note_for": "<id>"` on notes. The script draws the dashed connector itself.
 - Edge `kind`: `success` (happy path) · `normal` · `error` (ends at an error end point) · `rejoin` (an error path that continues to a later spine step, sharing the right-hand channel) · `async` · `external` (state diagrams: cron, other app, manual). `"both": true` draws arrows on both ends.
 - Data-flow / structure: add `"zones": [{"id": "callers", "label": "Callers"}, {"id": "app", "label": "<app name>"}, {"id": "external", "label": "External systems"}, {"id": "db", "label": "Database (SQL)"}, {"id": "files", "label": "File storage (local disk)"}]` (one zone per storage type that exists) and a `"zone"` on every node. The first zone is the top row.
