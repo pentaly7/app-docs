@@ -22,8 +22,8 @@ from diagram_layout import SpecError  # noqa: E402
 
 # Pinned: archify changes every day, and a new version can move every box of a committed diagram.
 # To update: change both, then look at the spec examples again. The npm package "archify" is another project.
-VERSION = "3.4.0"
-SHA256 = "559015d0ad1e863ad381d6fe42c0b7362a966a5d3ac41b161681603213dfa799"
+VERSION = "3.5.0"
+SHA256 = "beaf5f36a6d929fcc8bde223c71ead1480236e4d7345e633d905bf366fa7d1cc"
 URL = "https://github.com/tt-a1i/archify/releases/download/v%s/archify.zip" % VERSION
 DRAW_TIMEOUT = 180      # seconds, for one program: archify checks its drawing in a real browser
 SVG_ENDING = ".archify.svg"

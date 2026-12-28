@@ -19,7 +19,7 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 Skills this plugin uses:
 - **[humanizer-indonesia](https://github.com/adhiprib/humanizer-indonesia)** (dependency, always used): polishes every changed User Guide section, prose and table text in `semiformal` register, with the plugin's own voice preset (`shared/references/voice-operator-docs.md`). If it isn't installed, the plugin warns and uses its fallback rules. Install it with `git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`.
 - **[draw.io skill](https://github.com/Agents365-ai/drawio-skill)** (optional): add `drawio` to the command, or run the skill first in the same session, to get editable `.drawio.svg` diagrams. Shapes are never placed by hand: agents write a small spec per diagram and the plugin's `shared/scripts/diagram_layout.py` lays it out with **Graphviz**: a straight happy path, side exits for errors, one shared channel for errors that continue, notes on the left, zones for data-flow, numbered circles in sequence diagrams. If the skill, draw.io or Graphviz doesn't work on your computer, the run stops before it starts any agent and tells you how to install what is missing. Without `drawio` in the command, diagrams are colored Mermaid blocks. It uses `disable-model-invocation`, so when you ask for it the plugin reads its `SKILL.md` directly, because subagents can't inherit skills loaded in your session.
-- **[archify](https://github.com/tt-a1i/archify)** (optional, a program and not a skill): add `archify` to the command to draw the same specs with archify instead of draw.io. A flow with more than 8 steps on its happy path becomes several linked diagrams. Each diagram gets an `.archify.svg` for the guides, which GitLab and Docmost show like any image, and an interactive HTML page in `docs/.docgen/.work/archify/<app>/`. The pages aren't committed (about 1.2 MB each): draw them again on any computer with `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. If something is missing, the run stops first, as with `drawio`. You can't edit an archify drawing by hand: change its spec.
+- **[archify](https://github.com/tt-a1i/archify)** (optional, a program and not a skill): add `archify` to the command to draw the same specs with archify instead of draw.io. A flow with more than 8 steps on its happy path becomes several linked diagrams. Each diagram gets an `.archify.svg` for the guides, which GitLab and Docmost show like any image, and an interactive HTML page in `docs/.docgen/.work/archify/<app>/`. The pages aren't committed (about 0.9 MB each): draw them again on any computer with `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. If something is missing, the run stops first, as with `drawio`. You can't edit an archify drawing by hand: change its spec.
 
 ## Diagrams
 
@@ -200,6 +200,10 @@ A new plugin version never rewrites your docs by itself. New rules (levels, diag
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 4.1.0 (to 4.1.1)
+
+**archify 3.5.0** instead of 3.4.0. Install it once per computer: `python3 shared/scripts/setup_check.py install archify`. Until then, an `archify` run stops before it starts and says so. Committed diagrams stay as they are; to draw an app's diagrams again, use `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. You can delete `~/.app-docs/archify-3.4.0`.
 
 ### From 4.0.2 (to 4.1.0)
 

@@ -334,7 +334,7 @@ def _sequence(name, spec, page):
                 steps.append((step, ", ".join(c for c in conditions if c)))
     walk(spec.get("steps", []), [])
 
-    # archify draws no arrow from a system to itself and no free notes: both become the note of the arrow before them
+    # archify has no free notes, and before 3.5.0 no arrow from a system to itself: both become the note of the arrow before them
     messages, shown_at, early = [], {}, []
     number = 0      # as in the draw.io drawing: the story under the diagram refers to it, and it counts self-messages too
     for i, (step, condition) in enumerate(steps):
