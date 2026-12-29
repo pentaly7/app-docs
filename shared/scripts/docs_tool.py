@@ -20,7 +20,7 @@ Subcommands (all print JSON to stdout):
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
   diagrams    lay out, export and check an app's diagrams in one call; PNGs only for flagged ones
-  pages       build an app's guides as HTML pages from their drafts (docs/<app>/user, docs/<app>/dev)
+  pages       build an app's guides as HTML pages from their drafts (docs/<app>/pages), or try one page
   redraw      switch documented apps from draw.io to archify, from their specs (no model)
   assemble    merge flow agents' fragments into the guides, facts and app state, then render
   readme      rewrite the READMEs from the Dev Guides and facts (no model)
@@ -909,6 +909,25 @@ def _secret_values_from_env_files(repo):
     return values
 
 
+def leaks(line, env_secrets):
+    """What a line of documentation must not show, as [(rule, message)]: values from .env files, other secrets, and card numbers."""
+    found = [("secret-leak", "value from a .env file appears (%s…)" % value[:3]) for value in env_secrets if value in line]
+    for name, pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(line):
+            secret = match.group(match.lastindex) if match.lastindex else match.group(0)
+            if secret.lower().strip("*") not in PLACEHOLDER_SECRETS and not secret.startswith(("<", "$", "{", "%")):
+                found.append(("secret-pattern", "possible %s (%s…)" % (name, secret[:3])))
+    return found + [("pan-unmasked", "card number %s… not masked (first 6 and last 4 only)" % pan[:6]) for pan in find_pans(line)]
+
+
+def voice_problems(line):
+    """What doesn't fit the voice of the User Guide in a line of Indonesian text."""
+    prose = re.sub(r"`[^`]*`", "", line)
+    return (["uses '%s' (operator guide addresses no one)" % word for word in PRONOUN_RE.findall(prose)]
+            + ["slang '%s' (semiformal, no slang)" % word for word in SLANG_RE.findall(prose)]
+            + (["em/en dash in operator prose"] if DASH_RE.search(prose) else []))
+
+
 def _is_code_ref(path, ext, repo):
     return "/" in path or ext.lower() in CODE_EXTS or (Path(repo) / path).exists()
 
@@ -1258,13 +1277,7 @@ def cmd_validate(args):
                             fail(doc.rel, i, "pan-unmasked", "%s: card number %s… not masked (first 6 and last 4 only)" % (image, pan[:6]))
                         warnings.extend("%s: %s" % (image, note) for note in notes)
                 if kind == "operator" and not ANCHOR_RE.match(line.strip()) and not line.startswith(">"):
-                    prose = re.sub(r"`[^`]*`", "", line)
-                    for word in PRONOUN_RE.findall(prose):
-                        warnings.append("%s:%d uses '%s' (operator guide addresses no one)" % (doc.rel, i, word))
-                    for word in SLANG_RE.findall(prose):
-                        warnings.append("%s:%d slang '%s' (semiformal, no slang)" % (doc.rel, i, word))
-                    if DASH_RE.search(prose):
-                        warnings.append("%s:%d em/en dash in operator prose" % (doc.rel, i))
+                    warnings += ["%s:%d %s" % (doc.rel, i, problem) for problem in voice_problems(line)]
                 for match in CODE_REF_RE.finditer(line):
                     path, ext, start, end = match.group(1), match.group(2), int(match.group(3)), match.group(4)
                     if not _is_code_ref(path, ext, repo):
@@ -1301,17 +1314,8 @@ def cmd_validate(args):
                         warnings.append("%s:%d none of %s appears in the cited lines" % (doc.rel, i, ", ".join("`%s`" % x for x in symbols[:3])))
                 if kind == "operator" and any(mark in line for mark in DEV_ONLY_MARKS):
                     fail(doc.rel, i, "operator-mark", "dev-only mark in operator guide")
-                for value in env_secrets:
-                    if value in line:
-                        fail(doc.rel, i, "secret-leak", "value from a .env file appears (%s…)" % value[:3])
-                for name, pattern in SECRET_PATTERNS:
-                    for found in pattern.finditer(line):
-                        secret = found.group(found.lastindex) if found.lastindex else found.group(0)
-                        if secret.lower().strip("*") in PLACEHOLDER_SECRETS or secret.startswith(("<", "$", "{", "%")):
-                            continue
-                        fail(doc.rel, i, "secret-pattern", "possible %s (%s…)" % (name, secret[:3]))
-                for pan in find_pans(line):
-                    fail(doc.rel, i, "pan-unmasked", "card number %s… not masked (first 6 and last 4 only)" % pan[:6])
+                for rule, message in leaks(line, env_secrets):
+                    fail(doc.rel, i, rule, message)
 
     for machine in app_state.get("state_machines", []) if app_state.get("fsm") else []:
         values = {str(st.get("value")) for st in machine.get("states", [])}
@@ -1776,6 +1780,7 @@ def cmd_briefs(args):
         brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
                  "spec_dir": _specs(repo, app_id).relative_to(repo).as_posix(),
                  "flows": [{"flow": f, "level": flow_levels.level(f), "numbers": numbering[f["id"]],
+                            "written": {kind: section_place(guide_docs(repo, app_state, kind), "app-flow/%s" % f["id"])[0] for kind in ("dev", "op")},
                             "code": code_of(repo, index, app_state, f),
                             "similar": [{"flow": s["id"], "label": s.get("label"), "code": code_of(repo, index, app_state, s)}
                                         for s in flow_levels.similar(f, app_state["flows"])],
@@ -1814,17 +1819,17 @@ def cmd_pages(args):
     import archify
     import guide_pages
     repo = Path(args.repo).resolve()
-    drafts = {guide: repo / DOCS_DIR / args.app / guide for guide in guide_pages.GUIDES}
-    drafts = {guide: folder for guide, folder in drafts.items() if folder.is_dir()}
-    if not drafts:
-        raise ValueError("%s has no page drafts: docs/%s/user and docs/%s/dev don't exist" % ((args.app,) * 3))
-    out = Path(args.out).resolve() if args.out else _work(repo, "pages", args.app)
+    guides = [guide for guide in guide_pages.GUIDES if guide_pages.folder(repo, args.app, guide).is_dir()]
+    if not guides:
+        raise ValueError("%s has no page drafts: %s doesn't exist" % (args.app, guide_pages.folder(repo, args.app, "user").parent.as_posix()))
+    out = Path(args.out).resolve() if args.out else _work(repo, "pages", args.app, *(["preview"] if args.only else []))
     try:
-        problems = {guide: guide_pages.build(folder, out / guide, guide) for guide, folder in drafts.items()}
+        problems = {guide: guide_pages.build(repo, args.app, guide, out / guide, args.only) for guide in guides}
     except archify.ArchifyMissing as error:
         raise RuntimeError("%s: run setup_check.py archify" % error)
     wrong = {"%s/%s" % (guide, page): found for guide, pages in problems.items() for page, found in pages.items() if found}
-    emit({"built": [str(out / guide) for guide, pages in problems.items() if not any(pages.values())], "problems": wrong}, 1 if wrong else 0)
+    built = [out / guide / ("%s.html" % (args.only or guide_pages.START_PAGE)) for guide, pages in problems.items() if not any(pages.values())]
+    emit({"open": [page.as_posix() for page in built], "problems": wrong}, 1 if wrong else 0)
 
 
 def cmd_diagrams(args):
@@ -3035,6 +3040,7 @@ def main():
     p = sub.add_parser("pages")
     p.add_argument("--repo", default=".")
     p.add_argument("--app", required=True)
+    p.add_argument("--only", help="try one page, e.g. a flow id, before the other pages exist: its links aren't checked")
     p.add_argument("--out", help="where the folders `user` and `dev` go (default: docs/.docgen/.work/pages/<app>, not committed)")
     p = sub.add_parser("diagrams")
     p.add_argument("--repo", default=".")

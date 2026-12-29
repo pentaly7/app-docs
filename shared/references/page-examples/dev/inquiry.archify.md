@@ -34,12 +34,12 @@
 | caller | Sends `POST /inquiry` and reads `respCode`, not only the HTTP status. |
 
 @steps id=call-steps
-| c1 | HTTP server | `StartTransaction` logs step 1 `IN` (`internal/server/middleware/logger.go:18-37`). Then `auth.go:22-35` compares `api_key` with `SERVER.API_KEY`. An empty config value accepts a missing header. | inquiry-calls | http |
+| c1 | HTTP server | `StartTransaction` logs step 1 `IN` (`internal/server/middleware/logger.go:18-37`). Then `internal/server/auth.go:22-35` compares `api_key` with `SERVER.API_KEY`. An empty config value accepts a missing header. | inquiry-calls | http |
 | c2 | Service.Inquiry | Sets `transid` to `TXN_ID_PREFIX + rrn` and normalises `customerId`. | inquiry-calls | svc |
 | c3 | Partner API | Receives `transid`, `customerId` and `channel`. The limit is `CLIENT.PARTNER.TIMEOUT`. | inquiry-calls | partner |
 | c4 | Database | Both inserts have the limit `DATABASE.TIMEOUT`. `TRANS_FLAG` is 1 and `TRANS_AMOUNT` is 0. | inquiry-calls | db |
 
-## What does each step do, and where can it fail? {#branches}
+## What does each step do, and where can it fail? {#flow}
 
 @workflow id=inquiry-full title="Inquiry, all steps and branches"
 | role external | Partner |
@@ -49,65 +49,65 @@
 | role frontend | Start and end |
 | lane l1 | Receive |
 | lane l2 | API key |
-| lane l3 | Content type |
+| lane l3 | Header |
 | lane l4 | Body |
-| lane l5 | Ask the partner |
+| lane l5 | Partner |
 | lane l6 | Connection |
 | lane l7 | Reply |
-| lane l8 | Client error |
+| lane l8 | Client |
 | lane l9 | RC map |
 | lane l10 | Bill data |
 | lane l11 | Finish |
-| start | POST /inquiry | frontend | l1 |
-| log | Logger middleware | backend | l1 |
-| key | api_key valid? | backend | l2 |
+| start1 | POST /inquiry | frontend | l1 |
+| log1 | Logger middleware | backend | l1 |
+| key1 | api_key valid? | backend | l2 |
 | e401 | 401 invalid api key | security | l2 |
-| type | Content-Type JSON? | backend | l3 |
+| type1 | Content-Type JSON? | backend | l3 |
 | e422 | 422 plain text | security | l3 |
-| parse | Body parses? | backend | l4 |
+| parse1 | Body parses? | backend | l4 |
 | e400 | 400 Bad request | security | l4 |
-| service | Service.Inquiry | backend | l5 |
-| client | Client.Inquiry | backend | l5 |
+| service1 | Service.Inquiry | backend | l5 |
+| client1 | Client.Inquiry | backend | l5 |
 | api | Partner billing API | external | l5 |
-| dial | Dial or DNS error? | backend | l6 |
+| dial1 | Dial or DNS error? | backend | l6 |
 | rc89 | respCode 89, then logs | database | l6 |
-| reply | No usable reply? | backend | l7 |
+| reply1 | No usable reply? | backend | l7 |
 | rc68 | respCode 68, then logs | database | l7 |
-| other | Other error? | backend | l8 |
+| other1 | Other error? | backend | l8 |
 | rc05 | respCode 05, then logs | database | l8 |
-| lookup | Status in RC map? | backend | l9 |
+| lookup1 | Status in RC map? | backend | l9 |
 | rc68map | respCode 68, then logs | database | l9 |
-| long | Name or ref too long? | backend | l10 |
+| long1 | Name or ref too long? | backend | l10 |
 | e500 | 500 negative Repeat | security | l10 |
-| build | NewBillData | backend | l11 |
-| logs | Write both logs | backend | l11 |
+| build1 | NewBillData | backend | l11 |
+| logs1 | Write both logs | backend | l11 |
 | ok | 200 with respCode | frontend | l11 |
-| start > log |  |
-| log > key |  |
-| key > type | yes |
-| key > e401 | no |
-| type > parse | yes |
-| type > e422 | no |
-| parse > service | yes |
-| parse > e400 | no |
-| service > client |  |
-| client > api | POST |
-| client > dial |  |
-| dial > reply | no |
-| dial > rc89 | yes |
-| reply > other | no |
-| reply > rc68 | yes |
-| other > lookup | no |
-| other > rc05 | yes |
-| lookup > long | yes |
-| lookup > rc68map | no |
-| long > build | no |
-| long > e500 | yes |
-| build > logs |  |
-| logs > ok |  | emphasis |
+| start1 > log1 |  |
+| log1 > key1 |  |
+| key1 > type1 | yes |
+| key1 > e401 | no |
+| type1 > parse1 | yes |
+| type1 > e422 | no |
+| parse1 > service1 | yes |
+| parse1 > e400 | no |
+| service1 > client1 |  |
+| client1 > api | POST |
+| client1 > dial1 |  |
+| dial1 > reply1 | no |
+| dial1 > rc89 | yes |
+| reply1 > other1 | no |
+| reply1 > rc68 | yes |
+| other1 > lookup1 | no |
+| other1 > rc05 | yes |
+| lookup1 > long1 | yes |
+| lookup1 > rc68map | no |
+| long1 > build1 | no |
+| long1 > e500 | yes |
+| build1 > logs1 |  |
+| logs1 > ok |  | emphasis |
 
 @details diagram=inquiry-full
-| start | `InquiryRequest` as JSON, with the header `api_key`. |
+| start1 | `InquiryRequest` as JSON, with the header `api_key`. |
 | e401 | Body `{message: invalid api key}`. The flow stops before the service, so no row is written. |
 | e422 | `text/plain`. The flow stops before parsing, and the partner is not called. |
 | e400 | `text/plain`, `Bad request: ...`. The partner is not called. |
@@ -119,22 +119,22 @@
 | e500 | `strings: negative Repeat count`, from the panic in `NewBillData`. |
 
 @steps id=full-steps
-| f1 | Logger middleware | `StartTransaction(rrn, "inquiry")` logs step 1 `IN` before any check (`internal/server/middleware/logger.go:18-37`). | inquiry-full | log |
-| f2 | api_key valid? | The header must equal `SERVER.API_KEY` (`internal/server/auth.go:22-35`). An empty config value accepts a missing header. On `401`, no row is written. | inquiry-full | key |
-| f3 | Content-Type JSON? | `Bind().WithAutoHandling().Body()` refuses a missing or non-JSON `Content-Type` before parsing. | inquiry-full | type |
-| f4 | Body parses? | Malformed JSON or a wrong field type gives `400`. A missing required field gives `500` with a validation error. | inquiry-full | parse |
-| f5 | Service.Inquiry | Sets `transid` to `TXN_ID_PREFIX + rrn` and normalises `customerId`. A deferred call writes both logs on every return from here. | inquiry-full | service |
-| f6 | Client.Inquiry | Sends `transid`, `customerId` and `channel` to `PARTNER_INQUIRY_URL`. The limit is `CLIENT.PARTNER.TIMEOUT`. | inquiry-full | client |
-| f7 | Dial or DNS error? | `ErrUnreachable`: the request never reached the partner. | inquiry-full | dial |
-| f8 | No usable reply? | `ErrNoResponse`: timeout, body read error, non-2xx status (4xx too) or non-JSON body. | inquiry-full | reply |
-| f9 | Other error? | JSON marshal error or an unparsable URL. Nothing is logged for it. | inquiry-full | other |
-| f10 | Status in RC map? | `rcStore.Lookup(status)` reads the map in memory. An unknown status logs `failed to look up rc`. | inquiry-full | lookup |
-| f11 | Name or ref too long? | The limits are 30 bytes for `customerName` and 11 for `billReference`. A longer value makes `strings.Repeat` panic, and `recover` returns `500`. | inquiry-full | long |
-| f12 | NewBillData | Fills `billData` and `additionalData` (`accountNo`, `dueDay`, `autoDebitStatus`, `refNo`). | inquiry-full | build |
-| f13 | Write both logs | Inserts into `TXN_LOG` and `LEDGER_TRANS` in parallel. A failed insert does not change the response. | inquiry-full | logs |
+| f1 | Logger middleware | `StartTransaction(rrn, "inquiry")` logs step 1 `IN` before any check (`internal/server/middleware/logger.go:18-37`). | inquiry-full | log1 |
+| f2 | api_key valid? | The header must equal `SERVER.API_KEY` (`internal/server/auth.go:22-35`). An empty config value accepts a missing header. On `401`, no row is written. | inquiry-full | key1 |
+| f3 | Content-Type JSON? | `Bind().WithAutoHandling().Body()` refuses a missing or non-JSON `Content-Type` before parsing. | inquiry-full | type1 |
+| f4 | Body parses? | Malformed JSON or a wrong field type gives `400`. A missing required field gives `500` with a validation error. | inquiry-full | parse1 |
+| f5 | Service.Inquiry | Sets `transid` to `TXN_ID_PREFIX + rrn` and normalises `customerId`. A deferred call writes both logs on every return from here. | inquiry-full | service1 |
+| f6 | Client.Inquiry | Sends `transid`, `customerId` and `channel` to `PARTNER_INQUIRY_URL`. The limit is `CLIENT.PARTNER.TIMEOUT`. | inquiry-full | client1 |
+| f7 | Dial or DNS error? | `ErrUnreachable`: the request never reached the partner. | inquiry-full | dial1 |
+| f8 | No usable reply? | `ErrNoResponse`: timeout, body read error, non-2xx status (4xx too) or non-JSON body. | inquiry-full | reply1 |
+| f9 | Other error? | JSON marshal error or an unparsable URL. Nothing is logged for it. | inquiry-full | other1 |
+| f10 | Status in RC map? | `rcStore.Lookup(status)` reads the map in memory. An unknown status logs `failed to look up rc`. | inquiry-full | lookup1 |
+| f11 | Name or ref too long? | The limits are 30 bytes for `customerName` and 11 for `billReference`. A longer value makes `strings.Repeat` panic, and `recover` returns `500`. | inquiry-full | long1 |
+| f12 | NewBillData | Fills `billData` and `additionalData` (`accountNo`, `dueDay`, `autoDebitStatus`, `refNo`). | inquiry-full | build1 |
+| f13 | Write both logs | Inserts into `TXN_LOG` and `LEDGER_TRANS` in parallel. A failed insert does not change the response. | inquiry-full | logs1 |
 | f14 | 200 with respCode | The status is HTTP `200` also when `respCode` is an error. | inquiry-full | ok |
 
-## What happens when a log insert fails? {#log-write}
+## What happens when a log insert fails? {#writes}
 
 | Insert error | What happens to the row |
 | --- | --- |

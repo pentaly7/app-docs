@@ -52,27 +52,32 @@ class Folder(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.out = self.folder / "out/user"
 
-    def build(self, guide="user", **pages):
-        drafts = self.folder / "drafts"
+    def build(self, guide="user", only=None, **pages):
+        drafts = guide_pages.folder(self.folder, "pay", guide)
         shutil.rmtree(drafts, ignore_errors=True)
-        drafts.mkdir()
+        drafts.mkdir(parents=True)
         for name, text in dict({"index": START, "pay": PAGE}, **pages).items():
             if text is not None:
                 (drafts / (name + ".archify.md")).write_text(text, encoding="utf-8")
-        return guide_pages.build(drafts, self.out, guide)
+        (self.folder / "pay.go").write_text("package pay\n" * 9, encoding="utf-8")
+        return guide_pages.build(self.folder, "pay", guide, self.out, only)
 
 
 @unittest.skipUnless(INSTALLED, "needs archify: setup_check.py install archify")
 class Pages(Folder):
     def test_the_example_guides_build(self):
+        for code in ("internal/server/auth.go", "internal/server/middleware/logger.go"):
+            (self.folder / code).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder / code).write_text("package server\n" * 40, encoding="utf-8")
         for guide in guide_pages.GUIDES:
             out = self.folder / guide
-            problems = guide_pages.build(EXAMPLES / guide, out, guide)
+            shutil.copytree(str(EXAMPLES / guide), str(guide_pages.folder(self.folder, "gateway", guide)))
+            problems = guide_pages.build(self.folder, "gateway", guide, out)
             self.assertEqual({page: [] for page in problems}, problems)
-            self.assertEqual(sorted(problems), sorted(path.name for path in out.iterdir()))
+            self.assertEqual(sorted(problems), sorted(path.stem for path in out.iterdir()))
 
     def test_a_box_shows_its_step_or_its_details(self):
-        self.assertEqual({"index.html": [], "pay.html": []}, self.build())
+        self.assertEqual({"index": [], "pay": []}, self.build())
         texts = popup_texts(self.out / "pay.html")
         self.assertEqual({"ask": "Sends the amount, see start.", "ok": "The caller gets 200."}, texts)
 
@@ -82,28 +87,48 @@ class Pages(Folder):
 
     def test_only_the_dev_guide_has_ask_buttons(self):
         for guide, shown in (("user", False), ("dev", True)):
-            self.build(guide)
+            self.build(guide, pay=PAGE if guide == "user" else PAGE.replace("`amount`", "`amount` (`pay.go:3`)"))
             self.assertEqual(shown, 'class="ask-button' in (self.out / "pay.html").read_text(encoding="utf-8"), guide)
 
     def test_a_box_without_a_text_is_a_problem(self):
-        problem, = self.build(pay=PAGE[:PAGE.index("@details")])["pay.html"]
+        problem, = self.build(pay=PAGE[:PAGE.index("@details")])["pay"]
         self.assertIn("box ok has no text", problem)
 
+    def test_rows_that_break_the_layout_are_problems(self):
+        plain_rows = PAGE[PAGE.index("@workflow"):PAGE.index("\n@steps")]
+        rows = """@workflow id=pay-flow title="Pay"
+| lane first | A long name is fine in the first row |
+| lane last | %s |
+| ask | Ask the bank | backend | first |
+| no | Refused | security | first |
+| ok | Paid | backend | last |
+| ask > no | no |
+| ask > ok | yes |
+"""
+        page = PAGE.replace(plain_rows, rows) + "| no | The caller gets `402`. |\n"
+        self.assertEqual([], self.build(pay=page % "End")["pay"])
+        problem, = self.build(pay=page % "Crossed")["pay"]
+        self.assertIn('the name of row last, "Crossed", is crossed by an arrow. Use at most 3 characters', problem)
+        more = "".join("| b%d | Box | backend | last |\n| ok > b%d | |\n" % (n, n) for n in range(3))
+        page = PAGE.replace(plain_rows, rows % "End" + more) + "| no | x |\n" + "".join("| b%d | x |\n" % n for n in range(3))
+        problem, = self.build(pay=page)["pay"]
+        self.assertIn("row last has 4 boxes", problem)
+
     def test_details_of_something_that_does_not_exist_are_problems(self):
-        found = self.build(pay=PAGE + "| nobody | x |\n\n@details diagram=nowhere\n| a | x |\n")["pay.html"]
+        found = self.build(pay=PAGE + "| nobody | x |\n\n@details diagram=nowhere\n| a | x |\n")["pay"]
         self.assertEqual(["diagram pay-flow: there is no box nobody", "@details: there is no diagram nowhere"], found)
 
     def test_a_problem_below_details_names_its_line_in_the_draft(self):
         draft = PAGE + "\n## Next {#next}\n\n@nonsense id=x\n"
-        problem, = self.build(pay=draft)["pay.html"]
+        problem, = self.build(pay=draft)["pay"]
         self.assertTrue(problem.startswith("line %d: " % (draft[:draft.index("@nonsense")].count("\n") + 1)), problem)
 
     def test_a_badly_written_details_row_names_its_line(self):
-        problem, = self.build(pay=PAGE + "| only one cell |\n")["pay.html"]
+        problem, = self.build(pay=PAGE + "| only one cell |\n")["pay"]
         self.assertTrue(problem.startswith("line %d: " % (PAGE.count("\n") + 1)), problem)
 
     def test_links_to_a_page_or_section_that_does_not_exist(self):
-        found = self.build(index=START + "\nSee [a](gone.html) and [b](pay.html#gone).\n")["index.html"]
+        found = self.build(index=START + "\nSee [a](gone.html) and [b](pay.html#gone).\n")["index"]
         self.assertEqual(["a link opens gone.html, and there is no such page", "a link opens pay.html#gone, and that page has no such section"], sorted(found))
 
     def test_a_guide_with_a_problem_leaves_the_last_good_one(self):
@@ -113,6 +138,25 @@ class Pages(Folder):
         self.assertEqual(good, {path.name: path.read_bytes() for path in self.out.iterdir()})
         self.assertEqual(["user"], [path.name for path in self.out.parent.iterdir()])
 
+    def test_one_page_can_be_tried_before_the_others_exist(self):
+        self.assertEqual({"pay": []}, self.build(only="pay", index=None, pay=PAGE + "\nBack to [start](index.html).\n"))
+        self.assertEqual({"pay": []}, self.build(only="pay"))
+        self.assertEqual(["pay.html"], [path.name for path in self.out.iterdir()])
+
+    def test_the_dev_guide_cites_code_that_exists(self):
+        for cited, problem in (("`pay.go:3-9`", None), ("`pay.go:3-12`", "`pay.go:3-12`: the file has 9 lines"),
+                               ("`lib/gone.go:3`", "lib/gone.go not found"), ("nothing", "the page cites no code")):
+            found = self.build("dev", pay=PAGE.replace("`amount`", cited))["pay"]
+            self.assertEqual(1 if problem else 0, len(found), found)
+            self.assertIn(problem or "", "".join(found))
+
+    def test_the_user_guide_has_no_code_no_secrets_and_the_right_voice(self):
+        for text, problem in (("`pay.go:3`", "must not cite code"), ("Periksa config Anda.", "addresses no one"),
+                              ("Kartu 4111111111111111.", "not masked"), ("Tunggu — lalu ulangi.", "dash")):
+            found = self.build(pay=PAGE.replace("Pay works.", text))["pay"]
+            self.assertEqual(1, len(found), found)
+            self.assertTrue(found[0].startswith("line 3: ") and problem in found[0], found)
+
     def test_a_page_whose_draft_is_gone_is_gone(self):
         self.build()
         self.build(index=START.replace("[pay](pay.html#how)", "nothing"), pay=None)
@@ -121,7 +165,7 @@ class Pages(Folder):
 
 class WithoutArchify(Folder):
     def test_a_guide_needs_a_start_page(self):
-        with self.assertRaisesRegex(ValueError, "start page"):
+        with self.assertRaisesRegex(ValueError, "no draft .*index.archify.md"):
             self.build(index=None)
 
     def test_a_missing_archify_is_reported_before_anything_changes(self):
@@ -138,7 +182,7 @@ class Command(unittest.TestCase):
         repo, _ = documented_repo()
         self.addCleanup(repo.cleanup)
         for guide in guide_pages.GUIDES:
-            repo.write("docs/pay/%s/index.archify.md" % guide, START.replace("[pay](pay.html#how)", "nothing"))
+            repo.write("docs/pay/pages/%s/index.archify.md" % guide, START.replace("[pay](pay.html#how)", "nothing"))
         code, result = run(repo.path, "pages", "--app", "pay")
         self.assertEqual((0, {}), (code, result["problems"]), json.dumps(result))
         self.assertTrue((repo.path / "docs/.docgen/.work/pages/pay/user/index.html").is_file())

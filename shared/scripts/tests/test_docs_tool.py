@@ -466,6 +466,15 @@ class Rendering(unittest.TestCase):
         brief = json.loads((self.repo.path / out["briefs"][0]["brief"]).read_text(encoding="utf-8"))
         self.assertEqual(brief["flows"][0]["numbers"]["dev"], "5.1")
         self.assertEqual(brief["terms"], ["Voucher"])
+        self.assertEqual({"dev": None, "op": None}, brief["flows"][0]["written"])
+
+    def test_a_brief_says_where_the_written_sections_are(self):
+        self.tool("assemble", "--app-state", self.state, code=0)
+        out = self.tool("briefs", "--app-state", self.state, code=0)
+        written = json.loads((self.repo.path / out["briefs"][0]["brief"]).read_text(encoding="utf-8"))["flows"][0]["written"]
+        first = int(written["dev"]["lines"].split("-")[0])
+        line = (self.repo.path / written["dev"]["file"]).read_text(encoding="utf-8").splitlines()[first - 1]
+        self.assertIn("app-flow/create", line)
 
     def test_humanize_plan_covers_all_prose_and_table_text(self):
         self.tool("assemble", "--app-state", self.state, code=0)

@@ -67,19 +67,19 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 | lane read | Dibaca |
 | lane app | Diproses |
 | lane write | Ditulis |
-| rcmap | PARTNER_RC_MAP | database | read |
-| service | Service inquiry | backend | app |
-| txn | TXN_LOG | database | write |
-| ledger | LEDGER_TRANS | database | write |
-| rcmap > service | mapping |
-| service > txn | insert |
-| service > ledger | insert |
+| rcmap1 | PARTNER_RC_MAP | database | read |
+| service1 | Service inquiry | backend | app |
+| ledger1 | LEDGER_TRANS | database | write |
+| txn1 | TXN_LOG | database | write |
+| rcmap1 > service1 | mapping |
+| service1 > txn1 | insert |
+| service1 > ledger1 | insert |
 
 @details diagram=data-diagram
-| rcmap | Mapping status partner ke `respCode`. Dimuat ke memory aplikasi. |
-| service | Membaca mapping dari memory, lalu menulis dua row untuk setiap transaksi. |
-| txn | Satu row untuk setiap transaksi. |
-| ledger | Satu row ledger untuk setiap transaksi. |
+| rcmap1 | Mapping status partner ke `respCode`. Dimuat ke memory aplikasi. |
+| service1 | Membaca mapping dari memory, lalu menulis dua row untuk setiap transaksi. |
+| txn1 | Satu row untuk setiap transaksi. |
+| ledger1 | Satu row ledger untuk setiap transaksi. |
 
 | Penyimpanan | Isi |
 | --- | --- |

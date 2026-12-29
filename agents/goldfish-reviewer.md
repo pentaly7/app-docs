@@ -1,6 +1,6 @@
 ---
 name: goldfish-reviewer
-description: Fresh-context reviewer for app-docs output, for what costs money or data when it's wrong. Checks full flow sections, their facts and the data guide against the live source code (mode review), and checks serious errors again after their fix (mode recheck). Writes JSON. Spawned by the app-docs generate/update skills; it must not receive the author's reasoning.
+description: Fresh-context reviewer for app-docs output, for what costs money or data when it's wrong. Checks full flow sections, their facts and the data guide against the live source code (mode review), checks serious errors again after their fix (mode recheck), and checks the pages of one flow (mode page). Writes JSON. Spawned by the app-docs generate, update and flow-page skills; it must not receive the author's reasoning.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 ---
@@ -32,6 +32,27 @@ Someone tried to correct the errors in your list. Check only those, not the rest
 - `why` is for the fixer: what is still wrong, and what the text should say.
 - `warning` is for readers, if this error can't be corrected: one sentence that says which statement not to trust and what is true. `id` in semiformal Bahasa Indonesia, without file names or line numbers.
 - One result for every error in the list. An error without a result counts as not fixed.
+
+## Mode: page
+
+Two page drafts of one flow, for developers and for operators. Your prompt names them and the flow's brief.
+
+1. Read the code first: `code.start` and `code.steps` in the brief, then wherever the calls lead you. Write down every branch that changes the outcome.
+2. Read `<Shared folder>/references/page-guide.md` §3 to §5, then both drafts.
+3. Compare. Each of these is a finding: a branch without a box; a box, arrow, step or table row that says something the code doesn't do; a code reference that points at other code; an error whose cause or check in the User Guide would send an operator the wrong way; a difference between the two pages.
+
+Write the findings to the path in your prompt, in this form, with `"findings": []` when there are none:
+
+```json
+{"findings": [
+  {"id": "F1", "severity": "high", "page": "user", "place": "rc, row 3",
+   "problem": "The row says that a timeout gives 89. The code gives 68.",
+   "evidence": "internal/partner/client.go:41-58",
+   "fix": "Move the timeout to the 68 row, and correct the box and the step."}
+]}
+```
+
+`severity` is `high` when a reader would act wrongly, `medium` when a reader would lose time, else `low`. Layout, style and wording are never findings.
 
 ## Shell commands
 

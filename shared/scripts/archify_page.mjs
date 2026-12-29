@@ -69,6 +69,22 @@ function explainBoxes(document, details) {
   return problems;
 }
 
+// archify accepts these diagrams, but puts the steps below a wide one, and draws the arrow from above through a long row name.
+function checkRows(document) {
+  const problems = [];
+  for (const { id, spec } of document.panels.flatMap(panel => panel.blocks)) {
+    // archify draws a small flow as one row, and makes rows itself (lane-0, ...) for a draft that names none
+    if (!(spec?.lanes?.length > 1) || spec.lanes[0].id === 'lane-0') continue;
+    spec.lanes.forEach((row, index) => {
+      const boxes = spec.nodes.filter(node => node.lane === row.id);
+      if (boxes.length > 3) problems.push(`diagram ${id}: row ${row.id} has ${boxes.length} boxes. Use at most 3, and move the rest to a row of its own`);
+      const longest = Math.floor((boxes[0]?.label.length ?? 0) / 2) + 1;
+      if (index && row.label.length > longest) problems.push(`diagram ${id}: the name of row ${row.id}, "${row.label}", is crossed by an arrow. Use at most ${longest} characters`);
+    });
+  }
+  return problems;
+}
+
 function readable(diagnostics, sourceMap) {
   return diagnostics.filter(entry => entry.severity === 'error').map(({ message, subject, supportedFixes }) => {
     let pointer = subject?.path ?? '';
@@ -82,8 +98,8 @@ const { text, details, problems } = takeDetails(fs.readFileSync(draftPath, 'utf8
 if (problems.length) finish(problems);
 const { document, diagnostics, sourceMap } = parseExplainer(text, { inputPath: draftPath });
 if (!document || diagnostics.some(entry => entry.severity === 'error')) finish(readable(diagnostics, {}));
-const unexplained = explainBoxes(document, details);
-if (unexplained.length) finish(unexplained);
+const wrong = [...explainBoxes(document, details), ...checkRows(document)];
+if (wrong.length) finish(wrong);
 document.meta = { ...document.meta, ...HOUSE_STYLE };
 try {
   const bundle = await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
