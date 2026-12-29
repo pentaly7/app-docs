@@ -94,6 +94,22 @@ function readable(diagnostics, sourceMap) {
   });
 }
 
+// archify gives each panel a fixed number of 1px grid rows. Firefox ends a grid after 10,000 rows, so it cuts a long page there,
+// and text that grows after the measurement (a larger font) is cut in every browser. Taller rows that may grow cut nothing.
+const ROW_PX = 8;
+const GROWING_ROWS = [
+  ['.board.measured{grid-auto-rows:1px;row-gap:0}', `.board.measured{grid-auto-rows:minmax(${ROW_PX}px,auto);row-gap:0}.board.measured>.panel{margin-bottom:16px}`],
+  ['`${Math.round(offset + top) + 1} / span ${Math.max(1,Math.round(height))}`',
+    `\`\${Math.round((offset + top) / ${ROW_PX}) + 1} / \${Math.round((offset + top + height + gap) / ${ROW_PX}) + 1}\``],
+];
+
+function withGrowingRows(html) {
+  return GROWING_ROWS.reduce((result, [from, to]) => {
+    if (result.split(from).length !== 2) throw new Error(`archify's layout code changed: check GROWING_ROWS (${from})`);
+    return result.replace(from, () => to);
+  }, html);
+}
+
 const { text, details, problems } = takeDetails(fs.readFileSync(draftPath, 'utf8').replaceAll('\r\n', '\n'));
 if (problems.length) finish(problems);
 const { document, diagnostics, sourceMap } = parseExplainer(text, { inputPath: draftPath });
@@ -104,7 +120,7 @@ document.meta = { ...document.meta, ...HOUSE_STYLE };
 try {
   const bundle = await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
   const features = { followUps: flag === '--ask-buttons' };
-  fs.writeFileSync(page, renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features }));
+  fs.writeFileSync(page, withGrowingRows(renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features })));
   finish([]);
 } catch (error) {
   const found = error.archifyDiagnostics ?? error.diagnostics;

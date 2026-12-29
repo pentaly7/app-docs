@@ -28,7 +28,7 @@ class Facts(unittest.TestCase):
         return "\n".join(line.text for line in lines)
 
     def table(self, block, guide="user", **drafts):
-        return self.page("index", guide, index="@from-facts %s" % block, **drafts)
+        return self.page("index", guide, index="@from-facts %s" % block, **drafts).strip()
 
 
 class Tables(Facts):
@@ -64,6 +64,17 @@ class Tables(Facts):
         flow = '## A {#calls}\n\n@callout id=a level=warning title="Unverified"\n| No source. |\n\n@callout id=b title="Note"\n| Not a mark. |\n'
         self.assertEqual("- [inquiry](inquiry.html#calls): No source.", self.table("notes:unverified", "dev", inquiry=flow))
         self.assertEqual("None.", self.table("notes:security", "dev", inquiry=flow))
+
+    def test_the_start_page_begins_with_config_flows_data_errors_and_logs(self):
+        ids = ["run", "logs", "rc", "alerts", "flows", "config", "data-tables"]
+        draft = "# T\n\nAnswer.\n\n" + "\n".join('## S {#%s}\n\n```bash\n## not a section\n```\nAbout {#%s}' % (i, i) for i in ids)
+        lines, _ = page_facts.GuideFacts(self.folder, "gateway", "user", {"index": draft, "inquiry": draft}).lines("index")
+        texts = [line.text for line in lines]
+        found = [text.split("#")[-1][:-1] for text in texts if text.startswith("## S")]
+        self.assertEqual(["config", "flows", "data-tables", "rc", "logs", "run", "alerts"], found)
+        self.assertEqual(found, [text.split("#")[-1][:-1] for text in texts if text.startswith("About")])
+        self.assertEqual("line %d" % (draft.splitlines().index("About {#logs}") + 1), lines[texts.index("About {#logs}")].where)
+        self.assertTrue(self.page("inquiry", inquiry=draft).startswith(draft), "only the start page has a fixed order")
 
     def test_an_unknown_table_names_its_line(self):
         for block in ("nothing", "if-failed:nothing", "data-guide", "open-errors:setup"):

@@ -14,6 +14,8 @@ import docs_tool as dt
 import flow_levels
 
 START_PAGE = "index"
+# The start page begins with these sections, in this order, whatever the order in its draft. The others follow.
+START_ORDER = ["config", "flows", "data-tables", "rc", "logs"]
 SHORT_FLOWS_PAGE = "other-flows"        # one section per short flow, with the flow's id
 DATA_PAGE = "data"
 LINE_RE = re.compile(r"^@from-facts[ \t]+(\S+)[ \t]*$")
@@ -62,7 +64,7 @@ class GuideFacts:
                 lines += [Line(row, "line %d, facts %s" % (number, block), True) for row in self._table(block)]
             except KeyError:
                 problems.append("line %d: there is no table %s (page-guide.md §7)" % (number, block))
-        return lines, problems
+        return _start_order(lines) if page == START_PAGE else lines, problems
 
     def not_shown(self):
         """The tables of the facts file that no page of the guide shows."""
@@ -200,6 +202,22 @@ class _Context(dr.Context):
 
 def _sections(draft):
     return {found.group(1) for found in map(SECTION_RE.match, draft.splitlines()) if found}
+
+
+def _start_order(lines):
+    sections, in_code = [[]], False
+    for line in lines:
+        in_code ^= line.text.startswith("```")
+        if line.text.startswith("## ") and not in_code:
+            sections.append([])
+        sections[-1].append(line)
+
+    def place(section):
+        found = SECTION_RE.match(section[0].text)
+        return START_ORDER.index(found.group(1)) if found and found.group(1) in START_ORDER else len(START_ORDER)
+
+    # an empty line of its own: the last section of the draft may end without one
+    return [line for section in [sections[0], *sorted(sections[1:], key=place)] for line in [*section, Line("", section[-1].where if section else "line 1", False)]]
 
 
 def _data_page(table):

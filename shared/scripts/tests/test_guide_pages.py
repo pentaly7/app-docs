@@ -166,6 +166,12 @@ class Pages(Folder):
             self.assertEqual(1, len(found), found)
             self.assertTrue(found[0].startswith("line 3: ") and problem in found[0], found)
 
+    def test_panels_can_grow_and_long_pages_stay_below_the_row_limit_of_firefox(self):
+        self.build(only="pay", pay=PAGE)
+        page = (self.out / "pay.html").read_text(encoding="utf-8")
+        self.assertIn("grid-auto-rows:minmax(8px,auto)", page)
+        self.assertNotIn("grid-auto-rows:1px", page)
+
     def test_a_guide_shows_every_table_of_the_facts(self):
         gateway(self.folder)
         start = guide_pages.folder(self.folder, "gateway", "user") / "index.archify.md"

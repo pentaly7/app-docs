@@ -9,6 +9,10 @@ The billing gateway receives bill requests from a caller, asks the partner, and 
 
 @answer scope="Dev Guide · billing gateway"
 
+## Which config does it use? {#config}
+
+@from-facts config
+
 ## Which flows exist? {#flows}
 
 @from-facts flow-index
@@ -103,10 +107,6 @@ go run ./cmd/server
 1. Load the config. A missing required key stops the process.
 2. Open the database, and read `PARTNER_RC_MAP` into memory.
 3. Start the SAF replay, then listen.
-
-## Which config does it use? {#config}
-
-@from-facts config
 
 ## What surprises people? {#gotchas}
 

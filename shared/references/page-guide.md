@@ -84,7 +84,7 @@ The two full flows show the same boxes and arrows. The labels differ in language
 
 ## 5. The start page
 
-The reader comes with something in the hand: a response, a log message, a flow name. So the tables to look things up come first, and the answer links to the main sections. Copy the examples `page-examples/user/index.archify.md` and `page-examples/dev/index.archify.md`, with their sections, ids and order. Write only what the facts file doesn't hold:
+The page begins with the config, the flows, the data that people change by hand (User Guide), the errors, and the log messages (User Guide): the sections `config`, `flows`, `data-tables`, `rc` and `logs`. The build puts them in this order. The answer links to the main sections. Copy the examples `page-examples/user/index.archify.md` and `page-examples/dev/index.archify.md`, with their sections, ids and order. Write only what the facts file doesn't hold:
 
 | Section | Guide | You write |
 |---|---|---|

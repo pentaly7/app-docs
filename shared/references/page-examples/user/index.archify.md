@@ -9,6 +9,20 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 
 @answer scope="User Guide · billing gateway"
 
+## Config apa yang dipakai? {#config}
+
+@from-facts config
+
+@from-facts config-effects
+
+## Flow apa saja yang ada? {#flows}
+
+@from-facts flow-index
+
+## Data apa yang bisa diubah manual? {#data-tables}
+
+@from-facts data-tables
+
 ## Response apa yang diterima caller? {#rc}
 
 @from-facts response-codes
@@ -20,14 +34,6 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 ## Gejala apa yang terlihat? {#symptoms}
 
 @from-facts common-errors
-
-## Flow apa saja yang ada? {#flows}
-
-@from-facts flow-index
-
-## Data apa yang bisa diubah manual? {#data-tables}
-
-@from-facts data-tables
 
 ## Bagaimana aplikasi terhubung? {#architecture}
 
@@ -78,12 +84,6 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 | ledger1 | Satu row ledger untuk setiap transaksi. |
 
 @from-facts storage
-
-## Config apa yang dipakai? {#config}
-
-@from-facts config
-
-@from-facts config-effects
 
 ## Bagaimana start, stop, dan deploy? {#run}
 
