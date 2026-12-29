@@ -1,0 +1,34 @@
+{
+ "app_id": "gateway",
+ "root": ".",
+ "fsm": false,
+ "docs": {},
+ "sections": {},
+ "flows": [
+  {
+   "id": "inquiry",
+   "label": "POST /inquiry",
+   "level": "full",
+   "effects": [
+    "external"
+   ],
+   "entry": "internal/server/auth.go:22-35"
+  },
+  {
+   "id": "reload-config",
+   "label": "GET /reload-config",
+   "level": "short",
+   "effects": [
+    "write"
+   ],
+   "entry": "internal/server/auth.go:22-35"
+  },
+  {
+   "id": "health",
+   "label": "GET /health",
+   "level": "list",
+   "effects": [],
+   "entry": "internal/server/auth.go:22-35"
+  }
+ ]
+}

@@ -1828,8 +1828,10 @@ def cmd_pages(args):
     except archify.ArchifyMissing as error:
         raise RuntimeError("%s: run setup_check.py archify" % error)
     wrong = {"%s/%s" % (guide, page): found for guide, pages in problems.items() for page, found in pages.items() if found}
-    built = [out / guide / ("%s.html" % (args.only or guide_pages.START_PAGE)) for guide, pages in problems.items() if not any(pages.values())]
-    emit({"open": [page.as_posix() for page in built], "problems": wrong}, 1 if wrong else 0)
+    built = [out / guide / ("%s.html" % (args.only or "index")) for guide, pages in problems.items() if not any(pages.values())]
+    without = {} if args.only else {guide: guide_pages.flows_without_page(repo, args.app, guide) for guide in guides}
+    emit({"open": [page.as_posix() for page in built], "problems": wrong,
+          "flows_without_page": {guide: flows for guide, flows in without.items() if flows}}, 1 if wrong else 0)
 
 
 def cmd_diagrams(args):

@@ -15,7 +15,7 @@ Docs are written to `/docs`, with every table and list rendered by script from o
 | `/app-docs:update [drawio\|archify] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:sync [docmost-url]` | One-way sync of the User Guides to Docmost, by script: no browser, no page text through the model. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, tech stack, quick start, configuration, structure diagram, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
-| `/app-docs:flow-page <app> <flow-id>` | Trial of the HTML guides: writes the User Guide page and the Dev Guide page of one flow, from its existing sections and the code, and has them reviewed. Needs archify (see Requirements). Leaves the Markdown guides as they are. |
+| `/app-docs:page <app> [<flow-id>\|index\|other-flows]` | Trial of the HTML guides: writes one page of the User Guide and of the Dev Guide, from the old guide and the code, and has it reviewed. Without a page, builds both guides from the pages that exist, with the tables and the data pages from the facts file, and says which flows have no page yet. Needs archify (see Requirements). Leaves the Markdown guides as they are. |
 
 Skills this plugin uses:
 - **[humanizer-indonesia](https://github.com/adhiprib/humanizer-indonesia)** (dependency, always used): polishes every changed User Guide section, prose and table text in `semiformal` register, with the plugin's own voice preset (`shared/references/voice-operator-docs.md`). If it isn't installed, the plugin warns and uses its fallback rules. Install it with `git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`.
@@ -55,7 +55,7 @@ claude plugin install app-docs@app-docs
 | Who | Model | Why |
 |---|---|---|
 | Your session (the orchestrator) for generate and update | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
-| app-documenter, flow-documenter, flow-page-writer, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
+| app-documenter, flow-documenter, page-writer, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
 | goldfish-reviewer | **Opus** | The quality check where an error costs money or data: full flows, the data guide, and every serious error once more after its fix. Keep it on Opus. |
 | change-checker | Sonnet | On an update: reads only the changed lines and says which sections are still right. |
 | section-reviewer | Sonnet | The same check for the other sections. A serious finding sends the section to Opus. |

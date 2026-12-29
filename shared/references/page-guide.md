@@ -10,12 +10,14 @@ How to write the draft of a guide page. A script builds the HTML page from it, w
 
 | Page | Name |
 |---|---|
-| Start page | `index` |
-| Data input page, User Guide only | `data` |
-| A flow | the flow id, the same name in both guides |
+| Start page (§5) | `index` |
+| All flows with the level `short` (§6) | `other-flows` |
+| A flow with the level `full` (§3) | the flow id, the same name in both guides |
 | A part of a very large flow (§4) | `<flow-id>-<part>` |
 
-Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, and to a section of the same page with `[text](block:<id>)`.
+The data pages of the User Guide have no draft. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`.
+
+Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, and to a section of the same page with `[text](block:<section>)`.
 
 ## 2. The draft language
 
@@ -29,7 +31,9 @@ Copy the forms from the examples: `page-examples/user/inquiry.archify.md` and `p
 | `@sequence id=… title="…"` | `actor`, `phase`, and messages `from`, `to`, `label` (`return` for an answer) |
 | `@steps id=…` | One row per step: `id`, `title`, `text`, the diagram's id, the box it explains |
 | `@details diagram=…` | One row per box that has no step: the box, `text` |
-| `@callout`, tables, `- [ ]` lists | As in the examples |
+| `@erd id=… title="…"` | `entity <id>`, fields `<entity>.<COLUMN>`, type, `pk` or `fk`, and relations `a > b`, `many:one`, label. See `dev/index` |
+| `@from-facts <table>` | A table from the facts file (§7) |
+| `@callout`, tables, lists, `- [ ]` lists, code blocks | As in the examples. No `###` headings, no `>` quotes, no nested lists |
 
 - Every id is used once in the whole draft, the ids of step rows included.
 - Every box has a text, from its step or from `@details`: the interactive view shows it when the reader clicks the box.
@@ -49,6 +53,7 @@ Sections in this order, with these ids. Other pages link to them.
 | `<code>`, for example `rc68` | Only when one code has two causes that need different actions: a small decision diagram that separates them |
 | `flow` | The full flow and its steps |
 | `data` | What is stored per result. Leave it out when the flow stores nothing |
+| `similar` | `@from-facts similar:<flow-id>`. Only when the brief names similar flows |
 | `checklist` | What to do when somebody reports a failure, and the link back to `index.html` |
 
 **Dev Guide**
@@ -58,6 +63,7 @@ Sections in this order, with these ids. Other pages link to them.
 | `calls` | Sequence diagram of the successful path. Only when the flow calls another system |
 | `flow` | The full flow and its steps |
 | `writes` | What happens when a write fails. Leave it out when the flow stores nothing |
+| `similar` | `@from-facts similar:<flow-id>`. Only when the brief names similar flows |
 | `change` | What to check before a change, and the link back to `index.html` |
 
 The two full flows show the same boxes and arrows. The labels differ in language, and in what the reader knows: `Service.Inquiry` for a developer, `Siapkan data` for an operator.
@@ -76,7 +82,42 @@ The two full flows show the same boxes and arrows. The labels differ in language
 - **A shared part** of several flows is drawn on the page of the flow that owns it. The others show one box, and its step links to that page.
 - **More than 25 lanes:** give a part of its own (for example the whole callback) a page `<flow-id>-<part>`. The box in the main flow stays, and its step links to that page.
 
-## 5. The text
+## 5. The start page
+
+The reader comes with something in the hand: a response, a log message, a flow name. So the tables to look things up come first, and the answer links to the main sections. Copy the examples `page-examples/user/index.archify.md` and `page-examples/dev/index.archify.md`, with their sections, ids and order. Write only what the facts file doesn't hold:
+
+| Section | Guide | You write |
+|---|---|---|
+| Answer | both | What the app does, for whom, and links to the main sections |
+| `architecture` | both | The app and what it talks to, with one step or `@details` row per box. Dev Guide: its main parts too |
+| `dataflow` | both | Where data comes from and where it goes. The table `storage` below it holds the detail |
+| `erd` | Dev | The tables with their keys and relations. From the DDL, else from the queries, with an `Unverified` mark |
+| `run` / `setup` | User / Dev | Exact commands to start, stop, build and test; what happens at startup; what makes the start fail; what the repo shows about deployment |
+| `health` | User | Where the logs are, how to find one transaction, how to check that the app is healthy |
+| `states` | both | Only when the old guide has `state-machine/…` sections. One table per state machine: state, meaning, what moves it on, what to check when it is stuck |
+
+Every table of §7 marked "start page" is on it. The build names the ones that are missing.
+
+## 6. The page "Other flows"
+
+One section per short flow, in the order of the flow index. The section id is the flow id. The heading is the entry and what it does: `## GET /reload-config: loads the response code map again {#reload-config}`. Under it, 2 to 6 numbered steps, each a sentence that says what is checked, changed or sent, then the errors from the facts. No diagram. Copy the examples `other-flows.archify.md`.
+
+## 7. Tables from the facts
+
+`@from-facts <table>` on a line of its own. The script puts the table there at each build. Never copy such a table into a draft: a fact that is wrong is corrected in `docs/.docgen/facts/<app>.json`.
+
+| Table | Guide | Where |
+|---|---|---|
+| `response-codes`: every error of every flow, with a link to its page | both | start page |
+| `flow-index`, `storage`, `config`, `glossary` | both | start page |
+| `log-index`, `common-errors`, `config-effects`, `metrics`, `alerts`, `owners`, `data-tables` | User | start page |
+| `notes:gotchas`, `notes:tech-debt` | Dev | start page |
+| `notes:unverified`, `notes:contradictions`, `notes:security`: the marks (§8) of all pages | Dev | start page |
+| `if-failed:<flow-id>` | User | `other-flows` |
+| `errors:<flow-id>`, `side-effects:<flow-id>` | Dev | `other-flows` |
+| `similar:<flow-id>` | both | the flow's page or section |
+
+## 8. The text
 
 - One idea per sentence. At most 28 words, and mostly fewer than 20.
 - A step says what the reader can't see in the box: the config key, the limit, the exact log text, what is stored, what the caller gets.
@@ -85,8 +126,15 @@ The two full flows show the same boxes and arrows. The labels differ in language
 
 **User Guide:** semiformal Indonesian. No `Anda`, no `kamu`, no slang, no em or en dash. Technical terms stay English (request, retry, log). No file paths and no function names. Every error says what to check, and "hubungi developer" is never the only answer. Leave out what you couldn't verify, unless an operator would act wrongly without it. Then write it as unknown.
 
-**Dev Guide:** cite the code as `` `path/from/repo/root.go:12-30` `` in the step that describes it. Every step that does something in the app's own code has one. Mark what the code doesn't settle with `Unverified:` and the reason.
+**Dev Guide:** cite the code as `` `path/from/repo/root.go:12-30` `` in the step that describes it. Every step that does something in the app's own code has one. Three marks, each a callout in the section it is about, with this exact title. The start page lists them all:
 
-## 6. Check
+```
+@callout id=retry-count level=warning title="Unverified"
+| The number of retries comes from a library that isn't in the repo. |
+```
+
+`Unverified`: the code doesn't settle it. `Contradiction`: a comment, an old document and the code disagree; say which one the code does. `Security finding`: for example a hardcoded secret, with the value left out.
+
+## 9. Check
 
 `docs_tool.py pages --repo <repo> --app <app> --only <page>` builds the page in both guides and names each problem with its line. It finds broken layout, boxes without a text, wrong code references, card numbers, secrets and the wrong voice. It doesn't know if the text is true.

@@ -79,7 +79,7 @@ class DataGuide(unittest.TestCase):
                                                           "warning": {"en": "Deletes too much", "id": "Menghapus terlalu banyak"}}], facts)
         services = [{"service": name, "repo": name, "app_state": state, "facts": facts} for name, state in (("a", good), ("b", bad))]
         page, _ = docs_render.workspace_data_guide(services)
-        own = "\n".join(docs_render.data_table_lines(docs_render._without_unsafe_sql(table, [bad]), "oracle", [], {}, "?"))
+        own = "\n".join(docs_render.data_table_lines(docs_render.without_unsafe_sql(table, [bad]), "oracle", [], {}, "?"))
         for text in (page, own):
             self.assertNotIn("Hapus hanya jika", text)
             self.assertNotIn(table["ops"]["delete"]["rollback"], text)

@@ -40,7 +40,7 @@ Inquiry berhasil jika caller menerima HTTP `200` **dan** `respCode` sukses. HTTP
 
 @steps id=rc68-steps
 | r1 | Ada log lookup rc? | Cari teks `failed to look up rc` pada log dengan `rrn` transaksi tersebut. | rc68-flow | look1 |
-| r2 | Status belum dikenal | Partner sudah menjawab. Tambahkan statusnya lewat halaman [ubah data](data.html#add). | rc68-flow | unknown1 |
+| r2 | Status belum dikenal | Partner sudah menjawab. Tambahkan statusnya lewat halaman [ubah data](data-partner-rc-map.html#insert). | rc68-flow | unknown1 |
 | r3 | Partner tidak menjawab | Request mungkin sudah sampai. Tanyakan `transid` ke partner. | rc68-flow | silent1 |
 
 ## Bagaimana alur lengkapnya? {#flow}

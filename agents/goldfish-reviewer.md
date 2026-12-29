@@ -1,6 +1,6 @@
 ---
 name: goldfish-reviewer
-description: Fresh-context reviewer for app-docs output, for what costs money or data when it's wrong. Checks full flow sections, their facts and the data guide against the live source code (mode review), checks serious errors again after their fix (mode recheck), and checks the pages of one flow (mode page). Writes JSON. Spawned by the app-docs generate, update and flow-page skills; it must not receive the author's reasoning.
+description: Fresh-context reviewer for app-docs output, for what costs money or data when it's wrong. Checks full flow sections, their facts and the data guide against the live source code (mode review), checks serious errors again after their fix (mode recheck), and checks one page of the HTML guides (mode page). Writes JSON. Spawned by the app-docs generate, update and page skills; it must not receive the author's reasoning.
 tools: Read, Grep, Glob, Bash, Write
 model: opus
 ---
@@ -35,11 +35,11 @@ Someone tried to correct the errors in your list. Check only those, not the rest
 
 ## Mode: page
 
-Two page drafts of one flow, for developers and for operators. Your prompt names them and the flow's brief.
+Two drafts of one page, for developers and for operators. Your prompt names them, and the briefs of their flows. `@from-facts` lines are tables that a script adds: don't review those.
 
-1. Read the code first: `code.start` and `code.steps` in the brief, then wherever the calls lead you. Write down every branch that changes the outcome.
-2. Read `<Shared folder>/references/page-guide.md` §3 to §5, then both drafts.
-3. Compare. Each of these is a finding: a branch without a box; a box, arrow, step or table row that says something the code doesn't do; a code reference that points at other code; an error whose cause or check in the User Guide would send an operator the wrong way; a difference between the two pages.
+1. Read the code first. For a flow and for `other-flows`: `code.start` and `code.steps` in the brief, then wherever the calls lead you, and write down every branch that changes the outcome. For `index`: the entry point and the startup, the build and deploy files, the config loading, the clients of other systems, and the DDL.
+2. Read `<Shared folder>/references/page-guide.md` §3 to §8, then both drafts.
+3. Compare. Each of these is a finding: a branch of a full flow without a box; a command, port, path or startup order that the repo contradicts; a system or table that the diagrams miss; a box, arrow, step or table row that says something the code doesn't do; a code reference that points at other code; an error whose cause or check in the User Guide would send an operator the wrong way; a difference between the two pages.
 
 Write the findings to the path in your prompt, in this form, with `"findings": []` when there are none:
 

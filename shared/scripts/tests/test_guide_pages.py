@@ -41,6 +41,18 @@ Pay works.
 START = "# Start {#start}\n\nHello.\n\n## Which flows? {#flows}\n\nOpen [pay](pay.html#how).\n"
 
 
+def gateway(folder):
+    """The example guides of page-examples, with the facts and the code files they need, as the app "gateway"."""
+    for name in ("app", "facts"):
+        target = folder / "docs/.docgen" / {"app": "apps", "facts": "facts"}[name] / "gateway.json"
+        target.parent.mkdir(parents=True)
+        shutil.copy(str(HERE / "fixtures/gateway" / (name + ".json")), str(target))
+    for code in ("internal/server/auth.go", "internal/server/middleware/logger.go"):
+        (folder / code).parent.mkdir(parents=True, exist_ok=True)
+        (folder / code).write_text("package server\n" * 40, encoding="utf-8")
+    shutil.copytree(str(EXAMPLES), str(folder / "docs/gateway/pages"))
+
+
 def popup_texts(page):
     boxes = re.findall(r'data-node-id="([^"]*)" data-node-detail="([^"]*)"', page.read_text(encoding="utf-8"))
     return {box: html.unescape(text) for box, text in boxes}
@@ -66,12 +78,9 @@ class Folder(unittest.TestCase):
 @unittest.skipUnless(INSTALLED, "needs archify: setup_check.py install archify")
 class Pages(Folder):
     def test_the_example_guides_build(self):
-        for code in ("internal/server/auth.go", "internal/server/middleware/logger.go"):
-            (self.folder / code).parent.mkdir(parents=True, exist_ok=True)
-            (self.folder / code).write_text("package server\n" * 40, encoding="utf-8")
+        gateway(self.folder)
         for guide in guide_pages.GUIDES:
             out = self.folder / guide
-            shutil.copytree(str(EXAMPLES / guide), str(guide_pages.folder(self.folder, "gateway", guide)))
             problems = guide_pages.build(self.folder, "gateway", guide, out)
             self.assertEqual({page: [] for page in problems}, problems)
             self.assertEqual(sorted(problems), sorted(path.stem for path in out.iterdir()))
@@ -156,6 +165,31 @@ class Pages(Folder):
             found = self.build(pay=PAGE.replace("Pay works.", text))["pay"]
             self.assertEqual(1, len(found), found)
             self.assertTrue(found[0].startswith("line 3: ") and problem in found[0], found)
+
+    def test_a_guide_shows_every_table_of_the_facts(self):
+        gateway(self.folder)
+        start = guide_pages.folder(self.folder, "gateway", "user") / "index.archify.md"
+        start.write_text(start.read_text(encoding="utf-8").replace("@from-facts alerts\n", ""), encoding="utf-8")
+        problems = guide_pages.build(self.folder, "gateway", "user", self.out)
+        self.assertEqual(["no page shows the table: add `@from-facts alerts`"], problems.pop("index"))
+        self.assertFalse(any(problems.values()), problems)
+
+    def test_text_in_the_facts_that_archify_refuses(self):
+        gateway(self.folder)
+        path = self.folder / "docs/.docgen/facts/gateway.json"
+        facts = json.loads(path.read_text(encoding="utf-8"))
+        difficult = {"id": "Isi <jenis> a|b * 2 ~~ dan `satu"}
+        facts["flows"]["inquiry"]["purpose"] = facts["logs"][0]["when"] = facts["data"]["tables"][0]["purpose"] = difficult
+        path.write_text(json.dumps(facts), encoding="utf-8")
+        problems = guide_pages.build(self.folder, "gateway", "user", self.out)
+        self.assertFalse(any(problems.values()), problems)
+
+    def test_a_problem_in_a_table_names_the_facts(self):
+        gateway(self.folder)
+        path = self.folder / "docs/.docgen/facts/gateway.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("Nomor referensi", "Kartu 4111111111111111"), encoding="utf-8")
+        problem, = guide_pages.build(self.folder, "gateway", "user", self.out)["index"]
+        self.assertRegex(problem, r"^line \d+, facts glossary: card number 411111")
 
     def test_a_page_whose_draft_is_gone_is_gone(self):
         self.build()

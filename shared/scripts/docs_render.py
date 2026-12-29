@@ -84,6 +84,10 @@ class Context:
         end = int(match.group(3)) if match.group(3) else None
         return "[%s](%s)" % (span, dt.permalink(self.base, sha, match.group(1), int(match.group(2)), end))
 
+    def flow(self, flow):
+        """How a table names a flow."""
+        return as_code(flow.get("label", flow["id"]))
+
     def unknown(self, field):
         rel = facts_path(".", self.app_state.get("app_id", "<app>")).as_posix().lstrip("./")
         return UNKNOWN_AT[self.kind] % (rel, field)
@@ -117,7 +121,7 @@ def _cell(text):
     return (text or "").replace("|", "\\|").replace("\n", " ").strip() or "-"
 
 
-def _table(header, rows, empty):
+def table_lines(header, rows, empty):
     if not rows:
         return [empty]
     out = ["| %s |" % " | ".join(header), "|%s|" % "|".join("---" for _ in header)]
@@ -125,7 +129,7 @@ def _table(header, rows, empty):
     return out
 
 
-def _code(value):
+def as_code(value):
     value = (value or "").strip()
     return "`%s`" % value if value and not value.startswith("`") else value
 
@@ -163,10 +167,10 @@ def place_error_blocks(repo, app_state):
                 host.write_text(path, text)
 
 
-def _without_unsafe_sql(table, app_states):
+def without_unsafe_sql(table, app_states):
     """The table as it may be published: a change whose SQL has an open error in any of these apps gives the reason."""
     unsafe = {op: e for state in app_states for op, e in review_rules.unsafe_sql(state, table.get("name", "?")).items()}
-    return dict(table, unsafe_sql={op: _id_text(e["text"]).rstrip(".") for op, e in unsafe.items()}) if unsafe else table
+    return dict(table, unsafe_sql={op: id_text(e["text"]).rstrip(".") for op, e in unsafe.items()}) if unsafe else table
 
 
 def render_block(block_id, facts, ctx, section):
@@ -184,62 +188,62 @@ def render_block(block_id, facts, ctx, section):
         for c in facts.get("config", []):
             value = c.get("example") or ("default `%s`" % c["default"] if c.get("default") not in (None, "") else "")
             required = ("yes" if dev else "ya") if c.get("required") else ("no" if dev else "tidak")
-            rows.append([_code(c.get("key")), required, t(c.get("meaning")), value if value.startswith(("`", "default")) else _code(value)])
+            rows.append([as_code(c.get("key")), required, t(c.get("meaning")), value if value.startswith(("`", "default")) else as_code(value)])
         header = ["Key", "Required", "Meaning", "Example / default"] if dev else ["Key", "Wajib", "Fungsi", "Contoh / default"]
-        lines = _table(header, rows, none)
+        lines = table_lines(header, rows, none)
         if dev and facts.get("config_loaded_at"):
             lines += ["", "Where config is loaded: %s." % ctx.ref(facts["config_loaded_at"], section)]
         return lines
 
     if block_id == "config-effects":
-        rows = [[_code(c.get("key")), t(c.get("if_changed")), t(c.get("if_wrong"))]
+        rows = [[as_code(c.get("key")), t(c.get("if_changed")), t(c.get("if_wrong"))]
                 for c in facts.get("config", []) if t(c.get("if_changed")) or t(c.get("if_wrong"))]
-        return _table(["Key", "Jika diubah", "Gejala jika salah"], rows, none)
+        return table_lines(["Key", "Jika diubah", "Gejala jika salah"], rows, none)
 
     if block_id == "flow-index":
         details = facts.get("flows", {})
-        labels = {f["id"]: f.get("label", f["id"]) for f in ctx.app_state.get("flows", [])}
+        flows = {f["id"]: f for f in ctx.app_state.get("flows", [])}
         rows = []
-        for f in ctx.app_state.get("flows", []):
+        for f in flows.values():
             if f.get("status") == "removed":
                 continue
             d = details.get(f["id"], {})
             own = "app-flow/%s" % f["id"]
             third = ctx.ref(f.get("entry"), own if "dev:" + own in ctx.app_state.get("sections", {}) else section) if dev else t(d.get("check"))
             lead = flow_levels.lead_id(f, ctx.app_state["flows"])
-            same = ("Same steps as %s." if dev else "Langkahnya sama dengan %s.") % _code(labels[lead]) if lead != f["id"] else ""
-            rows.append([_code(f.get("label")), " ".join(x for x in (t(d.get("purpose")), same) if x), third])
+            same = ("Same steps as %s." if dev else "Langkahnya sama dengan %s.") % ctx.flow(flows[lead]) if lead != f["id"] else ""
+            rows.append([ctx.flow(f), " ".join(x for x in (t(d.get("purpose")), same) if x), third])
         header = ["Flow", "Purpose", "Code"] if dev else ["Flow", "Fungsi", "Jika gagal, periksa"]
-        return _table(header, rows, none)
+        return table_lines(header, rows, none)
 
     if block_id == "storage":
         rows = []
         for s in facts.get("storage", []):
-            row = [_code(s.get("name")), s.get("kind", ""), s.get("where", ""), t(s.get("data")),
+            row = [as_code(s.get("name")), s.get("kind", ""), s.get("where", ""), t(s.get("data")),
                    ", ".join(s.get("flows", [])), t(s.get("retention"))]
             rows.append(row)
         header = (["Name", "Storage type", "Where", "What is stored", "Flows", "Retention"] if dev else
                   ["Nama", "Jenis penyimpanan", "Lokasi", "Isi", "Flow", "Lama penyimpanan"])
-        return _table(header, rows, none)
+        return table_lines(header, rows, none)
 
     if block_id == "common-errors":
-        rows = [[_code(e.get("symptom")) if isinstance(e.get("symptom"), str) else t(e.get("symptom")), t(e.get("meaning")), t(e.get("check"))]
+        rows = [[as_code(e.get("symptom")) if isinstance(e.get("symptom"), str) else t(e.get("symptom")), t(e.get("meaning")), t(e.get("check"))]
                 for e in facts.get("common_errors", [])]
-        return _table(["Pesan / gejala", "Artinya", "Yang diperiksa"], rows, none)
+        return table_lines(["Pesan / gejala", "Artinya", "Yang diperiksa"], rows, none)
 
     if block_id == "log-index":
-        rows = [[_code(l.get("message")), l.get("level", ""), t(l.get("when")), t(l.get("meaning"))]
+        rows = [[as_code(l.get("message")), l.get("level", ""), t(l.get("when")), t(l.get("meaning"))]
                 for l in facts.get("logs", [])]
-        return _table(["Pesan", "Level", "Muncul saat", "Artinya dan yang diperiksa"], rows, none)
+        return table_lines(["Pesan", "Level", "Muncul saat", "Artinya dan yang diperiksa"], rows, none)
 
     if block_id == "metrics":
-        rows = [[_code(m.get("name")), m.get("type", ""), t(m.get("meaning"))] for m in facts.get("metrics", [])]
-        return _table(["Metric", "Jenis", "Arti"], rows, "Aplikasi ini tidak mengekspos metric.")
+        rows = [[as_code(m.get("name")), m.get("type", ""), t(m.get("meaning"))] for m in facts.get("metrics", [])]
+        return table_lines(["Metric", "Jenis", "Arti"], rows, "Aplikasi ini tidak mengekspos metric.")
 
     if block_id == "alerts":
         alerts = facts.get("alerts", []) + facts.get("manual", {}).get("alerts", [])
-        rows = [[_code(a.get("name")), t(a.get("when")), a.get("severity", ""), t(a.get("first_step"))] for a in alerts]
-        lines = _table(["Alert", "Menyala jika", "Severity", "Langkah pertama"], rows, ctx.unknown("alerts"))
+        rows = [[as_code(a.get("name")), t(a.get("when")), a.get("severity", ""), t(a.get("first_step"))] for a in alerts]
+        lines = table_lines(["Alert", "Menyala jika", "Severity", "Langkah pertama"], rows, ctx.unknown("alerts"))
         sources = sorted({a["source"] for a in alerts if a.get("source")})
         if sources:
             lines += ["", "Sumber: %s." % ", ".join("`%s`" % s for s in sources)]
@@ -252,11 +256,11 @@ def render_block(block_id, facts, ctx, section):
         esc_source = label.get(o.get("escalation_source", o["source"]), o.get("escalation_source", o["source"]))
         rows = [["Pemilik", ", ".join(o["owners"]) or ctx.unknown("owners"), source],
                 ["Eskalasi", ", ".join(o["escalation"]) if o["escalation"] else ctx.unknown("escalation"), esc_source if o["escalation"] else "-"]]
-        return _table(["Peran", "Siapa", "Sumber"], rows, unknown)
+        return table_lines(["Peran", "Siapa", "Sumber"], rows, unknown)
 
     if block_id == "glossary":
         rows = [[g.get("term", ""), g.get(ctx.lang, "")] for g in sorted(facts.get("glossary", []), key=lambda g: g.get("term", "").lower())]
-        return _table(["Term", "Meaning in this app"] if dev else ["Istilah", "Arti"], rows, none)
+        return table_lines(["Term", "Meaning in this app"] if dev else ["Istilah", "Arti"], rows, none)
 
     if name == "notes":
         if flow in ("unverified", "contradictions", "security"):
@@ -268,10 +272,10 @@ def render_block(block_id, facts, ctx, section):
     if name == "similar" and flow:
         about = {s.get("flow"): s for s in facts.get("flow_details", {}).get(flow, {}).get("similar", [])}
         flows = ctx.app_state.get("flows", [])
-        rows = [[_code(f.get("label", f["id"])), t(about.get(f["id"], {}).get("difference")) or unknown] + ([ctx.ref(f.get("entry"), section)] if dev else [])
+        rows = [[ctx.flow(f), t(about.get(f["id"], {}).get("difference")) or unknown] + ([ctx.ref(f.get("entry"), section)] if dev else [])
                 for f in flow_levels.similar(next((f for f in flows if f["id"] == flow), {"id": flow}), flows)]
         title = "**Other flows with these steps:**" if dev else "**Flow lain dengan langkah yang sama:**"
-        return [title, ""] + _table(["Flow", "What is different", "Code"] if dev else ["Flow", "Perbedaan"], rows, none)
+        return [title, ""] + table_lines(["Flow", "What is different", "Code"] if dev else ["Flow", "Perbedaan"], rows, none)
 
     if name in ("errors", "side-effects", "if-failed") and flow:
         detail = facts.get("flow_details", {}).get(flow, {})
@@ -300,7 +304,7 @@ def render_block(block_id, facts, ctx, section):
         out = []
         for table in tables:
             users = [(None, [labels.get(f, f) for f in table.get("read_by", [])], t(table.get("refresh")))]
-            out += data_table_lines(_without_unsafe_sql(table, [ctx.app_state]), (facts.get("data") or {}).get("dialect"), users,
+            out += data_table_lines(without_unsafe_sql(table, [ctx.app_state]), (facts.get("data") or {}).get("dialect"), users,
                                     facts.get("manual", {}).get("values", {}), ctx.unknown("values"), level=3)
         return out[:-1] if out and out[-1] == "" else out
 
@@ -316,13 +320,34 @@ TRANSACTION = {"oracle": ([], ["COMMIT;"]), "postgres": (["BEGIN;"], ["COMMIT;"]
                "sqlserver": (["BEGIN TRANSACTION;"], ["COMMIT;"])}
 
 
-def _id_text(value):
+def id_text(value):
     return (value.get("id") or "").strip() if isinstance(value, dict) else (value or "").strip()
 
 
 def _sql(sql, dialect=None, transaction=False):
     begin, end = TRANSACTION.get((dialect or "").lower(), (["BEGIN;"], ["COMMIT;"])) if transaction else ([], [])
     return ["```sql"] + begin + (sql or "").strip().splitlines() + end + ["```"]
+
+
+def columns_table(table, manual_values, unknown):
+    """The columns of a master or config table. `manual_values`: facts `manual.values`, which people fill in."""
+    rows = []
+    for c in table.get("columns", []):
+        values = manual_values.get("%s.%s" % (table.get("name", "?"), c.get("name"))) or c.get("values", [])
+        shown = "; ".join("`%s`: %s" % (v.get("value"), id_text(v.get("meaning"))) for v in values)
+        rows.append(["`%s`%s%s" % (c.get("name"), " (kunci)" if c.get("key") else "", " (rahasia)" if c.get("secret") else ""),
+                     "`%s`%s" % (c.get("type", "?"), " (asumsi)" if c.get("type_assumed") else ""),
+                     "ya" if c.get("required") else "tidak", id_text(c.get("meaning")),
+                     shown or (unknown if c.get("values_unknown") else "-")])
+    return table_lines(["Kolom", "Tipe", "Wajib", "Arti", "Nilai"], rows, NONE["op"])
+
+
+def samples_table(table):
+    """The sample rows of a master or config table, without the values of secret columns."""
+    samples = table.get("samples", [])
+    shown = [c for c in table.get("columns", []) if any(c.get("name") in s for s in samples)]
+    return table_lines(["`%s`" % c["name"] for c in shown],
+                  [["`<rahasia>`" if c.get("secret") else "`%s`" % s.get(c["name"], "") for c in shown] for s in samples], "")
 
 
 def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
@@ -333,8 +358,8 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
     name = table.get("name", "?")
     columns = table.get("columns", [])
     out = ["%s `%s` (%s)" % ("#" * level, name, table.get("role", "master")), ""]
-    if _id_text(table.get("purpose")):
-        out += [_id_text(table["purpose"]), ""]
+    if id_text(table.get("purpose")):
+        out += [id_text(table["purpose"]), ""]
     for service, labels, refresh in users:
         who = "`%s`" % service if service else "Aplikasi ini"
         if labels:
@@ -343,17 +368,9 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
     out.append("")
     if any(c.get("type_assumed") for c in columns) or (table.get("new_id") or {}).get("assumed"):
         out += ["Struktur tabel diambil dari kode aplikasi. Yang bertanda (asumsi) belum pasti: periksa di database sebelum menjalankan SQL.", ""]
-    rows = []
-    for c in columns:
-        values = manual_values.get("%s.%s" % (name, c.get("name"))) or c.get("values", [])
-        shown = "; ".join("`%s`: %s" % (v.get("value"), _id_text(v.get("meaning"))) for v in values)
-        rows.append(["`%s`%s%s" % (c.get("name"), " (kunci)" if c.get("key") else "", " (rahasia)" if c.get("secret") else ""),
-                     "`%s`%s" % (c.get("type", "?"), " (asumsi)" if c.get("type_assumed") else ""),
-                     "ya" if c.get("required") else "tidak", _id_text(c.get("meaning")),
-                     shown or (unknown if c.get("values_unknown") else "-")])
-    out += _table(["Kolom", "Tipe", "Wajib", "Arti", "Nilai"], rows, NONE["op"]) + [""]
+    out += columns_table(table, manual_values, unknown) + [""]
     if table.get("new_id"):
-        out += ["ID baris baru: %s%s." % (_id_text(table["new_id"].get("how")).rstrip("."), " (asumsi)" if table["new_id"].get("assumed") else ""), ""]
+        out += ["ID baris baru: %s%s." % (id_text(table["new_id"].get("how")).rstrip("."), " (asumsi)" if table["new_id"].get("assumed") else ""), ""]
     if table.get("referenced_by"):
         out += ["Dirujuk oleh %s. Baris yang sudah dirujuk sebaiknya dinonaktifkan, bukan dihapus." % ", ".join("`%s`" % r for r in table["referenced_by"]), ""]
     secret = [c["name"] for c in columns if c.get("secret")]
@@ -363,13 +380,11 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
     for proc in table.get("procedures", []):
         if not proc.get("given"):
             out += ["> ⚠️ Procedure `%s` ikut membaca atau mengubah data ini, tapi isinya tidak tersedia saat halaman ini dibuat: efeknya belum diketahui." % proc.get("name"), ""]
-    if _id_text(table.get("may_be_old")):
-        out += ["> ⚠️ Mungkin sudah tidak sesuai: %s" % _id_text(table["may_be_old"]), ""]
+    if id_text(table.get("may_be_old")):
+        out += ["> ⚠️ Mungkin sudah tidak sesuai: %s" % id_text(table["may_be_old"]), ""]
     samples = table.get("samples", [])
     if samples:
-        keys = [c.get("name") for c in columns if any(c.get("name") in s for s in samples)]
-        out += ["Contoh data:", ""] + _table(["`%s`" % k for k in keys],
-                                             [["`<rahasia>`" if k in secret else "`%s`" % s.get(k, "") for k in keys] for s in samples], "") + [""]
+        out += ["Contoh data:", ""] + samples_table(table) + [""]
     out += ["Semua perubahan: jalankan di luar jam sibuk, satu perubahan per kali, dan berhenti jika hasil cek tidak sesuai. "
             "Jika ada error di tengah transaksi, jalankan `ROLLBACK;` dan jangan dilanjutkan.", ""]
     ops = table.get("ops") or {}
@@ -380,7 +395,7 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
                     "Minta developer aplikasi ini memperbaikinya dulu." % (title, table["unsafe_sql"][op]), ""]
             continue
         if body is None:
-            out += ["**%s:** tidak bisa. %s" % (title, _id_text(table.get("no_deactivate"))), ""]
+            out += ["**%s:** tidak bisa. %s" % (title, id_text(table.get("no_deactivate"))), ""]
             continue
         out += ["**%s**" % title, ""]
         if op == "delete" and table.get("referenced_by"):
@@ -414,7 +429,7 @@ def workspace_data_guide(services):
     inconsistent = 0
     for name in sorted(by_table):
         entries = by_table[name]
-        base = dict(_without_unsafe_sql(entries[0][1], [svc["app_state"] for svc, _ in entries]), columns=[])
+        base = dict(without_unsafe_sql(entries[0][1], [svc["app_state"] for svc, _ in entries]), columns=[])
         seen = set()
         for _, tb in entries:          # every column any service knows; the first service's description wins
             for c in tb.get("columns", []):
@@ -429,7 +444,7 @@ def workspace_data_guide(services):
                 if c and not c.get("type_assumed"):
                     types.setdefault(c.get("type"), []).append(svc["service"])
                 for v in (c or {}).get("values", []):
-                    meanings.setdefault(v.get("value"), {}).setdefault(_id_text(v.get("meaning")), []).append(svc["service"])
+                    meanings.setdefault(v.get("value"), {}).setdefault(id_text(v.get("meaning")), []).append(svc["service"])
             if len(types) > 1:
                 notes.append("kolom `%s`: %s" % (col, ", ".join("%s membacanya sebagai `%s`" % ("/".join("`%s`" % s for s in who), ty) for ty, who in types.items())))
             for value, by_meaning in meanings.items():
@@ -441,7 +456,7 @@ def workspace_data_guide(services):
         if len(versions) > 1:
             notes.append("SQL untuk mengubah tabel ini berbeda antar service; setiap versi ditampilkan di bawah")
         users = [(svc["service"], [{f["id"]: f.get("label", f["id"]) for f in svc["app_state"].get("flows", [])}.get(f, f) for f in tb.get("read_by", [])],
-                  _id_text(tb.get("refresh"))) for svc, tb in entries]
+                  id_text(tb.get("refresh"))) for svc, tb in entries]
         manual = {}
         for svc, _ in reversed(entries):
             manual.update(svc["facts"].get("manual", {}).get("values", {}))
@@ -453,7 +468,7 @@ def workspace_data_guide(services):
         about = [e for svc, _ in entries for e in review_rules.errors_in(svc["app_state"], "op", dt.DATA_SECTION)
                  if name in {use["table"].split(".")[-1].upper() for use in e["no_sql"]}]
         for error in reversed(about):
-            body[2:2] = ["> ⚠️ %s" % (ERROR_TEXT["op"] % _id_text(error["text"]).rstrip(".")), ""]
+            body[2:2] = ["> ⚠️ %s" % (ERROR_TEXT["op"] % id_text(error["text"]).rstrip(".")), ""]
         lines += body
         for group in list(versions.values())[1:]:
             svc, tb = group[0]
@@ -678,9 +693,9 @@ def app_readme(repo, entry, app_state):
     tree = [b for b in [_first_block([l for l in structure if not l.strip().startswith("```mermaid")])] if b]
     if tree and not tree[0][0].strip().startswith("```mermaid"):
         out += tree[0] + [""]
-    rows = [[_code(f.get("label")), ctx.text(facts.get("flows", {}).get(f["id"], {}).get("purpose"))]
+    rows = [[as_code(f.get("label")), ctx.text(facts.get("flows", {}).get(f["id"], {}).get("purpose"))]
             for f in app_state.get("flows", []) if f.get("status") != "removed"]
-    out += ["## Flows"] + _table(["Flow", "Purpose"], rows, NONE["dev"]) + [""]
+    out += ["## Flows"] + table_lines(["Flow", "Purpose"], rows, NONE["dev"]) + [""]
     out += ["## Documentation",
             "- [Dev Guide](%s): how it works, with code references (English)" % entry["dev_guide"],
             "- [User Guide](%s): running and troubleshooting, for operators (Bahasa Indonesia)" % entry["user_guide"]]
@@ -730,7 +745,7 @@ def root_readme(repo, plan, infos):
         rows.append(["[%s](%s)" % (entry["app_id"], link), info.get("stack", {}).get("Type", ""),
                      info.get("stack", {}).get("Language & framework", ""), "`%s`" % entry["root"], info.get("summary", "")])
     out = ["# %s" % name, "", "This repository holds %d apps." % len(plan["apps"]), "", "## Apps"]
-    out += _table(["App", "Type", "Stack", "Path", "What it does"], rows, NONE["dev"]) + [""]
+    out += table_lines(["App", "Type", "Stack", "Path", "What it does"], rows, NONE["dev"]) + [""]
     out += ["## Running everything", "See each app's Quick start in its README.", "", "## Documentation"]
     for entry in plan["apps"]:
         here = os.path.dirname(entry["readme"])

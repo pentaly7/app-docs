@@ -1,37 +1,33 @@
 # Billing gateway: mulai dari sini {#start}
 
-Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, lalu mengembalikan `respCode`. **Mulai dari `respCode` atau pesan log** yang diterima, lalu buka halaman flow yang sesuai.
+Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, lalu mengembalikan `respCode`. **Mulai dari response atau pesan log** yang diterima, lalu buka halaman flow yang sesuai.
 
-- Ada response yang gagal: lihat tabel response code.
-- Ingin memahami satu transaksi: buka halaman flow-nya.
-- Ada status partner baru: buka halaman ubah data.
+- Ada yang gagal: lihat [response](block:rc), [pesan log](block:logs), atau [gejala](block:symptoms).
+- Ingin memahami satu transaksi: pilih [flow](block:flows)-nya.
+- Ada status partner baru: [ubah data](block:data-tables).
+- Untuk menjalankan aplikasi: lihat [config](block:config) dan [start dan stop](block:run).
 
-@answer scope="User Guide · data contoh · spec app-docs f85a7e6"
+@answer scope="User Guide · billing gateway"
 
-## Response code apa yang diterima? {#rc}
+## Response apa yang diterima caller? {#rc}
 
-| Yang diterima | Arti | Buka |
-| --- | --- | --- |
-| `respCode` `89` | Partner tidak bisa dihubungi | [Inquiry](inquiry.html#rc) |
-| `respCode` `68` | Partner tidak menjawab, atau statusnya belum dikenal | [Inquiry, dua arti 68](inquiry.html#rc68) |
-| `respCode` `05` | Request ke partner gagal dibuat | [Inquiry](inquiry.html#rc) |
-| HTTP `401` | `api_key` caller salah | [Inquiry](inquiry.html#rc) |
-| HTTP `400` atau `422` | Isi atau header request salah | [Inquiry](inquiry.html#rc) |
-| HTTP `500` | Field wajib kosong, atau data partner terlalu panjang | [Inquiry](inquiry.html#rc) |
+@from-facts response-codes
 
 ## Pesan log apa yang muncul? {#logs}
 
-| Pesan log | Arti | Buka |
-| --- | --- | --- |
-| `failed to look up rc` | Status partner belum ada di `PARTNER_RC_MAP` | [Ubah data](data.html#add) |
-| `error insert ...` | Row log transaksi hilang | [Inquiry](inquiry.html#data) |
+@from-facts log-index
+
+## Gejala apa yang terlihat? {#symptoms}
+
+@from-facts common-errors
 
 ## Flow apa saja yang ada? {#flows}
 
-| Flow | Dipanggil lewat | Fungsi |
-| --- | --- | --- |
-| [Inquiry tagihan](inquiry.html) | `POST /inquiry` | Mengambil data tagihan dari partner |
-| [Ubah data manual](data.html) | SQL | Menambah atau mengubah mapping status partner |
+@from-facts flow-index
+
+## Data apa yang bisa diubah manual? {#data-tables}
+
+@from-facts data-tables
 
 ## Bagaimana aplikasi terhubung? {#architecture}
 
@@ -81,20 +77,42 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 | txn1 | Satu row untuk setiap transaksi. |
 | ledger1 | Satu row ledger untuk setiap transaksi. |
 
-| Penyimpanan | Isi |
-| --- | --- |
-| `PARTNER_RC_MAP` | Mapping status partner ke `respCode`. Dimuat ke memory aplikasi. |
-| `TXN_LOG` | Satu row untuk setiap transaksi |
-| `LEDGER_TRANS` | Satu row ledger untuk setiap transaksi |
-| File SAF | Antrean row yang belum masuk database |
+@from-facts storage
+
+## Config apa yang dipakai? {#config}
+
+@from-facts config
+
+@from-facts config-effects
+
+## Bagaimana start, stop, dan deploy? {#run}
+
+Aplikasi siap menerima request setelah log berisi `server started`. Jika database tidak bisa dihubungi saat start, aplikasi langsung berhenti.
+
+```bash title="Start dan stop"
+systemctl start billing-gateway
+systemctl stop billing-gateway
+```
+
+## Di mana log, dan apakah aplikasi sehat? {#health}
+
+Log ada di `logs/billing-gateway`. Setiap baris berisi `rrn`.
+
+```bash title="Cari satu transaksi, lalu periksa aplikasi"
+grep '<rrn>' logs/billing-gateway/app.log
+curl http://localhost:8080/health
+```
+
+## Alert apa yang bisa menyala? {#alerts}
+
+@from-facts alerts
+
+@from-facts metrics
+
+## Siapa yang dihubungi? {#owners}
+
+@from-facts owners
 
 ## Apa arti istilahnya? {#glossary}
 
-| Istilah | Arti |
-| --- | --- |
-| Caller | Sistem yang mengirim request ke billing gateway |
-| Partner | Penyedia data tagihan |
-| `respCode` | Kode hasil transaksi yang diterima caller |
-| `rrn` | Nomor referensi untuk mencari satu transaksi di log |
-| `transid` | Nomor transaksi yang dikirim ke partner |
-| SAF | Store and forward: simpan dulu, kirim ulang nanti |
+@from-facts glossary

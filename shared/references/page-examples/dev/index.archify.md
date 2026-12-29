@@ -1,27 +1,21 @@
 # Billing gateway: where do you start? {#start}
 
-The billing gateway receives bill requests from a caller, asks the partner, and returns a `respCode`. **Read one flow page from start to end**, then use the table of response codes to find the code path.
+The billing gateway receives bill requests from a caller, asks the partner, and returns a `respCode`. **Read one flow page from start to end**, then use the [table of responses](block:rc) to find the code path.
 
 - One Go service with a partner client, a database repository and a SAF queue.
 - The response code map is in memory and loads from `PARTNER_RC_MAP`.
-- `GET /reload-config` replaces the map without a restart.
+- Before a change: read the [gotchas](block:gotchas).
+- To run it: see [setup](block:setup) and [config](block:config).
 
-@answer scope="Dev Guide · sample data · app-docs specs f85a7e6"
+@answer scope="Dev Guide · billing gateway"
 
 ## Which flows exist? {#flows}
 
-| Flow | Entry point | Purpose |
-| --- | --- | --- |
-| [Inquiry](inquiry.html) | `POST /inquiry` | Gets bill data from the partner |
+@from-facts flow-index
 
-## Which code returns each response code? {#rc}
+## Which code returns each response? {#rc}
 
-| Response | Condition | Page |
-| --- | --- | --- |
-| `respCode` 89 | `ErrUnreachable` | [Inquiry branches](inquiry.html#flow) |
-| `respCode` 68 | `ErrNoResponse`, or a status not in the map | [Inquiry branches](inquiry.html#flow) |
-| `respCode` 05 | Any other client error | [Inquiry branches](inquiry.html#flow) |
-| `400`, `401`, `422`, `500` | Validation, or a panic in `NewBillData` | [Inquiry branches](inquiry.html#flow) |
+@from-facts response-codes
 
 ## How do the parts connect? {#architecture}
 
@@ -78,11 +72,62 @@ The billing gateway receives bill requests from a caller, asks the partner, and 
 | saf1 | `logs/billing-gateway/SAF/SAF`, one `op|json` line for each row. |
 | replay1 | Goroutine that drains the file and writes the rows again. |
 
+@from-facts storage
+
+## Which tables exist? {#erd}
+
+@erd id=tables title="Tables of the billing gateway"
+| entity rcmap | PARTNER_RC_MAP |
+| entity txn | TXN_LOG |
+| entity ledger | LEDGER_TRANS |
+| rcmap.PARTNER_STATUS | VARCHAR2(20) | pk |
+| rcmap.RESP_CODE | CHAR(2) | |
+| txn.TRANSID | VARCHAR2(30) | pk |
+| txn.RESP_CODE | CHAR(2) | |
+| ledger.TRANSID | VARCHAR2(30) | fk | txn.TRANSID |
+| ledger > txn | many:one | same transaction |
+
+@callout id=erd-types level=warning title="Unverified"
+| The types come from the queries: the repo has no DDL. |
+
+## How do you run it? {#setup}
+
+Needs Go 1.22 and an Oracle database.
+
+```bash title="Build, test, run"
+go build ./...
+go test ./...
+go run ./cmd/server
+```
+
+1. Load the config. A missing required key stops the process.
+2. Open the database, and read `PARTNER_RC_MAP` into memory.
+3. Start the SAF replay, then listen.
+
+## Which config does it use? {#config}
+
+@from-facts config
+
+## What surprises people? {#gotchas}
+
+@from-facts notes:gotchas
+
+## What is not certain? {#unverified}
+
+@from-facts notes:unverified
+
+## Where do the docs and the code disagree? {#contradictions}
+
+@from-facts notes:contradictions
+
+## Which security problems are open? {#security}
+
+@from-facts notes:security
+
+## What is the tech debt? {#debt}
+
+@from-facts notes:tech-debt
+
 ## What do the terms mean? {#glossary}
 
-| Term | Meaning |
-| --- | --- |
-| RC map | Partner status to `respCode`, held by `rcstore.Store` |
-| SAF | Store and forward: keep the row, send it again later |
-| `rrn` | Reference number of the transaction in the log |
-| `transid` | `TXN_ID_PREFIX + rrn`, sent to the partner |
+@from-facts glossary

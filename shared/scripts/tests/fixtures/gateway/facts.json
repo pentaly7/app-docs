@@ -1,0 +1,496 @@
+{
+ "config": [
+  {
+   "key": "SERVER.API_KEY",
+   "required": true,
+   "default": "",
+   "example": null,
+   "meaning": {
+    "en": "Key that a caller sends in the header `api_key`",
+    "id": "Kunci yang dikirim caller di header `api_key`"
+   },
+   "if_changed": {
+    "id": "Semua caller harus memakai kunci baru"
+   },
+   "if_wrong": {
+    "id": "Semua request mendapat `401`"
+   }
+  },
+  {
+   "key": "PARTNER_INQUIRY_URL",
+   "required": true,
+   "example": "https://partner.example.com/inquiry",
+   "meaning": {
+    "en": "Address of the partner API",
+    "id": "Alamat API partner"
+   },
+   "if_changed": {
+    "id": "Request dikirim ke alamat baru"
+   },
+   "if_wrong": {
+    "id": "`respCode` `89` atau `05`"
+   }
+  },
+  {
+   "key": "CLIENT.PARTNER.TIMEOUT",
+   "required": false,
+   "default": "10s",
+   "meaning": {
+    "en": "Time limit of one partner call",
+    "id": "Batas waktu satu panggilan ke partner"
+   },
+   "if_changed": {
+    "id": "Caller menunggu lebih lama atau lebih singkat"
+   },
+   "if_wrong": {
+    "id": "Banyak `respCode` `68`"
+   }
+  },
+  {
+   "key": "DATABASE.TIMEOUT",
+   "required": false,
+   "default": "5s",
+   "meaning": {
+    "en": "Time limit of one insert",
+    "id": "Batas waktu satu insert"
+   },
+   "if_wrong": {
+    "id": "Banyak row masuk file SAF"
+   }
+  }
+ ],
+ "config_loaded_at": "internal/server/auth.go:22-35",
+ "flows": {
+  "inquiry": {
+   "purpose": {
+    "en": "Gets bill data from the partner",
+    "id": "Mengambil data tagihan dari partner"
+   },
+   "check": {
+    "id": "`respCode` dan log `failed to look up rc`"
+   }
+  },
+  "reload-config": {
+   "purpose": {
+    "en": "Loads the response code map again",
+    "id": "Memuat ulang mapping status partner"
+   },
+   "check": {
+    "id": "log `reload failed`"
+   }
+  },
+  "health": {
+   "purpose": {
+    "en": "Says if the process runs",
+    "id": "Menunjukkan aplikasi masih berjalan"
+   },
+   "check": {
+    "id": "proses aplikasi"
+   }
+  }
+ },
+ "storage": [
+  {
+   "name": "PARTNER_RC_MAP",
+   "kind": "database",
+   "where": "Oracle",
+   "flows": [
+    "inquiry",
+    "reload-config"
+   ],
+   "data": {
+    "en": "Partner status to `respCode`",
+    "id": "Mapping status partner ke `respCode`"
+   },
+   "retention": {
+    "en": "Kept",
+    "id": "Disimpan terus"
+   }
+  },
+  {
+   "name": "TXN_LOG",
+   "kind": "database",
+   "where": "Oracle",
+   "flows": [
+    "inquiry"
+   ],
+   "data": {
+    "en": "One row per transaction",
+    "id": "Satu row untuk setiap transaksi"
+   },
+   "retention": {
+    "en": "Not in the code",
+    "id": "Tidak diatur aplikasi"
+   }
+  },
+  {
+   "name": "LEDGER_TRANS",
+   "kind": "database",
+   "where": "Oracle",
+   "flows": [
+    "inquiry"
+   ],
+   "data": {
+    "en": "One ledger row per transaction",
+    "id": "Satu row ledger untuk setiap transaksi"
+   },
+   "retention": {
+    "en": "Not in the code",
+    "id": "Tidak diatur aplikasi"
+   }
+  },
+  {
+   "name": "SAF",
+   "kind": "file",
+   "where": "logs/billing-gateway/SAF",
+   "flows": [
+    "inquiry"
+   ],
+   "data": {
+    "en": "Rows that wait for the database",
+    "id": "Row yang menunggu database"
+   },
+   "retention": {
+    "en": "Until replayed",
+    "id": "Sampai berhasil ditulis ulang"
+   }
+  }
+ ],
+ "logs": [
+  {
+   "message": "failed to look up rc",
+   "level": "WARN",
+   "ref": "internal/server/middleware/logger.go:18-37",
+   "_by": [
+    "inquiry"
+   ],
+   "when": {
+    "id": "Status partner belum ada di `PARTNER_RC_MAP`"
+   },
+   "meaning": {
+    "id": "Tambahkan status itu lewat halaman ubah data."
+   }
+  },
+  {
+   "message": "error insert <table>",
+   "level": "ERROR",
+   "ref": "internal/server/middleware/logger.go:18-37",
+   "_by": [
+    "inquiry"
+   ],
+   "when": {
+    "id": "Insert gagal, dan bukan karena koneksi"
+   },
+   "meaning": {
+    "id": "Row log transaksi hilang. Catat `rrn` dari baris log itu."
+   }
+  },
+  {
+   "message": "reload failed",
+   "level": "ERROR",
+   "ref": "internal/server/middleware/logger.go:18-37",
+   "_by": [
+    "reload-config"
+   ],
+   "when": {
+    "id": "`PARTNER_RC_MAP` tidak bisa dibaca"
+   },
+   "meaning": {
+    "id": "Mapping lama tetap dipakai. Periksa koneksi database."
+   }
+  }
+ ],
+ "metrics": [
+  {
+   "name": "inquiry_total",
+   "type": "counter",
+   "meaning": {
+    "id": "Jumlah inquiry, label `resp_code`"
+   }
+  }
+ ],
+ "alerts": [
+  {
+   "name": "PartnerUnreachable",
+   "severity": "page",
+   "source": "deploy/prometheus/gateway.rules.yml",
+   "when": {
+    "id": "Lebih dari 10% inquiry mendapat `89` selama 5 menit"
+   },
+   "first_step": {
+    "id": "Periksa koneksi ke `PARTNER_INQUIRY_URL`"
+   }
+  }
+ ],
+ "common_errors": [
+  {
+   "symptom": {
+    "id": "Semua inquiry mendapat `401`"
+   },
+   "meaning": {
+    "id": "`SERVER.API_KEY` berubah, caller belum"
+   },
+   "check": {
+    "id": "Waktu perubahan config terakhir"
+   }
+  }
+ ],
+ "glossary": [
+  {
+   "term": "Partner",
+   "en": "Provider of the bill data",
+   "id": "Penyedia data tagihan"
+  },
+  {
+   "term": "respCode",
+   "en": "Result code that the caller gets",
+   "id": "Kode hasil transaksi yang diterima caller"
+  },
+  {
+   "term": "rrn",
+   "en": "Reference number of a transaction in the log",
+   "id": "Nomor referensi untuk mencari satu transaksi di log"
+  },
+  {
+   "term": "SAF",
+   "en": "Store and forward: keep the row, send it again later",
+   "id": "Store and forward: simpan dulu, kirim ulang nanti"
+  }
+ ],
+ "notes": {
+  "gotchas": [
+   {
+    "text": {
+     "en": "An empty `SERVER.API_KEY` accepts a request without the header"
+    },
+    "ref": "internal/server/auth.go:22-35"
+   }
+  ],
+  "tech_debt": [
+   {
+    "text": {
+     "en": "The two log inserts are not one transaction"
+    },
+    "ref": "internal/server/middleware/logger.go:18-37"
+   }
+  ]
+ },
+ "flow_details": {
+  "inquiry": {
+   "errors": [
+    {
+     "when": {
+      "en": "the key is wrong",
+      "id": "`api_key` berbeda"
+     },
+     "caller_gets": "`401`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "`api_key` caller berbeda dengan config."
+     },
+     "check": {
+      "id": "Periksa `SERVER.API_KEY`."
+     }
+    },
+    {
+     "when": {
+      "en": "dial or DNS error",
+      "id": "koneksi gagal"
+     },
+     "caller_gets": "`200`, `respCode` `89`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "Partner tidak bisa dihubungi."
+     },
+     "check": {
+      "id": "Periksa koneksi ke partner."
+     }
+    },
+    {
+     "when": {
+      "en": "no usable reply",
+      "id": "partner tidak menjawab"
+     },
+     "caller_gets": "`200`, `respCode` `68`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "Partner tidak menjawab dengan benar."
+     },
+     "check": {
+      "id": "Tanyakan `transid` ke partner."
+     }
+    },
+    {
+     "when": {
+      "en": "status not in the map",
+      "id": "status belum dikenal"
+     },
+     "caller_gets": "`200`, `respCode` `68`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "Status partner belum dikenal."
+     },
+     "check": {
+      "id": "Periksa log `failed to look up rc`."
+     }
+    },
+    {
+     "when": {
+      "en": "any other client error",
+      "id": "request gagal dibuat"
+     },
+     "caller_gets": "`200`, `respCode` `05`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "Request ke partner gagal dibuat."
+     },
+     "check": {
+      "id": "Periksa penulisan `PARTNER_INQUIRY_URL`."
+     }
+    }
+   ],
+   "side_effects": [
+    {
+     "text": {
+      "en": "INSERT into `TXN_LOG` and `LEDGER_TRANS`"
+     },
+     "ref": "internal/server/middleware/logger.go:18-37"
+    }
+   ]
+  },
+  "reload-config": {
+   "errors": [
+    {
+     "when": {
+      "en": "the key is wrong",
+      "id": "`api_key` berbeda"
+     },
+     "caller_gets": "`401`",
+     "ref": "internal/server/auth.go:22-35",
+     "cause": {
+      "id": "`api_key` caller berbeda dengan config."
+     },
+     "check": {
+      "id": "Periksa `SERVER.API_KEY`."
+     }
+    },
+    {
+     "when": {
+      "en": "the map can't be read",
+      "id": "mapping tidak bisa dibaca"
+     },
+     "caller_gets": "`500`",
+     "ref": "internal/server/middleware/logger.go:18-37",
+     "cause": {
+      "id": "Database tidak bisa dibaca."
+     },
+     "check": {
+      "id": "Periksa koneksi database. Mapping lama tetap dipakai."
+     }
+    }
+   ],
+   "side_effects": [
+    {
+     "text": {
+      "en": "Replaces the map in memory"
+     },
+     "ref": "internal/server/middleware/logger.go:18-37"
+    }
+   ]
+  }
+ },
+ "data": {
+  "dialect": "oracle",
+  "tables": [
+   {
+    "name": "PARTNER_RC_MAP",
+    "role": "config",
+    "purpose": {
+     "id": "Mapping status dari partner ke `respCode`. Diubah saat partner mengirim status baru."
+    },
+    "schema_from": "code",
+    "columns": [
+     {
+      "name": "PARTNER_STATUS",
+      "type": "VARCHAR2(20)",
+      "type_assumed": true,
+      "key": true,
+      "required": true,
+      "meaning": {
+       "id": "Status dari partner, persis seperti di response"
+      }
+     },
+     {
+      "name": "RESP_CODE",
+      "type": "CHAR(2)",
+      "type_assumed": true,
+      "required": true,
+      "meaning": {
+       "id": "`respCode` yang dikirim ke caller"
+      },
+      "values": [
+       {
+        "value": "00",
+        "meaning": {
+         "id": "sukses"
+        }
+       },
+       {
+        "value": "68",
+        "meaning": {
+         "id": "belum pasti"
+        }
+       }
+      ]
+     }
+    ],
+    "refresh": {
+     "id": "Panggil `GET /reload-config` di setiap server aplikasi."
+    },
+    "read_by": [
+     "inquiry"
+    ],
+    "referenced_by": [],
+    "samples": [
+     {
+      "PARTNER_STATUS": "SUCCESS",
+      "RESP_CODE": "00"
+     }
+    ],
+    "ops": {
+     "insert": {
+      "check": "SELECT * FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "change": "INSERT INTO PARTNER_RC_MAP (PARTNER_STATUS, RESP_CODE)\nVALUES ('<status partner>', '<respCode>');",
+      "verify": "SELECT * FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "rollback": "DELETE FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';"
+     },
+     "modify": {
+      "check": "SELECT * FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "change": "UPDATE PARTNER_RC_MAP SET RESP_CODE = '<respCode baru>'\nWHERE PARTNER_STATUS = '<status partner>';",
+      "verify": "SELECT * FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "rollback": "UPDATE PARTNER_RC_MAP SET RESP_CODE = '<respCode lama>'\nWHERE PARTNER_STATUS = '<status partner>';"
+     },
+     "delete": {
+      "check": "SELECT * FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "change": "DELETE FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "verify": "SELECT COUNT(*) FROM PARTNER_RC_MAP WHERE PARTNER_STATUS = '<status partner>';",
+      "rollback": "INSERT INTO PARTNER_RC_MAP (PARTNER_STATUS, RESP_CODE)\nVALUES ('<status partner>', '<respCode lama>');"
+     },
+     "deactivate": null
+    },
+    "no_deactivate": {
+     "id": "Tabel ini tidak punya kolom status aktif."
+    }
+   }
+  ]
+ },
+ "owners_snapshot": {
+  "owners": [
+   "@team-billing"
+  ],
+  "escalation": [
+   "@oncall-billing"
+  ],
+  "source": "CODEOWNERS"
+ }
+}

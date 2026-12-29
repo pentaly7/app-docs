@@ -1,0 +1,263 @@
+"""An app's facts on the pages of one guide. Each fact is written once, in the facts file; a draft only says where a table goes:
+
+    @from-facts config
+
+The tables are those of docs_render.py, plus three that need the pages: `response-codes` (every error of every flow, with a
+link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages have no draft: they are made
+here from the facts' `data`. Which table goes where: references/page-guide.md. Used by guide_pages.py.
+"""
+import re
+from typing import NamedTuple
+
+import docs_render as dr
+import docs_tool as dt
+import flow_levels
+
+START_PAGE = "index"
+SHORT_FLOWS_PAGE = "other-flows"        # one section per short flow, with the flow's id
+DATA_PAGE = "data"
+LINE_RE = re.compile(r"^@from-facts[ \t]+(\S+)[ \t]*$")
+SECTION_RE = re.compile(r"^## .*\{#([\w-]+)\}\s*$")
+MARK_RE = re.compile(r'^@callout\b.*\btitle="(Unverified|Contradiction|Security finding)"')
+MARKS = {"notes:unverified": "Unverified", "notes:contradictions": "Contradiction", "notes:security": "Security finding"}
+# The section of the old guides whose commit a table's code links use, when it isn't the section of a flow.
+COMMIT_OF = {"config": "setup", "flow-index": "app-flow", "storage": "data-flow", "notes": "dev-notes"}
+KIND = {"user": "op", "dev": "dev"}
+# Every one of these is on some page of the guide, so no fact gets lost.
+SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes"]}
+
+
+class Line(NamedTuple):
+    text: str
+    where: str          # what a person opens to correct it: a line of the draft, or a table of the facts file
+    from_facts: bool
+
+
+class GuideFacts:
+    """The facts of one app for its "user" or "dev" guide. `drafts`: {page name: text} of the pages that people or agents wrote."""
+
+    def __init__(self, repo, app_id, guide, drafts):
+        path = repo / dt.DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
+        self.guide, self.drafts = guide, drafts
+        self.app_state = dt.load_json(path) if path.exists() else {"app_id": app_id}
+        self.facts = dr.load_facts(repo, app_id)
+        self.ctx = _Context(repo, self.app_state, KIND[guide], self._place)
+        self._made = {_data_page(table): table for table in self._data_tables()}
+        self.pages = sorted({*drafts, *self._made, *([DATA_PAGE] if self._made else [])})
+
+    def lines(self, page):
+        """The full draft of a page, tables included: ([Line], [problems])."""
+        if page == DATA_PAGE and self._made or page in self._made:
+            texts = self._data_table_page(self._made[page]) if page in self._made else DATA_START + self._table("data-tables") + DATA_ORDER
+            problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
+            return [Line(text, "facts data", True) for text in texts], problems
+        lines, problems = [], []
+        for number, text in enumerate(self.drafts[page].splitlines(), start=1):
+            marker = LINE_RE.match(text)
+            if not marker:
+                lines.append(Line(text, "line %d" % number, False))
+                continue
+            block = marker.group(1)
+            try:
+                lines += [Line(row, "line %d, facts %s" % (number, block), True) for row in self._table(block)]
+            except KeyError:
+                problems.append("line %d: there is no table %s (page-guide.md §7)" % (number, block))
+        return lines, problems
+
+    def not_shown(self):
+        """The tables of the facts file that no page of the guide shows."""
+        shown = {found.group(1) for text in self.drafts.values() for found in map(LINE_RE.match, text.splitlines()) if found}
+        return [block for block in SHOWN[self.guide] if block not in shown] if self.facts else []
+
+    def flows_without_page(self):
+        flows = flow_levels.active(self.app_state.get("flows", []))
+        return [f["id"] for f in flows if flow_levels.has_section(f) and not self._place(f)]
+
+    def _place(self, flow, section=None):
+        """The address of the text about a flow, or None while it has no page. `section`: where to go on a page of its own."""
+        flow_id = flow_levels.lead_id(flow, self.app_state["flows"])
+        if flow_id in self.drafts:
+            return "%s.html%s" % (flow_id, "#" + section if section in _sections(self.drafts[flow_id]) else "")
+        return "%s.html#%s" % (SHORT_FLOWS_PAGE, flow_id) if flow_id in _sections(self.drafts.get(SHORT_FLOWS_PAGE, "")) else None
+
+    def _table(self, block):
+        """The Markdown lines of one table. Raises KeyError when there is no such table."""
+        return [_plain(line) for line in self._rendered(block)]
+
+    def _rendered(self, block):
+        t, dev = self.ctx.text, self.guide == "dev"
+        none = dr.NONE[self.ctx.kind]
+        flows = {f["id"]: f for f in flow_levels.active(self.app_state.get("flows", []))}
+        if block == "response-codes":
+            rows = {}
+            for flow_id, detail in self.facts.get("flow_details", {}).items():
+                for error in detail.get("errors", []) if flow_id in flows else []:
+                    key = (error.get("caller_gets") or error.get("status") or "-", t(error.get("when")) if dev else t(error.get("cause")) or t(error.get("when")))
+                    rows.setdefault(key, []).append(self.ctx.flow(flows[flow_id], "flow" if dev else "rc"))
+            header = ["Response", "Condition", "Flow"] if dev else ["Yang diterima", "Penyebab", "Flow"]
+            more = "%s and %d more" if dev else "%s dan %d lainnya"      # an error of a shared check can come from every flow
+            named = [(key, ", ".join(links) if len(links) < 5 else more % (", ".join(links[:3]), len(links) - 3)) for key, links in sorted(rows.items())]
+            return dr.table_lines(header, [[*key, links] for key, links in named], none)
+        if block == "log-index":
+            rows = [[dr.as_code(log.get("message")), log.get("level", ""), t(log.get("when")), t(log.get("meaning")),
+                     ", ".join(self.ctx.flow(flows[f], "rc") for f in log.get("_by", []) if f in flows)] for log in self.facts.get("logs", [])]
+            return dr.table_lines(["Pesan", "Level", "Muncul saat", "Artinya dan yang diperiksa", "Flow"], rows, none)
+        if block == "data-tables":
+            rows = [["[%s](%s.html)" % (table["name"], _data_page(table)), t(table.get("purpose")), t(table.get("refresh"))] for table in self._data_tables()]
+            return dr.table_lines(["Tabel", "Isi", "Setelah diubah"], rows, "Tidak ada tabel master atau config yang perlu diubah manual.")
+        if block in MARKS:
+            return self._marks(MARKS[block]) or [none]
+        name, _, flow_id = block.partition(":")
+        if name in (dr.ERROR_BLOCK, dt.DATA_SECTION) or (name in ("errors", "side-effects", "if-failed", "similar") and flow_id not in flows):
+            raise KeyError(block)
+        return dr.render_block(block, self.facts, self.ctx, "app-flow/%s" % flow_id if flow_id in flows else COMMIT_OF.get(name, name))
+
+    def _marks(self, title):
+        """The callouts with this title on all pages of the guide, with a link to the section of each."""
+        found = []
+        for page, text in self.drafts.items():
+            section, lines = None, text.splitlines()
+            for number, line in enumerate(lines):
+                heading, mark = SECTION_RE.match(line), MARK_RE.match(line)
+                section = heading.group(1) if heading else section
+                if mark and mark.group(1) == title:
+                    said = next((following.strip(" |") for following in lines[number + 1:] if following.strip()), "")
+                    found.append("- [%s](%s.html%s): %s" % (page, page, "#" + section if section else "", said))
+        return found
+
+    def _data_tables(self):
+        return (self.facts.get("data") or {}).get("tables", []) if self.guide == "user" else []
+
+    def _data_table_page(self, table):
+        text, name = dr.id_text, table["name"]
+        table = dr.without_unsafe_sql(table, [self.app_state])
+        flows = {f["id"]: f for f in self.app_state.get("flows", [])}
+        about = ["Setelah diubah: %s" % (text(table.get("refresh")) or self.ctx.unknown("values"))]
+        if table.get("read_by"):
+            about.append("Dibaca oleh flow %s." % ", ".join(self.ctx.flow(flows.get(f, {"id": f})) for f in table["read_by"]))
+        if table.get("new_id"):
+            about.append("ID row baru: %s%s." % (text(table["new_id"].get("how")).rstrip("."), " (asumsi)" if table["new_id"].get("assumed") else ""))
+        if table.get("referenced_by"):
+            about.append("Dirujuk oleh %s. Row yang sudah dirujuk sebaiknya dinonaktifkan, bukan dihapus." % ", ".join("`%s`" % r for r in table["referenced_by"]))
+        purpose = text(table.get("purpose")).rstrip(".")
+        changes = ", ".join("[%s](block:%s)" % (title.lower(), change) for change, title in dr.OP_TITLES)
+        out = ["# Bagaimana mengubah data %s? {#data-table}" % name, "",
+               " ".join([purpose + "."] * bool(purpose) + ["Pilih perubahannya: %s." % changes, "Kembali ke [daftar tabel](%s.html)." % DATA_PAGE]), ""]
+        out += ["- %s" % line for line in about] + ["", '@answer span=12 scope="%s · tabel %s"' % (name, table.get("role", "master")), "", "## Kolom apa yang diisi? {#columns}", ""]
+        out += dr.columns_table(table, self.facts.get("manual", {}).get("values", {}), self.ctx.unknown("values"))
+        warnings = []
+        if any(c.get("type_assumed") for c in table.get("columns", [])) or (table.get("new_id") or {}).get("assumed"):
+            warnings.append("Yang bertanda (asumsi) diambil dari kode aplikasi dan belum pasti. Periksa di database sebelum menjalankan SQL.")
+        secret = [c["name"] for c in table.get("columns", []) if c.get("secret")]
+        if secret:
+            warnings.append("Kolom rahasia (%s) tidak boleh diisi atau diubah lewat SQL di halaman ini. Nilainya tidak boleh disalin ke dokumen. Pakai proses resmi pengelolaan kunci."
+                            % ", ".join("`%s`" % c for c in secret))
+        warnings += ["Procedure `%s` ikut membaca atau mengubah data ini. Isinya tidak tersedia saat halaman ini dibuat, jadi efeknya belum diketahui." % p.get("name")
+                     for p in table.get("procedures", []) if not p.get("given")]
+        if text(table.get("may_be_old")):
+            warnings.append("Mungkin sudah tidak sesuai: %s" % text(table["may_be_old"]))
+        for number, warning in enumerate(warnings, start=1):
+            out += ["", '@callout id=note-%d level=warning title="Perhatian"' % number, "| %s |" % warning.replace("|", "\\|")]
+        if table.get("samples"):
+            out += ["", "## Seperti apa contoh isinya? {#samples}", ""] + dr.samples_table(table)
+        for change, title in dr.OP_TITLES:
+            out += ["", "## %s {#%s}" % (title, change), ""] + self._change(table, change)
+        in_sql, lines = False, []
+        for line in out:
+            in_sql ^= line.startswith("```")
+            lines.append(line if in_sql or line.startswith("```") else _plain(line))
+        return lines
+
+    def _change(self, table, change):
+        """The SQL of one change: check, change and verify in one block that ends before COMMIT, and the rollback in another."""
+        sql = (table.get("ops") or {}).get(change)
+        if change in table.get("unsafe_sql", {}):
+            return ["@callout id=%s-hidden level=warning title=\"SQL tidak ditampilkan\"" % change,
+                    "| Pemeriksaan menemukan kesalahan yang belum diperbaiki: %s. Minta developer aplikasi ini memperbaikinya dulu. |" % table["unsafe_sql"][change].replace("|", "\\|")]
+        if sql is None:
+            return ["Tidak bisa. %s" % dr.id_text(table.get("no_deactivate"))]
+        begin, end = dr.TRANSACTION.get(((self.facts.get("data") or {}).get("dialect") or "").lower(), (["BEGIN;"], ["COMMIT;"]))
+        out = ["Lanjutkan hanya jika langkah 1 tidak menemukan data yang merujuk row ini.", ""] if change == "delete" and table.get("referenced_by") else []
+        return out + ['```sql title="%s"' % dict(dr.OP_TITLES)[change],
+                      "-- 1. Periksa data sekarang, dan simpan nilai lama", *sql["check"].strip().splitlines(), "",
+                      "-- 2. Jalankan perubahan", *begin, *sql["change"].strip().splitlines(), "",
+                      "-- 3. Periksa hasilnya", *sql["verify"].strip().splitlines(),
+                      "-- 4. Sesuai: jalankan COMMIT;   Tidak sesuai: jalankan ROLLBACK;", "```", "",
+                      '```sql title="Kembalikan setelah COMMIT"', *begin, *sql["rollback"].strip().splitlines(), *end, "```"]
+
+
+class _Context(dr.Context):
+    """Names a flow with a link to its page."""
+
+    def __init__(self, repo, app_state, kind, place):
+        super().__init__(repo, app_state, kind)
+        self._place = place
+
+    def flow(self, flow, section=None):
+        place = self._place(flow, section)
+        return "[%s](%s)" % (flow.get("label", flow["id"]).replace("[", "(").replace("]", ")"), place) if place else super().flow(flow)
+
+
+def _sections(draft):
+    return {found.group(1) for found in map(SECTION_RE.match, draft.splitlines()) if found}
+
+
+def _data_page(table):
+    return "%s-%s" % (DATA_PAGE, dt._kebab(table["name"]))
+
+
+def _plain(line):
+    """A line of a table as archify's text: it has no _italics_, and it refuses a tag, a lone star and an odd backtick."""
+    for text in [*dr.NONE.values(), *dr.UNKNOWN.values()]:
+        line = line.replace(text, text.strip("_"))
+    line = re.sub(r"(^|\| |: )_((?:Unknown|Belum diketahui)\b.*?\.)_(?=$| \|)", r"\1\2", line)
+    if line.count("`") % 2:
+        line = line.replace("`", "'")
+    parts = re.split(r"(`[^`]*`)", line)
+    parts[::2] = [re.sub(r"<(?=[A-Za-z/!])|~~|(?<!\*)\*(?!\*)", lambda found: "".join("\\" + c for c in found.group(0)), text) for text in parts[::2]]
+    return "".join(parts)
+
+
+DATA_START = """# Data mana yang diubah manual, dan bagaimana urutannya? {#data-guide}
+
+Pilih tabelnya, lalu ikuti urutan di halaman ini. **Satu perubahan untuk satu transaksi, dan `COMMIT` hanya jika hasilnya sesuai.** Kembali ke [halaman awal](index.html).
+
+- Jalankan di luar jam sibuk.
+- Simpan nilai lama sebelum mengubah atau menghapus row.
+- Jika ada error di tengah transaksi, jalankan `ROLLBACK;` dan berhenti.
+
+@answer scope="User Guide · ubah data"
+
+## Tabel mana yang diubah? {#tables}
+""".splitlines()
+DATA_ORDER = """
+## Apa urutannya? {#order}
+
+@workflow id=data-order title="Urutan perubahan data"
+| role backend | Langkah |
+| role security | Pembatalan |
+| check1 | Periksa data lama | backend |
+| change1 | Ubah data | backend |
+| verify1 | Hasil sesuai? | backend |
+| commit1 | COMMIT | backend |
+| undo1 | ROLLBACK | security |
+| check1 > change1 | |
+| change1 > verify1 | |
+| verify1 > commit1 | ya |
+| verify1 > undo1 | tidak |
+
+@details diagram=data-order
+| undo1 | Data kembali seperti semula. Periksa lagi nilainya sebelum mencoba ulang. |
+
+@steps id=order-steps
+| o1 | Periksa data lama | Jalankan langkah 1. Berhenti jika hasilnya tidak seperti yang diharapkan. | data-order | check1 |
+| o2 | Ubah data | Isi nilai di antara `<` dan `>`, lalu jalankan langkah 2. | data-order | change1 |
+| o3 | Hasil sesuai? | Jalankan langkah 3 di sesi database yang sama, sebelum `COMMIT`. | data-order | verify1 |
+| o4 | COMMIT | Jalankan `COMMIT;`, lalu ikuti kolom "Setelah diubah" supaya aplikasi membaca data baru. | data-order | commit1 |
+
+## Sudah selesai? {#done}
+
+- [ ] Hanya row yang dimaksud yang berubah.
+- [ ] Langkah di kolom "Setelah diubah" sudah dijalankan di setiap server aplikasi.
+- [ ] Satu request yang memakai data itu memberi hasil yang benar.
+""".splitlines()
