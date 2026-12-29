@@ -1,13 +1,7 @@
-"""Tables and lists rendered from an app's facts file, so each fact is written once, by an agent, as
-data, and both guides show it the same way. Prose (stories, how-it-works, steps) stays model-written.
+"""The tables and lists of the guides, made from an app's facts file: each fact is written once, by an agent, as data, and
+both guides show it the same way. page_facts.py puts them on the pages. Also the READMEs and the workspace's Data Guide.
 
-A rendered block sits between two markers in a guide:
-
-    <!-- docgen:render id="config" -->
-    …generated, never edited by hand…
-    <!-- /docgen:render -->
-
-Facts format: references/facts-schema.md. Used by docs_tool.py (render, validate, assemble).
+Facts format: references/facts-schema.md.
 """
 import json
 import os
@@ -16,12 +10,9 @@ from pathlib import Path
 
 import docs_tool as dt  # noqa: E402
 import flow_levels  # noqa: E402
-import host  # noqa: E402
+import page_files  # noqa: E402
 import review_rules  # noqa: E402
 
-BLOCK_RE = re.compile(r'^<!--\s*docgen:render\s+id="([^"]+)"\s*-->\s*$')
-END_RE = re.compile(r"^<!--\s*/docgen:render\s*-->\s*$")
-MARK_RE = re.compile(r"^>\s*(?:⚠️|🔒)\s*\*\*(Unverified|Contradiction|Security finding):\*\*\s*(.+)$")
 
 UNKNOWN = {"dev": "_Unknown — not in this repository. Fill in manually._",
            "op": "_Belum diketahui: tidak ada di repository ini. Mohon diisi manual._"}
@@ -30,14 +21,13 @@ UNKNOWN_AT = {"dev": "_Unknown — not in this repository. Fill it in at `%s` �
               "op": "_Belum diketahui: tidak ada di repository ini. Isi di `%s` → `manual.%s`._"}
 NONE = {"dev": "_None._", "op": "_Tidak ada._"}
 
-# Block ids each guide must contain (template version 4). Per-flow blocks are checked per flow with a section.
+# The tables that each guide must show.
 REQUIRED = {
     "dev": ["config", "flow-index", "storage", "notes:gotchas", "notes:unverified", "notes:contradictions",
             "notes:security", "notes:tech-debt", "glossary"],
     "op": ["config", "flow-index", "storage", "config-effects", "common-errors", "log-index", "metrics",
            "alerts", "owners", "glossary"],
 }
-PER_FLOW = {"dev": ["errors", "side-effects"], "op": ["if-failed"]}
 
 
 def facts_path(repo, app_id):
@@ -78,7 +68,7 @@ class Context:
             return "`%s`" % ref
         span = "`%s`" % ref.strip()
         # never HEAD for a recorded app: links must not change just because a commit landed
-        sha = self.app_state.get("sections", {}).get("dev:%s" % section, {}).get("sha") or self.fallback_sha
+        sha = dt.refs_commit(self.app_state.get("sections", {}).get("dev:%s" % section)) or self.fallback_sha
         if not self.base or not sha:
             return span
         end = int(match.group(3)) if match.group(3) else None
@@ -92,19 +82,19 @@ class Context:
         rel = facts_path(".", self.app_state.get("app_id", "<app>")).as_posix().lstrip("./")
         return UNKNOWN_AT[self.kind] % (rel, field)
 
-    def owners(self, facts=None, refresh=False):
+    def owners(self, facts=None):
         """Manual override first, then the snapshot taken at the last run, then CODEOWNERS / git now."""
         manual = (facts or {}).get("manual", {})
         snap = (facts or {}).get("owners_snapshot")
         if manual.get("owners") or manual.get("escalation"):
-            base = snap or self._live_owners()
+            base = snap or self.live_owners()
             return {"owners": manual.get("owners") or base["owners"], "escalation": manual.get("escalation") or base["escalation"],
                     "source": "manual", "escalation_source": "manual" if manual.get("escalation") else base.get("source")}
-        if snap and not refresh:
+        if snap:
             return snap
-        return self._live_owners()
+        return self.live_owners()
 
-    def _live_owners(self):
+    def live_owners(self):
         if self._owners is None:
             root = self.app_state.get("root", ".")
             found = dt._codeowners(self.repo, root)
@@ -134,37 +124,9 @@ def as_code(value):
     return "`%s`" % value if value and not value.startswith("`") else value
 
 
-ERROR_BLOCK = "open-errors"
-ERROR_TEXT = {"dev": "**Known error:** %s. A review found this, and it isn't corrected yet: check the code before you rely on this section.",
-              "op": "**Bagian ini belum benar:** %s. Jangan dipakai sebagai acuan sebelum diperbaiki. Tanyakan ke developer aplikasi ini."}
-
-
-def _error_lines(app_state, kind, section):
-    """One quote per open error of the section, with an empty line between them."""
-    out = []
-    for error in review_rules.errors_in(app_state, kind, section):
-        out += ["", "> ⚠️ %s" % (ERROR_TEXT[kind] % error["text"]["en" if kind == "dev" else "id"].rstrip("."))]
-    return out[1:]
-
-
-def place_error_blocks(repo, app_state):
-    """Put an open-errors block under the heading of every section that has open errors, and take it out of the others."""
-    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
-        for path in dt._doc_files(repo, app_state.get("docs", {}).get(doc_key, "")):
-            before = path.read_text(encoding="utf-8")
-            text = re.sub(r'<!-- docgen:render id="%s:[^"]*" -->\n(?:(?!<!--).*\n)*<!-- /docgen:render -->\n\n?' % ERROR_BLOCK, "", before)
-            lines = text.split("\n")
-            for i in range(len(lines) - 1, -1, -1):
-                anchor = dt.ANCHOR_RE.match(lines[i].strip())
-                errors = _error_lines(app_state, kind, anchor.group(1)) if anchor else []
-                if errors:
-                    head = i + 1                # past the heading, and the subtitle when there is one
-                    while head < len(lines) and lines[head].startswith(("#", "> generated at ")):
-                        head += 1
-                    lines[head:head] = ["", '<!-- docgen:render id="%s:%s" -->' % (ERROR_BLOCK, anchor.group(1))] + errors + ["<!-- /docgen:render -->"]
-            text = "\n".join(lines)
-            if text != before:
-                host.write_text(path, text)
+ERROR_TITLE = {"dev": "Known error", "op": "Bagian ini belum benar"}
+ERROR_TEXT = {"dev": "%s. A review found this, and it isn't corrected yet: check the code before you rely on this section.",
+              "op": "%s. Jangan dipakai sebagai acuan sebelum diperbaiki. Tanyakan ke developer aplikasi ini."}
 
 
 def without_unsafe_sql(table, app_states):
@@ -179,9 +141,6 @@ def render_block(block_id, facts, ctx, section):
     t = ctx.text
     none, unknown = NONE[ctx.kind], UNKNOWN[ctx.kind]
     name, _, flow = block_id.partition(":")
-
-    if name == ERROR_BLOCK:
-        return _error_lines(ctx.app_state, ctx.kind, flow)
 
     if block_id == "config":
         rows = []
@@ -263,8 +222,6 @@ def render_block(block_id, facts, ctx, section):
         return table_lines(["Term", "Meaning in this app"] if dev else ["Istilah", "Arti"], rows, none)
 
     if name == "notes":
-        if flow in ("unverified", "contradictions", "security"):
-            return _marks_list(ctx, flow) or [none]
         key = {"gotchas": "gotchas", "tech-debt": "tech_debt"}[flow]
         items = facts.get("notes", {}).get(key, [])
         return ["- %s%s" % (t(n.get("text")), " (%s)" % ctx.ref(n["ref"], section) if n.get("ref") else "") for n in items] or [none]
@@ -291,22 +248,6 @@ def render_block(block_id, facts, ctx, section):
         items = ["- %s: %s %s" % (t(e.get("when")) or e.get("status", ""), t(e.get("cause")), t(e.get("check")))
                  for e in detail.get("errors", []) if t(e.get("when"))]
         return (["**Jika gagal:**", ""] + [i.rstrip() for i in items]) if items else ["**Jika gagal:** tidak ada cabang error."]
-
-    if block_id == dt.DATA_SECTION:
-        tables = (facts.get("data") or {}).get("tables", [])
-        if not tables:
-            return ["_Tidak ada tabel master atau config yang perlu diubah manual._"]
-        if dt.find_workspace(ctx.repo)[0] is not None:
-            # one page for every service: a table shared by services must not have two guides that drift apart
-            return ["Tabel master dan config aplikasi ini (%s) bisa dipakai juga oleh service lain, jadi panduan ubah datanya "
-                    "ada di satu halaman untuk semua service: **Data Guide**." % ", ".join("`%s`" % tb.get("name") for tb in tables)]
-        labels = {f["id"]: f.get("label", f["id"]) for f in ctx.app_state.get("flows", [])}
-        out = []
-        for table in tables:
-            users = [(None, [labels.get(f, f) for f in table.get("read_by", [])], t(table.get("refresh")))]
-            out += data_table_lines(without_unsafe_sql(table, [ctx.app_state]), (facts.get("data") or {}).get("dialect"), users,
-                                    facts.get("manual", {}).get("values", {}), ctx.unknown("values"), level=3)
-        return out[:-1] if out and out[-1] == "" else out
 
     raise KeyError(block_id)
 
@@ -468,7 +409,7 @@ def workspace_data_guide(services):
         about = [e for svc, _ in entries for e in review_rules.errors_in(svc["app_state"], "op", dt.DATA_SECTION)
                  if name in {use["table"].split(".")[-1].upper() for use in e["no_sql"]}]
         for error in reversed(about):
-            body[2:2] = ["> ⚠️ %s" % (ERROR_TEXT["op"] % id_text(error["text"]).rstrip(".")), ""]
+            body[2:2] = ["> ⚠️ **%s:** %s" % (ERROR_TITLE["op"], ERROR_TEXT["op"] % id_text(error["text"]).rstrip(".")), ""]
         lines += body
         for group in list(versions.values())[1:]:
             svc, tb = group[0]
@@ -479,77 +420,28 @@ def workspace_data_guide(services):
     return "\n".join(lines).rstrip("\n") + "\n", {"tables": len(by_table), "services": len(services), "inconsistent": inconsistent}
 
 
-def _marks_list(ctx, which):
-    """Dev notes lists of marks are collected from the marks in the Dev Guide itself, so they never drift."""
-    label = {"unverified": "Unverified", "contradictions": "Contradiction", "security": "Security finding"}[which]
-    out = []
-    for doc in _docs(ctx.repo, ctx.app_state, "dev"):
-        for i, line in enumerate(doc.lines):
-            m = MARK_RE.match(line.strip())
-            if m and m.group(1) == label:
-                out.append("- `%s`: %s" % (doc.section_at(i), m.group(2).strip()))
-    return out
+def change_refs(facts, section, change):
+    """Replace every code reference (`path:10-20`) of the facts that a section of the Dev Guide shows by `change(ref)`:
+    for a flow its details and the log messages and notes it found first, for the start page the rest."""
+    flow_id = section[9:] if section.startswith("app-flow/") else None
 
+    def walk(node):
+        for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
+            if isinstance(value, (dict, list)):
+                walk(value)
+            elif key in ("ref", "config_loaded_at") and isinstance(value, str):
+                node[key] = change(value)
 
-def _docs(repo, app_state, kind):
-    target = app_state.get("docs", {}).get("dev" if kind == "dev" else "operator", "")
-    return [dt.Doc(p, repo) for p in dt._doc_files(Path(repo), target)]
-
-
-def render_app(repo, app_state, check=False, refresh_owners=False):
-    """Fill every block in both guides. With check, write nothing and report blocks that differ.
-    refresh_owners takes a new owners snapshot (once per run), so renders don't drift as days pass."""
-    repo = Path(repo)
-    facts = load_facts(repo, app_state.get("app_id", ""))
-    if refresh_owners and not check:
-        snap = Context(repo, app_state, "op")._live_owners()
-        if facts.get("owners_snapshot") != snap:
-            facts["owners_snapshot"] = snap
-            path = facts_path(repo, app_state.get("app_id", ""))
-            path.parent.mkdir(parents=True, exist_ok=True)
-            host.write_text(path, json.dumps(facts, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-    report = {"changed": [], "unknown_blocks": [], "missing_blocks": []}
-    for kind in ("dev", "op"):
-        ctx = Context(repo, app_state, kind)
-        seen = set()
-        for doc in _docs(repo, app_state, kind):
-            out, i, changed = [], 0, False
-            while i < len(doc.lines):
-                line = doc.lines[i]
-                start = BLOCK_RE.match(line.strip())
-                if not start:
-                    out.append(line)
-                    i += 1
-                    continue
-                end = next((j for j in range(i + 1, len(doc.lines)) if END_RE.match(doc.lines[j].strip())), None)
-                if end is None:
-                    end = i  # unclosed marker: render and close it here
-                block_id = start.group(1)
-                seen.add(block_id)
-                try:
-                    body = render_block(block_id, facts, ctx, doc.section_at(i))
-                except KeyError:
-                    report["unknown_blocks"].append("%s: %s" % (doc.rel, block_id))
-                    out.extend(doc.lines[i:end + 1])
-                    i = end + 1
-                    continue
-                new = [line] + body + ["<!-- /docgen:render -->"]
-                if new != doc.lines[i:end + 1]:
-                    changed = True
-                    report["changed"].append("%s: %s" % (doc.rel, block_id))
-                out.extend(new)
-                i = end + 1
-            if changed and not check:
-                host.write_text(doc.path, "\n".join(out) + "\n")
-        wanted = list(REQUIRED[kind])
-        if kind == "op" and (app_state.get("template_version") or 0) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]:
-            wanted.append(dt.DATA_SECTION)
-        for f in flow_levels.active(app_state.get("flows", [])):
-            if flow_levels.has_section(f):
-                blocks = PER_FLOW[kind] + (["similar"] if flow_levels.similar(f, app_state["flows"]) else [])
-                wanted += ["%s:%s" % (b, f["id"]) for b in blocks]
-        report["missing_blocks"] += ["%s: %s" % (kind, b) for b in wanted if b not in seen]
-    return report
+    def mine(entry):
+        return (entry.get("flow") or next(iter(entry.get("_by") or []), None)) == flow_id
+    if flow_id:
+        walk(facts.get("flow_details", {}).get(flow_id, {}))
+    for key in ("logs", "metrics", "config", "storage"):
+        walk([entry for entry in facts.get(key, []) if mine(entry)])
+    for entries in facts.get("notes", {}).values():
+        walk([entry for entry in entries if mine(entry)])
+    if not flow_id and isinstance(facts.get("config_loaded_at"), str):
+        facts["config_loaded_at"] = change(facts["config_loaded_at"])
 
 
 SHARED_KEYS = (("logs", "message"), ("glossary", "term"), ("metrics", "name"), ("config", "key"), ("storage", "name"))
@@ -594,120 +486,33 @@ def merge_facts(base, fragment, flow_id=None):
 
 # ---------------------------------------------------------------- README (no model)
 
-REF_PAREN_RE = re.compile(r"\s*\((?:\[`[^`]+`\]\([^)\s]+\)(?:,\s*)?)+\)")
-
-
-def _strip_refs(text):
-    """README text has no code references: drop "(link, link)" groups, then any leftover link or span."""
-    return dt.LINKED_REF_RE.sub("", REF_PAREN_RE.sub("", text))
-
-
-def _section_body(doc_list, section_id):
-    """A section's lines without its anchor, heading and subtitle."""
-    for doc in doc_list:
-        text = doc.section_text(section_id)
-        if text is not None:
-            lines = text.split("\n")[1:]
-            while lines and (not lines[0].strip() or lines[0].startswith("#") or lines[0].startswith(">")):
-                lines = lines[1:]
-            return lines
-    return []
-
-
-def _first_paragraph(lines):
-    para = []
-    for line in lines:
-        if not line.strip():
-            if para:
-                break
-            continue
-        if line.lstrip().startswith(("|", "!", "```", "<!--", "#", ">")):
-            if para:
-                break
-            continue
-        para.append(line.strip())
-    return " ".join(para)
-
-
-def _kv_table(lines):
-    rows = {}
-    for line in lines:
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if line.lstrip().startswith("|") and len(cells) >= 2 and cells[0] and not set(cells[0]) <= set("-: "):
-            rows[cells[0]] = cells[1]
-    return rows
-
-
-def _subsection(lines, title):
-    out, inside = [], False
-    for line in lines:
-        if line.startswith("### "):
-            inside = line[4:].strip().lower() == title.lower()
-            continue
-        if inside:
-            out.append(line)
-    return out
-
-
-def _first_block(lines, lang_start=("```",)):
-    out, inside = [], False
-    for line in lines:
-        if line.lstrip().startswith("```"):
-            if inside:
-                out.append(line)
-                return out
-            if line.strip().startswith(lang_start):
-                inside = True
-        if inside:
-            out.append(line)
-    return []
-
 
 def app_readme(repo, entry, app_state):
-    """The per-app README (readme-template.md), from the Dev Guide sections and the facts file."""
+    """(text, contradictions with the old README, {"title", "summary"}): the README of an app, from the start page of its
+    Dev Guide and the facts file."""
     repo = Path(repo)
-    devs = _docs(repo, app_state, "dev")
     facts = load_facts(repo, entry["app_id"])
     ctx = Context(repo, app_state, "dev")
     ctx.base = None                                # README: no links into code
-    overview = _section_body(devs, "overview")
-    title = next((d.lines[0][2:].split(":")[0].split(" — ")[0].strip() for d in devs if d.lines and d.lines[0].startswith("# ")), entry["app_id"])
-    stack = {k: _strip_refs(v) for k, v in _kv_table(overview).items() if k.lower() not in ("entry point",)}
-    out = ["# %s" % title, "", _strip_refs(_first_paragraph(overview)), ""]
-    if stack:
-        out += ["## Tech stack", "| | |", "|---|---|"] + ["| %s | %s |" % (k, v) for k, v in stack.items()] + [""]
-    run, fence = [], False
-    for line in _subsection(_section_body(devs, "setup"), "Run"):
-        fence = fence != line.lstrip().startswith("```")
-        run.append(line if fence or line.lstrip().startswith("```") else _strip_refs(line))
-    if any(l.strip() for l in run):
-        out += ["## Quick start"] + run + [""]
-    config = [l for l in render_block("config", facts, ctx, "setup") if not l.startswith("Where config is loaded")]
-    out += ["## Configuration"] + [l for l in config if l.strip()] + [""]
-    structure = _section_body(devs, "structure")
-    out += ["## Structure"]
-    if entry.get("structure_diagram"):
-        out += ["![%s structure](%s)" % (title, entry["structure_diagram"]), ""]
-    else:
-        out += _first_block(structure, ("```mermaid",)) + [""]
-    tree = [b for b in [_first_block([l for l in structure if not l.strip().startswith("```mermaid")])] if b]
-    if tree and not tree[0][0].strip().startswith("```mermaid"):
-        out += tree[0] + [""]
-    rows = [[as_code(f.get("label")), ctx.text(facts.get("flows", {}).get(f["id"], {}).get("purpose"))]
-            for f in app_state.get("flows", []) if f.get("status") != "removed"]
+    start = page_files.draft(repo, entry["app_id"], "dev", page_files.START_PAGE).read_text(encoding="utf-8")
+    title = re.sub(r"\s*\{#[\w-]+\}\s*$", "", start.split("\n", 1)[0].lstrip("# ")).split(":")[0].strip()
+    summary = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", next((p for p in start.split("\n\n")[1:] if p.strip()), "")).replace("\n", " ").strip()
+    out = ["# %s" % title, "", summary, ""]
+    setup = re.search(r"^## .*\{#setup\}\s*\n(.*?)(?=^## |\Z)", start, re.M | re.S)
+    commands = re.findall(r"^```\w*.*?\n(.*?)^```", setup.group(1), re.M | re.S) if setup else []
+    if commands:
+        out += ["## Quick start", "```bash", commands[0].rstrip("\n"), "```", ""]
+    out += ["## Configuration"] + [l for l in render_block("config", facts, ctx, "index") if l.strip() and not l.startswith("Where config is loaded")] + [""]
+    rows = [[as_code(f.get("label")), ctx.text(facts.get("flows", {}).get(f["id"], {}).get("purpose"))] for f in flow_levels.active(app_state.get("flows", []))]
     out += ["## Flows"] + table_lines(["Flow", "Purpose"], rows, NONE["dev"]) + [""]
     out += ["## Documentation",
             "- [Dev Guide](%s): how it works, with code references (English)" % entry["dev_guide"],
-            "- [User Guide](%s): running and troubleshooting, for operators (Bahasa Indonesia)" % entry["user_guide"]]
-    if entry.get("docmost_url"):
-        out.append("- [Docmost](%s)" % entry["docmost_url"])
-    out += ["", "## Owners", _owners_line(entry.get("owners")), ""] + _kept(repo / entry["readme"]) + ["---",
+            "- [User Guide](%s): running and troubleshooting, for operators (Bahasa Indonesia)" % entry["user_guide"],
+            "", "## Owners", _owners_line(entry.get("owners")), ""] + _kept(repo / entry["readme"]) + ["---",
             "<sub>Docs generated from `%s` on `%s`, %s (the oldest section of the Dev Guide).</sub>"
             % ((entry.get("verified_sha") or "")[:7], entry.get("verified_branch") or "?", entry.get("verified_date") or "?")]
-    corrected = [m for d in devs for m in (MARK_RE.match(l.strip()) for l in d.lines)
-                 if m and m.group(1) == "Contradiction" and "README" in m.group(2)]
-    return "\n".join(out).rstrip() + "\n", [c.group(2).strip() for c in corrected], {"title": title, "stack": stack,
-                                                                                     "summary": _first_sentence(_strip_refs(_first_paragraph(overview)))}
+    corrected = [text for text in re.findall(r'^@callout\b.*title="Contradiction".*\n\|\s*(.+?)\s*\|\s*$', start, re.M) if "README" in text]
+    return "\n".join(out).rstrip() + "\n", corrected, {"title": title, "summary": _first_sentence(summary)}
 
 
 def _kept(readme):
@@ -742,17 +547,14 @@ def root_readme(repo, plan, infos):
     for entry in plan["apps"]:
         info = infos.get(entry["app_id"], {})
         link = os.path.relpath(repo / entry["readme"], repo).replace(os.sep, "/")
-        rows.append(["[%s](%s)" % (entry["app_id"], link), info.get("stack", {}).get("Type", ""),
-                     info.get("stack", {}).get("Language & framework", ""), "`%s`" % entry["root"], info.get("summary", "")])
+        rows.append(["[%s](%s)" % (entry["app_id"], link), "`%s`" % entry["root"], info.get("summary", "")])
     out = ["# %s" % name, "", "This repository holds %d apps." % len(plan["apps"]), "", "## Apps"]
-    out += table_lines(["App", "Type", "Stack", "Path", "What it does"], rows, NONE["dev"]) + [""]
+    out += table_lines(["App", "Path", "What it does"], rows, NONE["dev"]) + [""]
     out += ["## Running everything", "See each app's Quick start in its README.", "", "## Documentation"]
     for entry in plan["apps"]:
         here = os.path.dirname(entry["readme"])
         docs = ["[Dev Guide](%s)" % os.path.normpath(os.path.join(here, entry["dev_guide"])).replace(os.sep, "/"),
                 "[User Guide](%s)" % os.path.normpath(os.path.join(here, entry["user_guide"])).replace(os.sep, "/")]
-        if entry.get("docmost_url"):
-            docs.append("[Docmost](%s)" % entry["docmost_url"])
         out.append("- %s: %s" % (entry["app_id"], " · ".join(docs)))
     out += ["", "## Owners", _owners_line(plan["root_index"].get("owners")), ""] + _kept(repo / "README.md") + ["---",
             "<sub>Docs generated from: %s</sub>" % ", ".join("%s: `%s` (%s)" % (e["app_id"], (e.get("verified_sha") or "")[:7], e.get("verified_date"))

@@ -1,43 +1,39 @@
 ---
 name: page-writer
-description: Writes one page of both guides for app-docs, as archify drafts (User Guide in Indonesian, Dev Guide in English): a flow, the start page, or the page with the short flows. Works from the old guide and the live source code, and corrects its pages after a review. Spawned by /app-docs:page.
+description: Writes one group of flows of one app for app-docs, flow by flow, in both guides (User Guide in Indonesian, Dev Guide in English): a page with the full flow as a diagram for a risky flow, a short section for the others, and their facts. Traces each flow through the live source code. Spawned by the app-docs generate/update skills, several in parallel.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: sonnet
 ---
 
-You write one page of an app, for two readers: `docs/<app>/pages/user/<page>.archify.md` and `docs/<app>/pages/dev/<page>.archify.md`. You write no other file.
+You document the flows in your brief, one after another, traced through the code. They were grouped because they share most of their code: read the shared parts once and reuse what you learned. Other agents document other groups at the same time, so you write only the pages of your own flows and into their fragment folders.
 
-Your prompt gives you the repo root, the `Shared folder`, the app, the page, and the **briefs** of its flows. With `Findings:` in the prompt, go to "After a review". `TOOL` means `python3 <Shared folder>/scripts/docs_tool.py`.
+Your prompt gives you the repo root, the `Shared folder`, git meta, your reading list, and a **brief** (`docs/.docgen/.work/briefs/<app>/<group>.json`): the glossary terms already in use, and per flow its record (label, entry, kind, `effects`), its `level`, its `pages`, the `similar` flows it covers, the shared steps it owns or uses, where it is `written` now, and its `fragment_dir`. Finish one flow before you start the next. `TOOL` means `python3 <Shared folder>/scripts/docs_tool.py`.
 
-First read `<Shared folder>/references/page-guide.md` and the examples it names for your page. Read nothing else from the references. The old text can be wrong or out of date: **the code decides**. Copy the text of every `<!-- app-docs:keep -->` block to the section it belongs to: a person wrote it.
+Read the reference files your prompt's **Reading list** names (under `<Shared>/references/`), and nothing else from there.
 
-## A flow (the page is a flow id)
+## Per flow
 
-1. Read the flow's entry in the brief. `written` says where its old sections are: read those lines of both guides. `<spec_dir>/<flow-id>.*` holds the old diagrams: read their labels. In `docs/.docgen/facts/<app>.json`, read `flow_details.<flow-id>` and, in `logs`, the messages of this flow.
-2. Read the code. `code.start` and `code.steps` in the brief are the functions of the flow in call order, with their line ranges. A script made that list: it can miss a call, or hold one too many. `code` is null: find the path yourself, from the entry.
-   Note every branch as you read: its condition, what the caller gets, the exact log text, what is stored, `path:line`.
-3. Write the Dev Guide page first, then the User Guide page from it. Keep wording of the old User Guide that is still true: operators know it.
-4. Compare the branches you noted with the boxes, one by one. A branch without a box is an error in the page.
-5. Check (below), also each part page.
+1. **Read what is written.** `written` says where the flow's section is in each guide (null: nowhere). A page: this is an update, go to "An update". A Markdown guide from an older version: read those lines, and the labels of the old diagrams in `<spec_dir>/<flow-id>.*`. That text can be wrong or out of date: **the code decides**. Keep wording of the old User Guide that is still true: operators know it.
+2. **Trace the code.** `code.start` in the brief is the entry's own range, `code.steps` are the functions it calls, in call order, each with its exact line range. Read those ranges with Read's `offset` and `limit`, not whole files. `helpers` are shared by many flows: open one only when its behavior matters here. `choices` are calls with many possible targets: find out which apply to this flow. A script made the list: it can miss calls (reflection, injection, generated code) and can hold one that never happens for this flow. `code` is null → find the path yourself.
+   Go from the entry all the way down: validation, business logic, persistence, events, external calls, response. Note **every branch** as you read: its condition, its status, what the caller gets, the exact log text and level, what is stored, timeouts and retries with their config keys, flags, fallbacks, rollbacks, `path:line`. Everything below comes from this one trace.
+   **Similar flows:** read each one's `code` too, only to find what differs: tables, fields, checks, response. A real difference in the steps goes into its `difference` text, however long; say it in your summary as well.
+3. **Write.**
+   - `level: "full"`: the two pages in `pages`, as page-guide.md §3 and §4 say. The Dev Guide first, then the User Guide from it. Then compare the branches you noted with the boxes, one by one: a branch without a box is an error in the page. A shared part you **own** is drawn on your page. One you only **use** is one box that links to the owner's page.
+   - `level: "short"`: the section for each guide, as page-guide.md §6 says, in `<fragment_dir>/user.md` and `<fragment_dir>/dev.md`. Each starts with its heading `## … {#<flow-id>}`. A script puts them on the page `other-flows`.
+4. **Facts,** in `<fragment_dir>/facts.json`: `flow_details.<flow-id>` (every error branch with its English and Indonesian text, `caller_gets`, `ref`, and for operators `cause` and `check`; side effects with refs; `similar`: the difference per similar flow), every log message on the flow in `logs`, new glossary terms in `glossary`, gotchas in `notes.gotchas`. Use the brief's terms for things that already have a name.
+5. **Check** a full flow: `TOOL pages --repo <repo> --app <app> --only <flow-id>`, and also each part page. Correct what it reports, until `problems` is empty. A link to a page that another agent is still writing is no problem.
+6. **`<fragment_dir>/state.json`, last:** it tells the run that the flow is finished. `{"files": [...], "flow": {…}}`. `files`: files whose change could make this flow's text wrong and that neither the brief's `code` nor your references name (config, SQL, templates). `flow`: only fields of the flow record you corrected (for example `entry`). The `effects` are wrong (it does or doesn't call another system, it moves money)? Write the corrected `effects` there. Keep a short flow short: the report tells the dev that it is risky.
 
-## The start page (`index`)
+## An update
 
-1. Read the old guides. `docs` in `docs/.docgen/apps/<app>.json` names the files. The sections to read have the ids `overview`, `structure`, `setup`, `startup`, `data-flow`, `how-it-works`, `troubleshooting` and `state-machine/…`. Skip the `docgen:render` blocks: `@from-facts` puts those tables on the page. Read the labels of the old diagrams in `docs/.docgen/specs/<app>/`.
-2. Check against the code what a reader will act on: the commands, the order at startup and what stops it, the port, the log location, the health check, each system the app talks to, the keys in the ERD (DDL files, else the queries).
-3. Write both pages. A fact that is wrong in a `@from-facts` table: leave the page as it is, and name the fact in your summary.
-4. Check.
+Read the flow's pages (or its section on `other-flows`) first, then the code changes your prompt names (your flow's entry in `sections`, its `changes[].diff`). A script moved the line numbers to the current code. Change what the changes change, everywhere the pages say it: box, arrow, step, table, facts, both guides. Edit the pages of a full flow in place. A short flow: write its whole new section to the fragment. Trace the whole flow again only when the changes move its steps around or a change isn't listed there. Keep everything that is still true.
 
-## The short flows (`other-flows`)
+## What the code doesn't settle
 
-For each flow with `"level": "short"` in the briefs: read its old sections (`written`) and its `code` ranges, then write its section in both pages. An error that the code has and `flow_details.<flow-id>.errors` doesn't: name it in your summary. Then check.
-
-## Check
-
-`TOOL pages --repo <repo> --app <app> --only <page>`. Correct what it reports, until `problems` is empty.
-
-## After a review
-
-For each finding: read the code lines in `evidence`, and only those. The finding holds: correct every place in both pages that makes the claim, the box and the step too. The code doesn't support it: leave the pages as they are. Then check.
+- **Library code:** when a step depends on a library (a framework's routing, a driver's retry), read the library's source where it's installed (Go: `go env GOMODCACHE`; Java: `~/.m2/repository`; Node: `node_modules`; PHP: `vendor`). If you can't open it, say what the code relies on and add an `Unverified` mark instead of stating library behavior as fact.
+- First the dev's answers (your prompt's "Dev answers"). Still unclear: an `Unverified` mark in the Dev Guide (page-guide §8) with the author from `TOOL author --repo <repo> <file> <start> <end>`; leave it out of the User Guide. When a wrong guess would mislead an operator (what a response code means to the caller, which config production uses), also ask the dev, in the file your prompt names: `{"questions": [{"question": "…", "context": "what you found, where"}]}`.
+- Card numbers in test data or log samples: masked, first 6 and last 4 digits. A hardcoded secret: a `Security finding` mark, without the value. Secrets otherwise as keys and placeholders.
+- Copy every `<!-- app-docs:keep -->` … `<!-- /app-docs:keep -->` block to the section it belongs to, with both marker lines: a person wrote it.
 
 ## Shell commands
 
@@ -45,4 +41,4 @@ Find files with **Glob**, read them with **Read**. A shell command calls the rea
 
 ## What you return
 
-At most 5 lines: where the old text was wrong, facts to correct, what the code didn't settle; for a flow, also the branches found and boxes drawn. After a review: findings applied, and those rejected with the reason.
+At most 5 lines: branches found and boxes drawn, where the old text was wrong, log messages found, marks, anything the start page should know (a config key or table the app agent missed).

@@ -1,6 +1,6 @@
 ---
 name: sync
-description: One-way sync of the User Guides in /docs to Docmost (v0.70.0 or later), by script, without a browser. Each app's page is its User Guide; split guides hang their pages under it. The Dev Guide stays in GitLab. Pages are created the first time and updated in place later, so URLs stay stable. Run in a repo, or in a workspace folder to sync every repo. Pass the Docmost space or parent-page URL on the first run; it's saved for later runs.
+description: One-way sync of the Markdown User Guides in /docs to Docmost (v0.70.0 or later), by script, without a browser. Only for apps that were not converted to HTML pages yet; the Docmost pages of a converted app stay as they are. Each app's page is its User Guide; split guides hang their pages under it. The Dev Guide stays in GitLab. Pages are created the first time and updated in place later, so URLs stay stable. Run in a repo, or in a workspace folder to sync every repo. Pass the Docmost space or parent-page URL on the first run; it's saved for later runs.
 argument-hint: "[docmost-url]"
 disable-model-invocation: true
 model: haiku

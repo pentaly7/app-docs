@@ -1,38 +1,35 @@
 # app-docs
 
-A Claude Code plugin that writes and maintains two documents for every app in a repository, or in every repository of a workspace folder:
+A Claude Code plugin that writes and maintains two guides for every app in a repository, or in every repository of a workspace folder:
 
-- **Dev Guide**: software-engineering English, with a GitLab permalink (`path:line`, pinned to the commit the text was written from) for every process. Sections: what the app is, structure, setup, startup, app flow, data flow, dev notes, glossary.
-- **User Guide** (for operators): titled in English, written in semiformal Bahasa Indonesia (no slang, no "Anda"/"kamu", tech terms in English), humanized with humanizer-indonesia as the last step, no code references. Sections: setup, cara aplikasi bekerja, app flow, data flow, troubleshooting, log message index, alerts and monitoring, owners and escalation, a data guide (SQL to change master and config tables by hand), glossary.
+- **Dev Guide**: software-engineering English, with a GitLab link (`path:line`, at the commit the text was written from) for every process.
+- **User Guide** (for operators): semiformal Bahasa Indonesia (no slang, no "Anda"/"kamu", tech terms in English), humanized with humanizer-indonesia as the last step, no code references.
 
-Docs are written to `/docs`, with every table and list rendered by script from one facts file per app, reviewed against the code by fresh-context agents (the Elephant-Goldfish pattern), and checked by a non-LLM validator. The User Guide is synced one-way to Docmost for operators; developers read the Dev Guide in GitLab.
+Each guide is a folder of HTML pages that opens from disk and from any web server:
+
+| Page | What it answers |
+|---|---|
+| Start page | What the app does, its config, all flows, the data that people change by hand, all response codes, all log messages; then the architecture, where data goes, how to run it, who owns it |
+| A page per risky flow | Every branch as a diagram, with the steps beside it. A click on a box shows what it does |
+| Other flows | A short section per flow with less risk |
+| Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
+
+Agents write one draft per page into `/docs` (text files that you review in a merge request), and every table comes from one facts file per app. Fresh-context agents review the pages against the code (the Elephant-Goldfish pattern). A script builds the HTML with [archify](https://github.com/tt-a1i/archify) and refuses a page with a box without a text, a wrong code reference, a card number or a secret.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/app-docs:generate [drawio\|archify] [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
-| `/app-docs:update [drawio\|archify] [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
-| `/app-docs:sync [docmost-url]` | One-way sync of the User Guides to Docmost, by script: no browser, no page text through the model. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
-| `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, tech stack, quick start, configuration, structure diagram, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
-| `/app-docs:page <app> [<flow-id>\|index\|other-flows]` | Trial of the HTML guides: writes one page of the User Guide and of the Dev Guide, from the old guide and the code, and has it reviewed. Without a page, builds both guides from the pages that exist, with the tables and the data pages from the facts file, and says which flows have no page yet. Needs archify (see Requirements). Leaves the Markdown guides as they are. |
+| `/app-docs:generate [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, Markdown guides of an older version converted to pages (it asks first), docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
+| `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
+| `/app-docs:sync [docmost-url]` | Only for apps that still have Markdown guides: one-way sync of their User Guides to Docmost, by script. The Docmost pages of a converted app stay as they are. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
+| `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
+| `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
 
 Skills this plugin uses:
 - **[humanizer-indonesia](https://github.com/adhiprib/humanizer-indonesia)** (dependency, always used): polishes every changed User Guide section, prose and table text in `semiformal` register, with the plugin's own voice preset (`shared/references/voice-operator-docs.md`). If it isn't installed, the plugin warns and uses its fallback rules. Install it with `git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`.
-- **[draw.io skill](https://github.com/Agents365-ai/drawio-skill)** (optional): add `drawio` to the command, or run the skill first in the same session, to get editable `.drawio.svg` diagrams. Shapes are never placed by hand: agents write a small spec per diagram and the plugin's `shared/scripts/diagram_layout.py` lays it out with **Graphviz**: a straight happy path, side exits for errors, one shared channel for errors that continue, notes on the left, zones for data-flow, numbered circles in sequence diagrams. If the skill, draw.io or Graphviz doesn't work on your computer, the run stops before it starts any agent and tells you how to install what is missing. Without `drawio` in the command, diagrams are colored Mermaid blocks. It uses `disable-model-invocation`, so when you ask for it the plugin reads its `SKILL.md` directly, because subagents can't inherit skills loaded in your session.
-- **[archify](https://github.com/tt-a1i/archify)** (optional, a program and not a skill): add `archify` to the command to draw the same specs with archify instead of draw.io. A flow with more than 8 steps on its happy path becomes several linked diagrams. Each diagram gets an `.archify.svg` for the guides, which GitLab and Docmost show like any image, and an interactive HTML page in `docs/.docgen/.work/archify/<app>/`. The pages aren't committed (about 0.9 MB each): draw them again on any computer with `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. If something is missing, the run stops first, as with `drawio`. You can't edit an archify drawing by hand: change its spec.
 
-## Diagrams
-
-| Diagram | Where |
-|---|---|
-| Structure | dev `structure`, operator `how-it-works` |
-| Startup flowchart | dev `startup`, operator `how-it-works` |
-| Flowchart (every branch, sub-flow files instead of size limits) + sequence diagram | every full flow, both docs (the sequence diagram only when the flow calls another system) |
-| Data-flow diagram, with one group per storage type (database, file storage, object storage, cache) | `data-flow`, both docs |
-| State diagram per state machine, plus an overview (with `fsm`) | `state-machine`, both docs |
-
-Colored by component kind and outcome, with a legend. Long decision conditions go into a Note beside a short diamond label. Every `.drawio.svg` carries a light and a dark palette and follows the viewer's dark mode, in GitLab and in Docmost. The validator checks that each one exists, is editable, is a single page, is colored and has a legend. An `.archify.svg` has both palettes too; archify checks each drawing in a browser when it is made, and the validator checks that every part of a split flow is in the guide. Full rules: `shared/references/diagrams.md`.
+The pages are built by **archify** (a program, not a skill, in a pinned version). `setup_check.py install` installs it, see Requirements.
 
 ## Install
 
@@ -44,10 +41,9 @@ claude plugin install app-docs@app-docs
 ## Requirements
 
 - git, Python 3.8+ (the scripts are stdlib-only)
-- repos with Go or Java code: Python 3.9+ and the tree-sitter parser. Install it once per computer, in a terminal: `python3 shared/scripts/setup_check.py install`. It goes to `~/.app-docs/`, not into your Python
-- draw.io mode: the draw.io skill, the draw.io desktop app and Graphviz
-- archify mode: Node 18+, Chrome, Chromium or Edge, and once per computer `python3 shared/scripts/setup_check.py install archify` (a pinned version, in `~/.app-docs/`)
-- macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`, or `setup_check.py drawio` or `setup_check.py archify` for these modes: it tries each program and says how to install what is missing
+- Node 18+
+- archify and, for repos with Go or Java code, the tree-sitter parser (Python 3.9+). Install both once per computer, in a terminal: `python3 shared/scripts/setup_check.py install`. They go to `~/.app-docs/`
+- macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`: it tries each program and says how to install what is missing
 - sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
 
 ## Models
@@ -55,7 +51,7 @@ claude plugin install app-docs@app-docs
 | Who | Model | Why |
 |---|---|---|
 | Your session (the orchestrator) for generate and update | **Sonnet**, set by the skills (`model: sonnet`) | It runs `pipeline.py`, launches agents and prints the report. Opus adds cost and nothing else here. |
-| app-documenter, flow-documenter, page-writer, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
+| app-documenter, page-writer, data-documenter, doc-fixer, operator-humanizer | Sonnet | The writing. |
 | goldfish-reviewer | **Opus** | The quality check where an error costs money or data: full flows, the data guide, and every serious error once more after its fix. Keep it on Opus. |
 | change-checker | Sonnet | On an update: reads only the changed lines and says which sections are still right. |
 | section-reviewer | Sonnet | The same check for the other sections. A serious finding sends the section to Opus. |
@@ -76,9 +72,9 @@ Not every flow (HTTP and gRPC endpoint, consumer, job, ISO 8583 MTI and processi
 
 | Level | What you get | Which flows |
 |---|---|---|
-| Full | Steps, flowchart, and a sequence diagram with its story when it calls another system | Moves money, hard to reverse, or calls another system. At most 15 per app, riskiest first |
-| Short | Steps, errors, side effects, what to check when it fails. No diagram | Every other flow that changes or decides something |
-| List | One row of the flow index | Plain reads, health checks, and flows covered by a similar one |
+| Full | A page of its own: every branch as a diagram with steps, and the calls in order when it calls another system | Moves money, hard to reverse, or calls another system. At most 15 per app, riskiest first |
+| Short | A section on the page "Other flows": steps, errors, what to check when it fails. No diagram | Every other flow that changes or decides something |
+| List | One row of the flow table | Plain reads, health checks, and flows covered by a similar one |
 
 **Similar flows** share one section: ten "create" endpoints with the same steps on ten tables get one section and a table of what is different in each. Flows with different risks are never put together.
 
@@ -86,30 +82,30 @@ An app with more than 10 flows asks you which are full:
 - **Plugin's pick:** the rule above. **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
 - **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short section.
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
-- **Chunks:** when the flow sections cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
+- **Chunks:** when the flows cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
 
 ## The data guide
 
-Operators who add a product or change a routing row by hand get a section for it: **Panduan Ubah Data Manual**.
+Operators who add a product or change a routing row by hand get a page per table for it.
 - The data agent finds the tables the app reads but never writes (master and config data) and the stored procedures it calls. You confirm the tables. For each procedure, give its source (a path, or paste it; it's read for this run and never kept), or continue without it.
 - Per table: columns (from the DDL when the repo has it, else from the code, unsure types marked "(asumsi)"), the key, value meanings, who reads it, what makes the app see a change (restart, reload, cache time), and SQL to **add, modify, delete and deactivate** a row. Each change comes with a check before, one transaction, a check after, and a rollback.
 - Secret columns (ZPK, ZMK, passwords) never get a value or SQL: the guide points to the key process. Card numbers are shown masked (first 6, last 4) everywhere, and the validator fails any that isn't.
 - The validator also fails SQL that names a table or column not in the code or the repo's `.sql` files, a change to an existing row that doesn't target it by its key, and a missing rollback.
 - Values the code doesn't explain get a placeholder: fill them in `docs/.docgen/facts/<app>.json → manual.values`.
-- In a workspace, all services share **one Data Guide** page (`<parent>/data-guide.md`, synced first): a table several services use appears once, with what each needs after a change, and a "Tidak konsisten" note where they disagree.
+- In a workspace, all services share **one Data Guide** as well (`<parent>/data-guide.md`): a table several services use appears once, with what each needs after a change, and a "Tidak konsisten" note where they disagree.
 
 ## Workspaces
 
 Run generate, update or sync from a folder that isn't a repo, and every git repo one or two folders below it is part of the run: `parent/svc-a/`, `parent/group/svc-b/`. A repo's own nested clones and submodules aren't separate repos, and `vendor/`, `node_modules/` and similar folders are skipped. Each repo keeps its own `docs/`.
 
-- **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents and syncs callees before their callers, so cross-service links work on the first pass. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
-- **Links between services:** in the markdown, a GitLab link to the other repo's guide (it works in GitLab). Sync turns a User Guide link into the other service's Docmost page once that page exists, and plain text until then.
+- **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents callees before their callers. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
+- **Other services** are named by their app id, without a link: each app's guides are a site of their own.
 - **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
-- **One sync for all repos:** run `/app-docs:sync` from the parent folder. Links between services, in both directions, are real links after that one run.
-- **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one page directly under the root URL.
+- **One sync for all repos:** run `/app-docs:sync` from the parent folder. 
+- **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one Docmost page directly under the root URL.
 - **One Docmost address:** the workspace file keeps the root URL for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
-- A colleague who runs the plugin in their single repo gets a normal single-repo run; links already written stay as they are.
+- A colleague who runs the plugin in their single repo gets a normal single-repo run.
 
 ## How a run works
 
@@ -117,24 +113,23 @@ Run generate, update or sync from a folder that isn't a repo, and every git repo
 generate/update (your session, on Sonnet) → pipeline.py start / done / next → one action at a time
   pipeline.py: meta, migrate, drift, questions (once per run), jobs per app, 3 agents at a time,
                every script step between agents, checks on each agent's output, resume, the report
-  └─ per app, per job (fresh, update, data)
-       app-documenter (Sonnet)        → app-level sections, facts file, flow inventory, app diagrams
-       pick                           → you: its questions, which flows get a full section, chunks
-       per chunk (one flow group, all flows, or the data guide):
-         flow-documenter (Sonnet) × N → one per group of flows sharing code: sections, diagrams, story, flow facts
+  └─ per app, per job (fresh, update)
+       app-documenter (Sonnet)        → start page of both guides, facts file, flow inventory
+       pick                           → you: its questions, which flows get a page of their own, chunks
+       per chunk (one flow group, all flows, or the data pages):
+         page-writer (Sonnet) × N     → one per group of flows sharing code: pages or short sections, flow facts
          data-documenter (Sonnet)     → (data chunk) tables → you confirm them → the data facts
-         assemble / render            → fragments into the guides; every table and list rendered from the facts
+         assemble                     → short sections onto their page, facts into the facts file
          goldfish-reviewer (Opus)     → fresh context: full flows and the data guide vs. code
-         section-reviewer (Sonnet)    → fresh context: the other sections; a serious finding → Opus reads that section
+         section-reviewer (Sonnet)    → fresh context: the start page and short flows; a serious finding → Opus reads that section
          doc-fixer (Sonnet)           → applies findings, reading only the code lines each one cites
          goldfish-reviewer (Opus)     → checks only the serious errors again; still wrong → one more fix and check,
                                         then the section is published with a warning
          devreview / devfix           → you: questions, and with chunks (always for data) your review; notes applied
-       operator-humanizer (Sonnet)    → humanizer-indonesia on the User Guide sections changed in this run
+       operator-humanizer (Sonnet)    → humanizer-indonesia on the User Guide text changed in this run
        facts-diff                     → the humanizer may not change a number, name or status code
-       stamp / validate               → per-section provenance; non-LLM checks, reported not blocking
-  └─ report: per app, then spend per model since the run started
-  └─ "run /app-docs:sync"
+       validate / stamp               → builds the HTML; doc-fixer corrects once what stops the build
+  └─ report: per app, with the pages to open, then spend per model since the run started
 ```
 
 **Code index (Go and Java).** Before the agents start, a script reads the syntax trees of the repo, in seconds and without a model. It lists the entry points (HTTP routes, sockets, message listeners, schedules, background threads, menus), what chooses the code for a message (a switch, an if-chain, a map, a config file, a database table), and the tables in SQL text. Each flow agent gets the exact line ranges that run for its flow, in call order, so agents search less and read ranges, not whole files. The index can miss calls made by reflection or injection, so agents still check the code. See it for your repo: `python3 shared/scripts/code_index.py show --repo <repo>`. Other languages work as before, without an index.
@@ -142,11 +137,9 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
 **What an update rewrites.** A change in a file doesn't rewrite every section that depends on it:
 1. A script compares functions (Go and Java), without comments and formatting. A flow is touched only by the functions it can run or cites. Config, SQL and other languages are compared as whole files.
 2. A small agent reads only the changed lines and the sections they can touch, and decides if the text is still right. The report lists every section that stays, with the reason, so you can check the decision.
-3. Only sections with a real change are rewritten and reviewed. When no app-level section changed, the app agent doesn't run.
+3. Only sections with a real change are rewritten and reviewed. When neither the start page nor the list of flows changed, the app agent doesn't run.
 
-**Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning (in Docmost too), and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the guide or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
-
-Each agent gets a reading list made for its work (Mermaid runs skip the diagram spec rules). Diagrams are laid out and exported in one script call per agent (`docs_tool.py diagrams`); agents look only at the diagrams it flags.
+**Errors that stay.** When two fixes don't solve a serious error, the docs don't hide it: the section gets a visible warning, and the report names the error, the section and the code lines. In the data guide, SQL of a wrong change isn't published at all. After you correct the draft or the facts file by hand, take the warning away with the `close-error` command from the report. A rewrite of the section that passes the review takes it away too.
 
 Fact checks (no LLM): numbers with units, backtick names and status codes are compared before and after the humanizer (any change fails, and the humanizer gets one retry), before and after the fix step (reported), and between the two guides (mismatches reported for you to decide). Log messages and metric names in the User Guide must exist in the code.
 
@@ -158,17 +151,16 @@ docs/
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
 ├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
-├── <app>/pages/user/, pages/dev/ # drafts of the HTML guides, one per page — commit them
-└── <app>/dev-guide.md, operator-guide.md, diagrams/
-    (or dev/ and operator/ folders when split: >50 endpoints, >10 FE pages, or >10 apps in the repo)
+├── <app>/pages/user/, pages/dev/ # one draft per page (*.archify.md) — commit them
+└── .docgen/.work/pages/<app>/    # the built HTML: open user/index.html or dev/index.html — not committed
 ```
 
-Every section carries `` > generated at `sha` on `branch`, date, run by <name> ``, and gets `+ uncommitted changes` when generated from a dirty tree. "Generated", not "verified": it records which commit the text came from and who ran the plugin, not that anyone checked it.
+The app state records for each section the commit, branch and date it was written from, and who ran the plugin.
 
 ## Filling in what the code can't say
 
 Some facts aren't in the repository: how production is deployed, who is on call, which alerts exist outside the repo. The guides mark them "Belum diketahui … Mohon diisi manual". Fill them in so that no later run overwrites them:
-- **In prose**, replace the placeholder with a keep block. Agents copy it unchanged, and a script puts it back if a rewrite drops it:
+- **In prose**, replace the placeholder with a keep block. Agents copy it, and a script puts it back if a rewrite drops it. A page has no `###` headings and no `>` quotes:
   ```markdown
   <!-- app-docs:keep -->
   Deploy lewat ArgoCD, app `payment-prod`.
@@ -179,7 +171,7 @@ Some facts aren't in the repository: how production is deployed, who is on call,
 
 ## Customizing
 
-All writing rules live in `shared/references/`: `conventions.md` (the hard rules), the two guide templates and `flow-template.md`, `facts-schema.md`, `diagrams*.md` (split by who reads them), `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. A changed rule applies to a section when its code changes and it is rewritten; to apply it everywhere now, run `/app-docs:generate restart`. Only a change that old docs can't live with (other sections, other files) needs a new `TEMPLATE_VERSION` and `OLDEST_TEMPLATE` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The dark palette lives in `DARK_FILL` / `DARK_STROKE` / `DARK_TEXT` in `docs_tool.py`; keep it in step with diagrams-style.md §8. Each agent's reading list per mode is `reading_list` in `pipeline.py` (app-documenter and flow-documenter); the other agents name theirs in their own files under `agents/`.
+All writing rules live in `shared/references/`: `conventions.md` (the hard rules), `page-guide.md` with `page-examples/` (what each page holds and how a draft is written), `facts-schema.md`, `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. A changed rule applies to a section when its code changes and it is rewritten; to apply it everywhere now, run `/app-docs:generate restart`. Only a change that old docs can't live with (other sections, other files) needs a new `TEMPLATE_VERSION` and `OLDEST_TEMPLATE` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The reading lists of app-documenter and page-writer are `reading_list` in `pipeline.py`; the other agents name theirs in their own files under `agents/`.
 
 ### Is a changed version cheaper, and still right?
 
@@ -190,32 +182,29 @@ All writing rules live in `shared/references/`: `conventions.md` (the hard rules
 
 ## State machines (`fsm`)
 
-Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state machine detection, remembered in `state.json` for later runs. A state field with at least 3 states and 3 transitions becomes a documented machine: transition table with `path:line` (dev), a state diagram (both), what each status means and what to check when a record is stuck (operator). Numeric states without names get an inferred name marked Unverified in the dev guide. The detection method is in `shared/references/state-machines.md`.
+Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state machine detection, remembered in `state.json` for later runs. A state field with at least 3 states and 3 transitions becomes a documented machine on the start page: a transition table with `path:line` (Dev Guide), and what each status means and what to check when a record is stuck (User Guide). Numeric states without names get an inferred name marked `Unverified` in the Dev Guide. The detection method is in `shared/references/state-machines.md`.
 
 ## Upgrading
 
-A new plugin version never rewrites your docs by itself. New rules (levels, diagrams, stories, voice) apply to a section when its code changes, so old and new styles exist next to each other for some time.
+A new plugin version never rewrites your docs by itself. New rules (levels, voice) apply to a section when its code changes, so old and new styles exist next to each other for some time.
 
 **Start again from zero:** `/app-docs:generate restart` for every documented app, or `restart billing,wallet` for some. The docs are written new, as for a new app, and you see the token estimate first. These stay:
 - the addresses of the Docmost pages (the next sync updates the same pages)
-- hand-written `app-docs:keep` blocks, and the `manual` part of the facts file. A block whose section doesn't exist any more moves to the section around it or to the notes, with the old section's name; the report lists it
+- hand-written `app-docs:keep` blocks, and the `manual` part of the facts file. A block whose section doesn't exist any more moves to the end of the start page, with the old section's name; the report lists it
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
 
-### From 4.1.0 (to 4.1.1)
+### From 4.x (to 5.0.0)
 
-**archify 3.5.0** instead of 3.4.0. Install it once per computer: `python3 shared/scripts/setup_check.py install archify`. Until then, an `archify` run stops before it starts and says so. Committed diagrams stay as they are; to draw an app's diagrams again, use `python3 shared/scripts/docs_tool.py diagrams --repo <repo> --mode archify --app <app>`. You can delete `~/.app-docs/archify-3.4.0`.
+**The guides are HTML pages now, and this version doesn't write or update Markdown guides any more.** Stay on 4.1.1 for as long as you must update them.
 
-### From 4.0.2 (to 4.1.0)
+1. Install once per computer: `python3 shared/scripts/setup_check.py install`. Nothing starts without archify. draw.io, Graphviz and Chrome aren't needed any more, and the words `drawio` and `archify` do nothing in a command.
+2. Commit your docs, then run `/app-docs:generate`. It asks if it may convert the documented apps, with a token estimate. Not now: their docs stay as they are, and they aren't updated.
+3. Convert: agents write each page from the old text and the code, and the review checks it. Kept: the pages that you wrote with `/app-docs:page`, the facts file, your answers, your choice of full flows, and `app-docs:keep` blocks.
+4. The old files `dev-guide.md`, `operator-guide.md` and `diagrams/` stay, and so do the Docmost pages, but nothing updates them. Delete the files when you don't need them for a comparison.
 
-Nothing is redone, and `drawio` and Mermaid work as before.
-- **archify diagrams:** `/app-docs:generate archify`, see "Commands". Install it once per computer: `python3 shared/scripts/setup_check.py install archify`.
-- **Switch documented apps now, without a model:** `python3 shared/scripts/docs_tool.py redraw --repo <repo>` in a terminal (`--app <app>` for one app). It draws every draw.io diagram of the guides again from its spec and shows the new files in the guides and the app's README. No other text changes. Commit your docs first.
-  - A diagram without a spec, or one that archify can't draw well, keeps its draw.io file. The output lists it under `kept_drawio` with the reason; correct the spec and run it again.
-  - Changes you made by hand in draw.io aren't in the spec, so they aren't in the new drawing.
-  - Replaced files are deleted when git has them. To go back, use git.
-  - Mermaid diagrams have no spec and stay. They change with their section, or with `/app-docs:generate archify restart`.
+`/app-docs:page` is gone: `generate` and `update` write pages. `/app-docs:build` builds them.
 
 ### From 4.0.1 (to 4.0.2)
 
@@ -303,7 +292,7 @@ Docs written by 2.10 keep working, see the notes above. Docs written by an older
 
 ## Known limits
 
-- **Docmost page titles:** each app's page is titled with the app's name; split sub-pages drop it. The markdown files in GitLab keep their full H1.
+- **Hosting:** the pages are files on your computer. This version doesn't publish them.
 - **Docmost sync uses the web app's own endpoints.** They aren't a documented API, so a Docmost upgrade can change them. All of them are in one file, `shared/scripts/docmost.py`. Tested with v0.70.0 and v0.95.0.
-- **Docmost inline comments don't survive a sync.** Each sync replaces the page body, so comments attached to text in it are lost or detached. URLs, page history and the page tree are kept. Keep notes in separate pages, or propose changes as a merge request on the markdown.
+- **Docmost inline comments don't survive a sync.** Each sync replaces the page body, so comments attached to text in it are lost or detached. URLs, page history and the page tree are kept. Keep notes in separate pages, or propose changes as a merge request.
 - **Call order is a guess** from config files. A wrong guess only delays some cross-service links to the next sync; fix it in the workspace file.

@@ -14,12 +14,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "docs_tool.py"
-sys.path.insert(0, str(HERE.parent))
+sys.path[:0] = [str(HERE.parent), str(HERE)]
 import docs_tool  # noqa: E402
-import host  # noqa: E402
-
-# Many tests run the scripts with an empty home folder, where the code parser isn't installed.
-os.environ["PYTHONPATH"] = str(host.python_libraries())
+import page_facts  # noqa: E402
+from paged import COMPUTER, flow_page, read_page, start_page, write_json, write_pages  # noqa: E402
 
 REMOTE = "git@gitlab.example.com:team/shop.git"
 WEB = "https://gitlab.example.com/team/shop"
@@ -39,8 +37,8 @@ HANDLER = textwrap.dedent("""\
     """)
 
 
-def run(repo, *args, code=None):
-    proc = subprocess.run([sys.executable, str(TOOL), *args], cwd=repo, capture_output=True, encoding="utf-8")
+def run(repo, *args, code=None, env=None):
+    proc = subprocess.run([sys.executable, str(TOOL), *args], cwd=repo, capture_output=True, encoding="utf-8", env=env)
     if code is not None and proc.returncode != code:
         raise AssertionError("exit %d, wanted %d\n%s\n%s" % (proc.returncode, code, proc.stdout, proc.stderr))
     try:
@@ -75,56 +73,115 @@ class Repo:
         shutil.rmtree(self.path, ignore_errors=True)
 
 
-def documented_repo(template_version=3, dev_body=None, op_body=None, extra_op_sections=True):
-    """A repo with one documented app, 'pay', whose docs follow the current conventions."""
+def documented_repo():
+    """A repo with one app, `pay`, whose guides are the Markdown files of version 4."""
     repo = Repo()
     repo.write("pay/handler.go", HANDLER)
     sha = repo.commit("code")
     link = "[`pay/handler.go:3-9`](%s/-/blob/%s/pay/handler.go#L3-9)" % (WEB, sha)
     sub = "> generated at `%s` on `main`, 2026-11-15, run by Jane Doe" % sha[:7]
-    dev_sections = ["overview", "structure", "setup", "startup", "app-flow", "data-flow", "dev-notes", "glossary"]
-    op_sections = ["setup", "how-it-works", "app-flow", "data-flow", "troubleshooting"]
-    op_sections += (["log-index", "alerts", "owners"] if extra_op_sections else []) + ["glossary"]
 
-    diagram = "```mermaid\nflowchart TD\n  a --> b\n  classDef x fill:#fff\n```"
-    needs = {"structure": 1, "startup": 1, "data-flow": 1, "how-it-works": 2}
-
-    def doc(title, ids, bodies):
-        out = ["# Pay: %s" % title, ""]
-        for sid in ids:
-            out += ['<!-- docgen:section id="%s" -->' % sid, "## %s" % sid, sub, "", bodies.get(sid, "Text."), ""]
-            out += [diagram, ""] * needs.get(sid, 0)
-        return "\n".join(out)
-
-    dev = {"overview": "`CreatePayment` handler (%s) validates the body." % link}
-    dev.update(dev_body or {})
-    op = {"log-index": "| Pesan | Level |\n|---|---|\n| `payment created` | INFO |\n"}
-    op.update(op_body or {})
-    repo.write("docs/pay/dev-guide.md", doc("Dev Guide", dev_sections, dev))
-    repo.write("docs/pay/operator-guide.md", doc("User Guide", op_sections, op))
-    sections = {"%s:%s" % (k, sid): {"sha": sha, "dirty": False, "files": ["pay/handler.go"], "status": "active"}
-                for k, ids in (("dev", dev_sections), ("op", op_sections)) for sid in ids}
-    app_state = {"app_id": "pay", "root": "pay", "fsm": False, "flows": [{"id": "create", "label": "POST /pay", "important": False}],
-                 "docs": {"dev": "docs/pay/dev-guide.md", "operator": "docs/pay/operator-guide.md"}, "sections": sections}
-    repo.write("docs/.docgen/apps/pay.json", json.dumps(app_state))
-    repo.write("docs/.docgen/state.json", json.dumps({
-        "template_version": template_version,
-        "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}}))
-    # the doc mentions the flow label so the validator's flow check passes
-    with open(repo.path / "docs/pay/dev-guide.md", "a", encoding="utf-8") as f:
-        f.write("\nPOST /pay\n")
-    with open(repo.path / "docs/pay/operator-guide.md", "a", encoding="utf-8") as f:
-        f.write("\nPOST /pay\n")
+    def doc(title, bodies):
+        return "\n".join(["# Pay: %s" % title, ""] + ['<!-- docgen:section id="%s" -->\n## %s\n%s\n\n%s\n' % (sid, sid, sub, body) for sid, body in bodies.items()])
+    dev = {"overview": "`CreatePayment` handler (%s) validates the body." % link, "setup": "Text.", "app-flow": "Text.",
+           "app-flow/create": "1. The body is checked (%s)." % link, "app-flow/refund": "1. Nothing happens."}
+    op = {"setup": "Teks.", "app-flow": "Teks.", "app-flow/create": "1. Body diperiksa.", "app-flow/refund": "1. Tidak ada.", "troubleshooting": "Teks.", "owners": "Teks."}
+    repo.write("docs/pay/dev-guide.md", doc("Dev Guide", dev))
+    repo.write("docs/pay/operator-guide.md", doc("User Guide", op))
+    write_json(repo.path / "docs/.docgen/apps/pay.json", {
+        "app_id": "pay", "root": "pay", "fsm": False, "split": False, "template_version": 5, "docs": {"dev": "docs/pay/dev-guide.md", "operator": "docs/pay/operator-guide.md"},
+        "flows": [{"id": "create", "label": "POST /pay", "effects": ["money"], "level": "full", "entry": "pay/handler.go:3"},
+                  {"id": "refund", "label": "POST /refund", "effects": ["write"], "level": "short", "entry": "pay/handler.go:11"}],
+        "sections": {"%s:%s" % (kind, sid): {"sha": sha, "dirty": False, "files": ["pay/handler.go"], "status": "active"} for kind, ids in (("dev", dev), ("op", op)) for sid in ids}})
+    write_json(repo.path / "docs/.docgen/facts/pay.json", {})
+    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 5, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}})
     repo.commit("docs")
     return repo, sha
 
 
-def validate(repo):
-    return run(repo.path, "validate", "--repo", str(repo.path), "--app-state", "docs/.docgen/apps/pay.json")[1]
+STATE = "docs/.docgen/apps/pay.json"
+FACTS = "docs/.docgen/facts/pay.json"
 
 
-def rules(result):
-    return {f["rule"] for f in result["failures"]}
+def paged_repo():
+    """A repo with one app, `pay`, whose guides are pages: a full flow (create) with its pages, and a short one (refund)
+    whose agent just finished."""
+    repo = Repo()
+    repo.write("pay/handler.go", HANDLER)
+    sha = repo.commit("code")
+    dev = start_page("dev", "Pay", "Pay takes payments. It calls the wallet.", 'Run it (`pay/handler.go:3-9`):\n\n```bash title="Run"\ngo run ./cmd/server\n```')
+    write_pages(repo.path, "pay",
+                user={"index": start_page("user", "Pay", "Selain itu, aplikasi ini merupakan layanan pembayaran."), "create": flow_page("create", "Body diperiksa dalam 30 detik oleh aplikasi.")},
+                dev={"index": dev, "create": flow_page("create", "The body is checked in 30 seconds (`pay/handler.go:3-9`).")})
+    write_json(repo.path / FACTS, {
+        "config": [{"key": "WALLET_URL", "required": True, "example": "<https://wallet.example.com>",
+                    "meaning": {"en": "Wallet base URL", "id": "Alamat wallet"}, "if_wrong": {"id": "Redeem gagal 502"}}],
+        "flows": {"create": {"purpose": {"en": "Create a payment", "id": "Membuat pembayaran"}}},
+        "logs": [{"message": "payment created", "level": "INFO"}],
+        "glossary": [{"term": "Voucher", "en": "A code worth money", "id": "Kode bernilai uang"}]})
+    record = {"sha": sha, "date": "2026-11-15", "branch": "main", "files": ["pay/handler.go"]}
+    flow = dict(record, level="full", similar=[])
+    write_json(repo.path / STATE, {
+        "app_id": "pay", "root": "pay", "fsm": False, "template_version": 6,
+        "flows": [{"id": "create", "label": "POST /pay", "effects": ["money"], "level": "full", "entry": "pay/handler.go:3"},
+                  {"id": "refund", "label": "POST /refund", "effects": ["write"], "level": "short", "entry": "pay/handler.go:11"}],
+        "sections": {"dev:index": record, "op:index": record, "dev:app-flow": record, "dev:app-flow/create": flow, "op:app-flow/create": flow}})
+    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 6, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}})
+    repo.commit("docs")
+    write_fragment(repo.path, "Tidak ada yang disimpan untuk request ini.")
+    return repo, sha
+
+
+def write_fragment(repo, text):
+    fragment = repo / "docs/.docgen/.work/fragments/pay/refund"
+    fragment.mkdir(parents=True)
+    (fragment / "user.md").write_text("## POST /refund: mengembalikan uang {#refund}\n\n1. %s\n\n@from-facts if-failed:refund\n" % text, encoding="utf-8")
+    (fragment / "dev.md").write_text("## POST /refund: pays back {#refund}\n\n1. Nothing is stored (`pay/handler.go:11`).\n\n@from-facts errors:refund\n", encoding="utf-8")
+    write_json(fragment / "facts.json", {
+        "flow_details": {"refund": {"errors": [{"when": {"en": "body missing", "id": "body kosong"}, "caller_gets": "`400`", "ref": "pay/handler.go:4-6",
+                                                "cause": {"id": "Caller tidak mengirim body."}, "check": {"id": "Periksa request."}}], "side_effects": []}},
+        "logs": [{"message": "invalid request", "level": "WARN"}]})
+    write_json(fragment / "state.json", {"files": []})
+
+
+class PagedApp(unittest.TestCase):
+    """Tests with the app of paged_repo."""
+
+    def setUp(self):
+        self.repo, self.sha = paged_repo()
+
+    def tearDown(self):
+        self.repo.cleanup()
+
+    def tool(self, command, *args, code=None):
+        app = [] if command in ("drift", "readme", "readme-plan", "migrate", "pages") else ["--app-state", STATE]
+        return run(self.repo.path, command, "--repo", str(self.repo.path), *app, *args, code=code, env=COMPUTER)[1]
+
+    def assemble(self):
+        return self.tool("assemble", "--refresh-owners", code=0)
+
+    def load(self, path):
+        return json.loads((self.repo.path / path).read_text(encoding="utf-8"))
+
+    def change(self, path, **content):
+        write_json(self.repo.path / path, dict(self.load(path), **content))
+
+    def page(self, guide, page="index"):
+        return read_page(self.repo.path, "pay", guide, page)
+
+    def edit(self, guide, page, old, new):
+        text = self.page(guide, page)
+        self.assertIn(old, text)
+        write_pages(self.repo.path, "pay", **{"user": {}, "dev": {}, guide: {page: text.replace(old, new, 1)}})
+
+    def shown(self, guide, page="index"):
+        """The page with its tables, as a reader gets it."""
+        folder = self.repo.path / "docs"
+        app_facts = page_facts.GuideFacts(self.repo.path, "pay", guide, {p.name[:-11]: p.read_text(encoding="utf-8") for p in folder.glob("pay/pages/%s/*.md" % guide)})
+        return "\n".join(line.text for line in app_facts.lines(page)[0])
+
+    def validate(self, *args):
+        return self.tool("validate", *args)
 
 
 class RemoteAndLinks(unittest.TestCase):
@@ -169,67 +226,38 @@ class Facts(unittest.TestCase):
         facts = docs_tool.section_facts("See [`a/b.go:1-2`](https://x/y) and `PAYMENT_TIMEOUT_MS`.")
         self.assertEqual(facts, {"PAYMENT_TIMEOUT_MS"})
 
+
+class FactsOfPages(PagedApp):
     def test_facts_diff_strict_fails_on_change(self):
-        repo, _ = documented_repo(op_body={"setup": "Timeout `PAYMENT_TIMEOUT_MS`, 30 detik."})
-        try:
-            snap = str(repo.path / "snap.json")
-            run(repo.path, "facts-snapshot", "--repo", str(repo.path), "--app-state", "docs/.docgen/apps/pay.json", "--out", snap, code=0)
-            guide = repo.path / "docs/pay/operator-guide.md"
-            guide.write_text(guide.read_text(encoding="utf-8").replace("30 detik", "setengah menit"), encoding="utf-8")
-            code, out = run(repo.path, "facts-diff", "--repo", str(repo.path), "--app-state", "docs/.docgen/apps/pay.json",
-                            "--before", snap, "--only", "op", "--strict")
-            self.assertEqual(code, 1)
-            self.assertEqual(out["changes"][0]["lost"], ["30s"])
-        finally:
-            repo.cleanup()
+        snap = str(self.repo.path / "snap.json")
+        self.tool("facts-snapshot", "--out", snap, code=0)
+        self.edit("user", "create", "30 detik", "setengah menit")
+        out = self.tool("facts-diff", "--before", snap, "--only", "op", "--strict", code=1)
+        self.assertEqual((out["changes"][0]["page"], out["changes"][0]["lost"]), ("create", ["30s"]))
 
 
-class Validate(unittest.TestCase):
-    def test_clean_docs_pass(self):
-        repo, _ = documented_repo()
-        try:
-            result = validate(repo)
-            self.assertEqual(result["failures"], [])
-        finally:
-            repo.cleanup()
+class Validate(PagedApp):
+    def test_a_complete_app_passes_and_its_start_pages_are_built(self):
+        self.assertEqual({f["rule"] for f in self.validate()["failures"]}, {"flow-without-page"}, "refund isn't assembled yet")
+        self.assemble()
+        result = self.validate()
+        self.assertEqual((result["failures"], result["warnings"]), ([], []))
+        self.assertEqual([Path(page).parts[-2:] for page in result["open"]], [("user", "index.html"), ("dev", "index.html")])
+        self.assertTrue(all(Path(page).is_file() for page in result["open"]))
 
-    def test_plain_code_ref_must_be_a_link(self):
-        repo, _ = documented_repo(dev_body={"structure": "Router at `pay/handler.go:3`."})
-        try:
-            self.assertIn("code-ref-not-linked", rules(validate(repo)))
-        finally:
-            repo.cleanup()
-
-    def test_symbol_outside_cited_lines_warns(self):
-        repo, sha = documented_repo()
-        try:
-            link = "[`pay/handler.go:3-9`](%s/-/blob/%s/pay/handler.go#L3-9)" % (WEB, sha)
-            guide = repo.path / "docs/pay/dev-guide.md"
-            guide.write_text(guide.read_text(encoding="utf-8").replace("Text.", "`Refund()` is here (%s)." % link, 1), encoding="utf-8")
-            self.assertTrue(any("none of `Refund`" in w for w in validate(repo)["warnings"]))
-        finally:
-            repo.cleanup()
+    def test_a_draft_run_looks_only_at_the_start_page(self):
+        self.edit("dev", "create", "30 seconds", "BROKEN")
+        self.assertEqual(self.validate("--draft")["failures"], [])
+        self.assertIn(("page", "dev/create"), {(f["rule"], f["doc"]) for f in self.validate()["failures"]})
 
     def test_guides_disagreeing_on_a_fact_warn(self):
-        repo, _ = documented_repo(dev_body={"setup": "Timeout is 5 minutes."}, op_body={"setup": "Timeout 10 menit."})
-        try:
-            self.assertTrue(any("fact-mismatch in 'setup'" in w and "10min" in w for w in validate(repo)["warnings"]))
-        finally:
-            repo.cleanup()
+        self.edit("user", "create", "30 detik", "30 detik, status 504, key `WALLET_TIMEOUT_MS`")
+        self.edit("dev", "index", "It calls the wallet.", "It calls the wallet (`WALLET_TIMEOUT_MS`).")
+        self.assertEqual(self.validate()["warnings"], ["fact-mismatch app-flow/create: only in the User Guide: 504"])
 
     def test_invented_log_message_fails(self):
-        repo, _ = documented_repo(op_body={"log-index": "| Pesan | Level |\n|---|---|\n| `payment exploded <id>` | ERROR |\n"})
-        try:
-            self.assertIn("log-message-unknown", rules(validate(repo)))
-        finally:
-            repo.cleanup()
-
-    def test_required_sections(self):
-        repo, _ = documented_repo(template_version=4, extra_op_sections=False)
-        try:
-            self.assertIn("section-missing", rules(validate(repo)))
-        finally:
-            repo.cleanup()
+        self.change(FACTS, logs=[{"message": "payment exploded <id>", "level": "ERROR"}])
+        self.assertIn("log-message-unknown", {f["rule"] for f in self.validate()["failures"]})
 
 
 class Migrate(unittest.TestCase):
@@ -337,235 +365,131 @@ class Usage(unittest.TestCase):
             shutil.rmtree(config, ignore_errors=True)
 
 
-def v4_repo(split=False):
-    """A template-4 repo: render markers in both guides, a facts file, one important flow still as a placeholder."""
-    repo = Repo()
-    repo.write("pay/handler.go", HANDLER)
-    sha = repo.commit("code")
-    sub = "> generated at `%s` on `main`, 2026-11-15, run by Jane Doe" % sha[:7]
+class Written(PagedApp):
+    """From what the agents wrote to the pages, the facts file and the app state."""
 
-    def blk(i):
-        return '<!-- docgen:render id="%s" -->\n<!-- /docgen:render -->' % i
+    def test_assemble_puts_the_short_flow_on_its_page_and_merges_its_facts(self):
+        self.assertEqual(self.assemble(), {"assembled": ["refund"], "problems": []})
+        head = self.repo.git("rev-parse", "HEAD")
+        self.assertIn("`pay/handler.go:11`", self.page("dev", "other-flows"), "the draft has plain references")
+        self.assertIn("[`pay/handler.go:11`](%s/-/blob/%s/pay/handler.go#L11)" % (WEB, head), self.shown("dev", "other-flows"))
+        self.assertIn("Caller tidak mengirim body. Periksa request.", self.shown("user", "other-flows"))
+        start = self.shown("user")
+        self.assertIn("| `invalid request` | WARN |", start, "the flow's log message is in the table")
+        self.assertIn("| `payment created` | INFO |", start, "the other messages stay")
+        self.assertIn("| Pemilik | Jane Doe \\<jane@example.com> |", start)
+        section = self.load(STATE)["sections"]["op:app-flow/refund"]
+        self.assertEqual((section["sha"], section["level"], section["files"]), (head, "short", ["pay/handler.go"]))
+        self.assertFalse((self.repo.path / "docs/.docgen/.work/fragments/pay/refund").exists())
 
-    def section(sid, body):
-        return '<!-- docgen:section id="%s" -->\n## %s\n%s\n\n%s\n' % (sid, sid, sub, body)
-    dev = "# Pay: Dev Guide\n\n" + "\n".join([
-        section("overview", "Pay takes payments ([`pay/handler.go:3-9`](%s/-/blob/%s/pay/handler.go#L3-9)). It calls the wallet.\n\n| | |\n|---|---|\n| Type | backend API |\n| Entry point | x |" % (WEB, sha)),
-        section("setup", "### Configuration\n%s\n\n### Run\n```bash\ngo run ./cmd/server\n```" % blk("config")),
-        section("app-flow", blk("flow-index") + '\n\n<!-- docgen:flow id="create" -->'),
-        section("data-flow", blk("storage")),
-        section("dev-notes", "\n\n".join(blk("notes:" + n) for n in ("gotchas", "unverified", "contradictions", "security", "tech-debt"))),
-        section("glossary", blk("glossary"))])
-    op = "# Pay: User Guide\n\n" + "\n".join([
-        section("setup", "Selain itu, aplikasi ini merupakan layanan pembayaran.\n\n" + blk("config")),
-        section("app-flow", blk("flow-index") + '\n\n<!-- docgen:flow id="create" -->'),
-        section("data-flow", blk("storage")),
-        section("troubleshooting", blk("common-errors") + "\n\n" + blk("config-effects")),
-        section("log-index", blk("log-index")),
-        section("alerts", blk("metrics") + "\n\n" + blk("alerts")),
-        section("owners", blk("owners")),
-        section("glossary", blk("glossary"))])
-    repo.write("docs/pay/dev-guide.md", dev)
-    repo.write("docs/pay/operator-guide.md", op)
-    repo.write("docs/.docgen/facts/pay.json", json.dumps({
-        "config": [{"key": "WALLET_URL", "required": True, "example": "<https://wallet.example.com>",
-                    "meaning": {"en": "Wallet base URL", "id": "Alamat wallet"}, "if_wrong": {"id": "Redeem gagal 502"}}],
-        "flows": {"create": {"purpose": {"en": "Create a payment", "id": "Membuat pembayaran"}}},
-        "storage": [{"name": "vouchers.json", "kind": "file", "where": "DATA_DIR", "data": {"en": "All vouchers", "id": "Semua voucher"}}],
-        "logs": [{"message": "payment created", "level": "INFO"}],
-        "glossary": [{"term": "Voucher", "en": "A code worth money", "id": "Kode bernilai uang"}]}))
-    app_state = {"app_id": "pay", "root": "pay", "fsm": False, "split": split,
-                 "flows": [{"id": "create", "label": "POST /pay", "important": True, "entry": "pay/handler.go:3"}],
-                 "docs": {"dev": "docs/pay/dev-guide.md", "operator": "docs/pay/operator-guide.md"},
-                 "sections": {"dev:overview": {"sha": sha, "date": "2026-11-15", "branch": "main"}}}
-    repo.write("docs/.docgen/apps/pay.json", json.dumps(app_state))
-    repo.write("docs/.docgen/state.json", json.dumps({"template_version": 4, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}}))
-    repo.commit("docs")
-    fragment = repo.path / "docs/.docgen/.work/fragments/pay/create"
-    fragment.mkdir(parents=True)
-    (fragment / "dev.md").write_text('<!-- docgen:section id="app-flow/create" -->\n### 5.1 Create\n%s\n\n![Create: flowchart](diagrams/create.flow.drawio.svg)\n\n%s\n\n%s\n'
-                                     % (sub, blk("errors:create"), blk("side-effects:create")), encoding="utf-8")
-    (fragment / "op.md").write_text('<!-- docgen:section id="app-flow/create" -->\n### 3.1 Membuat\n%s\n\nData diperiksa. Dengan demikian, request yang mana kosong ditolak.\n\n%s\n'
-                                    % (sub, blk("if-failed:create")), encoding="utf-8")
-    (fragment / "facts.json").write_text(json.dumps({
-        "flow_details": {"create": {"errors": [{"when": {"en": "body missing", "id": "body kosong"}, "caller_gets": "`400`", "ref": "pay/handler.go:4-6",
-                                                "cause": {"id": "Caller tidak mengirim body."}, "check": {"id": "Periksa request."}}], "side_effects": []}},
-        "logs": [{"message": "invalid request", "level": "WARN"}]}), encoding="utf-8")
-    (fragment / "state.json").write_text(json.dumps({"files": []}), encoding="utf-8")
-    return repo, sha
+    def test_a_second_text_replaces_the_first(self):
+        self.assemble()
+        write_fragment(self.repo.path, "Teks yang baru untuk flow ini.")
+        self.assemble()
+        page = self.page("user", "other-flows")
+        self.assertEqual(page.count("{#refund}"), 1)
+        self.assertIn("Teks yang baru", page)
 
+    def test_a_text_that_is_not_complete_stays_out_and_is_reported(self):
+        (self.repo.path / "docs/.docgen/.work/fragments/pay/refund/dev.md").write_text("Nothing is stored.\n", encoding="utf-8")
+        out = self.tool("assemble", code=1)
+        self.assertIn("{#refund}", out["problems"][0]["error"])
+        self.assertFalse((self.repo.path / "docs/pay/pages/user/other-flows.archify.md").exists())
 
-class Rendering(unittest.TestCase):
-    def setUp(self):
-        self.repo, self.sha = v4_repo()
-        self.state = str(self.repo.path / "docs/.docgen/apps/pay.json")
+    def test_a_flow_that_becomes_full_or_short_has_one_text_only(self):
+        self.assemble()
+        self.tool("flow-pick", "--flows", "refund", code=0)
+        self.assertIn("{#refund}", self.page("dev", "other-flows"), "the old text stays until the new one is written")
+        write_pages(self.repo.path, "pay", {"refund": flow_page("refund", "Teks.")}, {"refund": flow_page("refund", "Text.")})
+        write_json(self.repo.path / "docs/.docgen/.work/fragments/pay/refund/state.json", {})
+        self.assemble()
+        self.assertFalse((self.repo.path / "docs/pay/pages/dev/other-flows.archify.md").exists(), "it was the only short flow")
+        write_fragment(self.repo.path, "Pendek lagi.")
+        self.tool("flow-pick", "--flows", "create", code=0)
+        self.assemble()
+        self.assertFalse((self.repo.path / "docs/pay/pages/dev/refund.archify.md").exists())
 
-    def tearDown(self):
-        self.repo.cleanup()
+    def test_flow_pick_deletes_the_text_of_flows_that_have_none_any_more(self):
+        self.assemble()
+        flows = self.load(STATE)["flows"]
+        flows[1].update(status="removed")
+        self.change(STATE, flows=flows + [{"id": "list", "label": "GET /list", "effects": []}])
+        out = self.tool("flow-pick", "--flows", "create,list", code=0)
+        self.assertEqual(out["levels"], {"full": 2, "short": 0, "list": 0})
+        self.assertEqual(out["removed_sections"], ["dev:app-flow/refund", "op:app-flow/refund"])
+        self.assertFalse((self.repo.path / "docs/pay/pages/user/other-flows.archify.md").exists())
 
-    def tool(self, *args, code=None):
-        return run(self.repo.path, *args, "--repo", str(self.repo.path), code=code)[1]
-
-    def test_assemble_places_flow_merges_facts_and_renders(self):
-        out = self.tool("assemble", "--app-state", self.state, code=0)
-        self.assertEqual(out["assembled"], ["create"])
-        dev = (self.repo.path / "docs/pay/dev-guide.md").read_text(encoding="utf-8")
-        self.assertNotIn("docgen:flow", dev)
-        self.assertIn("- body missing → `400` ([`pay/handler.go:4-6`](%s/-/blob/%s/pay/handler.go#L4-6))" % (WEB, self.repo.git("rev-parse", "HEAD").strip()), dev)
-        op = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
-        self.assertIn("- body kosong: Caller tidak mengirim body. Periksa request.", op)
-        self.assertIn("| `invalid request` | WARN |", op, "flow logs merged into the log index")
-        self.assertIn("| `payment created` | INFO |", op, "app-level logs kept")
-        self.assertIn("| Pemilik | Jane Doe <jane@example.com> |", op)
-        self.assertIn("op:app-flow/create", json.loads(Path(self.state).read_text(encoding="utf-8"))["sections"])
-        self.assertFalse((self.repo.path / "docs/.docgen/.work/fragments/pay/create").exists())
-        self.assertTrue(self.tool("render", "--app-state", self.state, "--check", code=0)["ok"])
-
-    def test_assemble_replaces_an_existing_section(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        fragment = self.repo.path / "docs/.docgen/.work/fragments/pay/create"
-        fragment.mkdir(parents=True)
-        (fragment / "dev.md").write_text('<!-- docgen:section id="app-flow/create" -->\n### 5.1 Create v2\n> x\n\nnew text\n', encoding="utf-8")
-        (fragment / "op.md").write_text('<!-- docgen:section id="app-flow/create" -->\n### 3.1 Membuat v2\n> x\n\nteks baru\n', encoding="utf-8")
-        self.tool("assemble", "--app-state", self.state, code=0)
-        dev = (self.repo.path / "docs/pay/dev-guide.md").read_text(encoding="utf-8")
-        self.assertEqual(dev.count('id="app-flow/create"'), 1)
-        self.assertIn("new text", dev)
-        self.assertIn('<!-- docgen:section id="data-flow" -->', dev, "the next section survives")
-
-    def test_hand_edited_table_is_stale(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        guide = self.repo.path / "docs/pay/operator-guide.md"
-        guide.write_text(guide.read_text(encoding="utf-8").replace("Alamat wallet", "Alamat wallet (diubah)"), encoding="utf-8")
-        code, out = run(self.repo.path, "render", "--repo", str(self.repo.path), "--app-state", self.state, "--check")
-        self.assertEqual(code, 1)
-        self.assertTrue(any("config" in c for c in out["changed"]))
-
-    def test_split_mode_writes_flow_files_with_fixed_image_paths(self):
-        self.repo.cleanup()
-        self.repo, self.sha = v4_repo(split=True)
-        self.state = str(self.repo.path / "docs/.docgen/apps/pay.json")
-        state = json.loads(Path(self.state).read_text(encoding="utf-8"))
-        for kind, folder in (("dev", "dev"), ("operator", "operator")):
-            (self.repo.path / "docs/pay" / folder).mkdir(parents=True)
-            state["docs"][kind] = "docs/pay/%s" % folder
-        Path(self.state).write_text(json.dumps(state), encoding="utf-8")
-        self.tool("assemble", "--app-state", self.state)
-        flow_file = self.repo.path / "docs/pay/dev/05-app-flow/01-create.md"
-        self.assertTrue(flow_file.is_file())
-        self.assertIn("](../../diagrams/create.flow.drawio.svg)", flow_file.read_text(encoding="utf-8"))
-
-    def test_sync_drops_render_markers(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        text = docs_tool.SyncSource(self.repo.path).pages()[0]["markdown"]
-        self.assertNotIn("docgen:", text)
-        self.assertIn("| `WALLET_URL` |", text)
-
-    def test_briefs(self):
-        out = self.tool("briefs", "--app-state", self.state, code=0)
-        brief = json.loads((self.repo.path / out["briefs"][0]["brief"]).read_text(encoding="utf-8"))
-        self.assertEqual(brief["flows"][0]["numbers"]["dev"], "5.1")
+    def test_briefs_say_what_to_write_and_where_the_old_text_is(self):
+        brief = self.load(self.tool("briefs", code=0)["briefs"][0]["brief"])
+        create, refund = brief["flows"]
         self.assertEqual(brief["terms"], ["Voucher"])
-        self.assertEqual({"dev": None, "op": None}, brief["flows"][0]["written"])
+        self.assertEqual(create["pages"], {"user": "docs/pay/pages/user/create.archify.md", "dev": "docs/pay/pages/dev/create.archify.md"})
+        self.assertEqual((create["written"]["dev"]["file"], create["written"]["dev"]["lines"].split("-")[0]), (create["pages"]["dev"], "1"))
+        self.assertEqual((refund["pages"], refund["written"]), (None, {"dev": None, "op": None}))
 
-    def test_a_brief_says_where_the_written_sections_are(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        out = self.tool("briefs", "--app-state", self.state, code=0)
-        written = json.loads((self.repo.path / out["briefs"][0]["brief"]).read_text(encoding="utf-8"))["flows"][0]["written"]
-        first = int(written["dev"]["lines"].split("-")[0])
-        line = (self.repo.path / written["dev"]["file"]).read_text(encoding="utf-8").splitlines()[first - 1]
-        self.assertIn("app-flow/create", line)
+    def test_briefs_group_flows(self):
+        flows = self.load(STATE)["flows"]
+        self.change(STATE, flows=[dict(f, group="core") for f in flows] + [{"id": "report", "label": "GET /report", "level": "full", "group": "reports"}])
+        self.assertEqual([(b["brief"].split("/")[-1], b["flows"], b["short_only"]) for b in self.tool("briefs", code=0)["briefs"]],
+                         [("core.json", ["create", "refund"], False), ("reports.json", ["report"], False)])
 
-    def test_humanize_plan_covers_all_prose_and_table_text(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
-        out = self.tool("humanize-plan", "--app-state", self.state, "--skill", "none", code=0)
-        plan = json.loads((self.repo.path / out["plan"]).read_text(encoding="utf-8"))
-        texts = [p["text"] for p in plan["paragraphs"]]
-        self.assertEqual(len(texts), 2, "every prose paragraph, not only flagged ones")
-        self.assertIn("merupakan", plan["paragraphs"][0]["hints"])
-        self.assertTrue(all("docgen:render" not in t and "|" not in t for t in texts))
+    def test_humanize_plan_covers_the_prose_and_the_text_of_the_tables(self):
+        self.assemble()
+        out = self.tool("humanize-plan", "--skill", "none", code=0)
+        plan = self.load(out["plan"])
+        texts = {p["text"]: p for p in plan["paragraphs"]}
+        intro = texts["Selain itu, aplikasi ini merupakan layanan pembayaran."]
+        self.assertEqual((intro["section"], intro["line"]), ("index", 3))
+        self.assertLessEqual({"merupakan", "stiff connector"}, set(intro["hints"]))
+        self.assertIn("Tidak ada yang disimpan untuk request ini.", texts, "a list item, without its number")
+        self.assertFalse([t for t in texts if t.startswith(("#", "@"))])
         strings = {s["facts_path"]: s["text"] for s in plan["facts_strings"]}
         self.assertEqual(strings["config[0].meaning.id"], "Alamat wallet")
-        self.assertEqual(strings["flow_details.create.errors[0].cause.id"], "Caller tidak mengirim body.")
+        self.assertEqual(strings["flow_details.refund.errors[0].cause.id"], "Caller tidak mengirim body.")
         self.assertIn("glossary[0].id", strings)
-        scoped = self.tool("humanize-plan", "--app-state", self.state, "--skill", "none", "--scope", "op:glossary", code=0)
-        self.assertEqual((scoped["paragraphs"], scoped["facts_strings"]), (0, 1))
+        scoped = self.tool("humanize-plan", "--skill", "none", "--scope", "op:app-flow/refund", code=0)
+        self.assertEqual((scoped["paragraphs"], scoped["facts_strings"]), (1, 3))
 
-    def test_facts_set_then_render(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
+    def test_facts_set_changes_indonesian_text_only(self):
         edits = self.repo.path / "edits.json"
-        edits.write_text(json.dumps([{"facts_path": "config[0].meaning.id", "text": "Alamat layanan wallet"},
-                                     {"facts_path": "manual.escalation", "text": "x"}]), encoding="utf-8")
-        out = run(self.repo.path, "facts-set", "--repo", str(self.repo.path), "--app-state", self.state, "--edits", str(edits))[1]
-        self.assertEqual(out["applied"], 1)
-        self.assertEqual(len(out["refused"]), 1)
-        self.tool("render", "--app-state", self.state, code=0)
-        self.assertIn("| `WALLET_URL` | ya | Alamat layanan wallet |", (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8"))
+        write_json(edits, [{"facts_path": "config[0].meaning.id", "text": "Alamat layanan wallet"}, {"facts_path": "manual.escalation", "text": "x"}])
+        out = self.tool("facts-set", "--edits", str(edits))
+        self.assertEqual((out["applied"], len(out["refused"])), (1, 1))
+        self.assertIn("Alamat layanan wallet", self.shown("user"))
 
-    def test_readme_is_rendered_without_code_refs(self):
-        self.tool("assemble", "--app-state", self.state, code=0)
+    def test_the_readme_comes_from_the_start_page_and_the_facts(self):
+        self.assemble()
         out = self.tool("readme", code=0)
         self.assertIn("pay/README.md", out["written"])
         readme = (self.repo.path / "pay/README.md").read_text(encoding="utf-8")
-        self.assertIn("Pay takes payments. It calls the wallet.", readme)
-        self.assertIn("go run ./cmd/server", readme)
+        self.assertTrue(readme.startswith("# Pay\n\nPay takes payments. It calls the wallet.\n"), readme)
+        self.assertIn("```bash\ngo run ./cmd/server\n```", readme)
         self.assertNotIn("handler.go", readme)
-        self.assertNotIn("Entry point", readme)
         self.assertIn("| `POST /pay` | Create a payment |", readme)
+        self.assertIn("(../docs/pay/pages/dev/index.archify.md)", readme)
 
-    def test_diagrams_without_drawio_flags_everything(self):
-        specs = self.repo.path / "docs/.docgen/specs/pay"
-        specs.mkdir(parents=True)
-        shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
-        out = self.tool("diagrams", "--app", "pay", "--drawio", "/nonexistent/drawio")
-        self.assertEqual(out["diagrams"], 1)
-        self.assertEqual(len(out["flagged"]), 1)
 
-    def test_diagrams_with_drawio_flags_only_problems(self):
-        if not shutil.which("dot"):
-            self.skipTest("Graphviz not installed")
-        specs = self.repo.path / "docs/.docgen/specs/pay"
-        specs.mkdir(parents=True)
-        shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
-        fake = self.repo.path / "fake-drawio"
-        fake.write_text("#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho svg > \"$out\"\n", encoding="utf-8")
-        fake.chmod(0o755)
-        out = self.tool("diagrams", "--app", "pay", "--drawio", str(fake), code=0)
-        self.assertEqual(out["flagged"], [])
-        self.assertEqual(out["exported"], 1)
-        self.assertTrue((self.repo.path / "docs/pay/diagrams/create.flow.drawio.svg").is_file())
+class Refactored(PagedApp):
+    """What happens to code references and commits when code moves."""
 
-    def test_archify_diagrams_without_archify_flag_everything(self):
-        specs = self.repo.path / "docs/.docgen/specs/pay"
-        specs.mkdir(parents=True)
-        shutil.copy(HERE.parent.parent / "references/spec-examples/inquiry.flow.json", specs / "create.flow.json")
-        (specs / "create.seq.json").write_text("{", encoding="utf-8")
-        with tempfile.TemporaryDirectory() as home:
-            env = dict(os.environ, HOME=home, USERPROFILE=home)
-            done = subprocess.run([sys.executable, str(HERE.parent / "docs_tool.py"), "diagrams", "--repo", str(self.repo.path), "--mode", "archify",
-                                   "--app", "pay", "--only", "create"], capture_output=True, encoding="utf-8", env=env)
-        out = json.loads(done.stdout)
-        self.assertEqual({f["name"] for f in out["flagged"]}, {"create.flow", "create.seq"})
-        self.assertIn("not valid JSON", next(f for f in out["flagged"] if f["name"] == "create.seq")["problems"][0])
+    def test_before_a_rewrite_the_references_follow_the_code(self):
+        self.repo.write("pay/handler.go", "// a new line\n// and another\n" + HANDLER)
+        self.repo.commit("moved")
+        self.assertIn("/-/blob/%s/pay/handler.go#L3-9" % self.sha, self.shown("dev", "create"), "the text is about the old commit")
+        state = self.load(STATE)
+        docs_tool.move_references(self.repo.path, state, ["app-flow/create"])
+        write_json(self.repo.path / STATE, state)
+        self.assertIn("`pay/handler.go:5-11`", self.page("dev", "create"))
+        self.assertIn("/-/blob/%s/pay/handler.go#L5-11" % self.repo.git("rev-parse", "HEAD"), self.shown("dev", "create"))
+        self.assertIn("`pay/handler.go:3-9`", self.page("dev"), "no other section changes")
 
-    def test_a_split_flow_is_one_diagram_and_needs_all_its_parts(self):
-        folder = self.repo.path / "docs/pay/diagrams"
-        folder.mkdir(parents=True, exist_ok=True)
-        for name in ("create.flow.1", "create.flow.2", "other.flow.1", "create.seq"):
-            (folder / (name + ".archify.svg")).write_text('<svg><path d="M 311.66666666666663 9"/></svg>', encoding="utf-8")
-        one, two = ("![x](diagrams/create.flow.%d.archify.svg)\n" % i for i in (1, 2))
-        self.assertEqual(docs_tool.missing_parts(one, folder), ["create.flow.2.archify.svg"])
-        self.assertEqual(docs_tool.missing_parts(one + two, folder), [])
-        self.assertEqual([kind for kind, _ in docs_tool._diagrams_in(one + two)], ["flowchart"])
-        guide = self.repo.path / "docs/pay/operator-guide.md"
-        guide.write_text(guide.read_text(encoding="utf-8") + "\n" + one, encoding="utf-8")
-        failures = self.tool("validate", "--app-state", self.state)["failures"]
-        self.assertEqual([f["rule"] for f in failures if "archify" in f["message"]], ["diagram-part-missing"])
-
-    def test_coordinates_are_not_card_numbers_but_labels_are_checked(self):
-        svg = self.repo.path / "a.archify.svg"
-        svg.write_text('<svg><path d="M 1.6666666666666 9"/><text x="1.5">4111111111111111</text></svg>', encoding="utf-8")
-        self.assertEqual(len(run(self.repo.path, "pan-check", str(svg))[1]["found"]), 1)
+    def test_a_written_section_gets_the_new_commit(self):
+        self.repo.write("pay/other.go", "package handler\n")
+        now = self.repo.commit("more")
+        state = self.load(STATE)
+        docs_tool.record_sections(self.repo.path, state, {"dev:index"})
+        self.assertEqual([state["sections"]["dev:index"][k] for k in ("sha", "branch", "run_by")], [now, "main", "Jane Doe"])
+        self.assertEqual(state["sections"]["dev:app-flow/create"]["sha"], self.sha)
 
 
 if __name__ == "__main__":

@@ -19,16 +19,11 @@ import archify  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import host  # noqa: E402
 import page_facts  # noqa: E402
+import page_files  # noqa: E402
 
 # Operators would take archify's "Ask" buttons for a way to reach a person; developers can use them with an AI tool.
 GUIDES = {"user": {"ask_buttons": False}, "dev": {"ask_buttons": True}}
-DRAFT_ENDING = ".archify.md"
 LINK_RE = re.compile(r'<a class="local-page-link" href="([^"#]+)(?:#([^"]*))?"')
-
-
-def folder(repo, app_id, guide):
-    """Where the drafts of a guide are. Not docs/<app>/dev: that folder means that the Markdown guide is split."""
-    return Path(repo) / dt.DOCS_DIR / app_id / "pages" / guide
 
 
 def build(repo, app_id, guide, out, only=None):
@@ -40,8 +35,8 @@ def build(repo, app_id, guide, out, only=None):
     `only`, has no draft.
     """
     out, facts = Path(out), _facts(repo, app_id, guide)
-    if (only or page_facts.START_PAGE) not in facts.pages:
-        raise ValueError("no draft %s" % (folder(repo, app_id, guide) / ((only or page_facts.START_PAGE) + DRAFT_ENDING)).as_posix())
+    if (only or page_files.START_PAGE) not in facts.pages:
+        raise ValueError("no draft %s" % page_files.draft(repo, app_id, guide, only or page_files.START_PAGE).as_posix())
     wanted = [only] if only else facts.pages
     secrets = dt._secret_values_from_env_files(repo)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -52,7 +47,7 @@ def build(repo, app_id, guide, out, only=None):
 
         def build_one(name):
             lines, problems = facts.lines(name)
-            draft = filled / (name + DRAFT_ENDING)
+            draft = filled / (name + page_files.ENDING)
             host.write_text(draft, "\n".join(line.text for line in lines) + "\n")
             found = archify.build_page(draft, built / (name + ".html"), **GUIDES[guide])
             return problems + _text_problems(repo, name, lines, guide, secrets) + [_at_draft_line(problem, lines) for problem in found]
@@ -62,7 +57,7 @@ def build(repo, app_id, guide, out, only=None):
         if not only:
             for name, broken in _broken_links(built, facts.pages).items():
                 problems[name] += broken
-            problems[page_facts.START_PAGE] += ["no page shows the table: add `@from-facts %s`" % block for block in facts.not_shown()]
+            problems[page_files.START_PAGE] += ["no page shows the table: add `@from-facts %s`" % block for block in facts.not_shown()]
         if any(problems.values()):
             return problems
         if only:
@@ -80,8 +75,14 @@ def flows_without_page(repo, app_id, guide):
 
 
 def _facts(repo, app_id, guide):
-    drafts = folder(repo, app_id, guide).glob("*" + DRAFT_ENDING)
-    return page_facts.GuideFacts(Path(repo), app_id, guide, {path.name[:-len(DRAFT_ENDING)]: path.read_text(encoding="utf-8") for path in sorted(drafts)})
+    texts = {page: path.read_text(encoding="utf-8") for page, path in page_files.drafts(repo, app_id, guide).items()}
+    return page_facts.GuideFacts(Path(repo), app_id, guide, texts)
+
+
+def texts(repo, app_id, guide):
+    """{page name: its full text}, with the tables from the facts, before archify draws it."""
+    facts = _facts(repo, app_id, guide)
+    return {page: "\n".join(line.text for line in facts.lines(page)[0]) for page in facts.pages}
 
 
 def _at_draft_line(problem, lines):
@@ -92,7 +93,7 @@ def _at_draft_line(problem, lines):
 
 def _text_problems(repo, page, lines, guide, secrets):
     files, problems, cited = dt.FileAtCommit(repo), [], False
-    for line, where, from_facts in lines:
+    for line, where, from_facts, commit in lines:
         found = [message for _, message in dt.leaks(line, secrets)]
         if not from_facts:       # the facts file has its own checks for the voice and the code references
             found += dt.voice_problems(line) if guide == "user" else []
@@ -103,15 +104,16 @@ def _text_problems(repo, page, lines, guide, secrets):
                 if not dt._is_code_ref(path, match.group(2), repo):
                     continue
                 cited = True
-                count = files.line_count(None, path)
+                # a page that is being written again can already name lines of the files on disk
+                count = max((files.line_count(at, path) or 0 for at in {commit, None}))
                 if guide == "user":
                     found.append("the User Guide must not cite code (%s)" % match.group(0))
-                elif count is None:
+                elif not count:
                     found.append("%s not found: write the path from the root of the repo" % path)
                 elif not 1 <= first <= last <= count:
                     found.append("%s: the file has %d lines" % (match.group(0), count))
         problems += ["%s: %s" % (where, problem) for problem in found]
-    if guide == "dev" and not cited and page not in (page_facts.START_PAGE, page_facts.SHORT_FLOWS_PAGE):
+    if guide == "dev" and not cited and page not in (page_files.START_PAGE, page_files.SHORT_FLOWS_PAGE):
         problems.append("the page cites no code: add `path:line` to the steps")
     return problems
 

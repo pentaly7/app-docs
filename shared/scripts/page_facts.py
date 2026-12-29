@@ -7,23 +7,20 @@ link to its page), `log-index` with such links, and `data-tables`. The User Guid
 here from the facts' `data`. Which table goes where: references/page-guide.md. Used by guide_pages.py.
 """
 import re
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import docs_render as dr
 import docs_tool as dt
 import flow_levels
+import page_files
+import review_rules
 
-START_PAGE = "index"
 # The start page begins with these sections, in this order, whatever the order in its draft. The others follow.
 START_ORDER = ["config", "flows", "data-tables", "rc", "logs"]
-SHORT_FLOWS_PAGE = "other-flows"        # one section per short flow, with the flow's id
 DATA_PAGE = "data"
 LINE_RE = re.compile(r"^@from-facts[ \t]+(\S+)[ \t]*$")
-SECTION_RE = re.compile(r"^## .*\{#([\w-]+)\}\s*$")
 MARK_RE = re.compile(r'^@callout\b.*\btitle="(Unverified|Contradiction|Security finding)"')
 MARKS = {"notes:unverified": "Unverified", "notes:contradictions": "Contradiction", "notes:security": "Security finding"}
-# The section of the old guides whose commit a table's code links use, when it isn't the section of a flow.
-COMMIT_OF = {"config": "setup", "flow-index": "app-flow", "storage": "data-flow", "notes": "dev-notes"}
 KIND = {"user": "op", "dev": "dev"}
 # Every one of these is on some page of the guide, so no fact gets lost.
 SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes"]}
@@ -31,8 +28,9 @@ SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": d
 
 class Line(NamedTuple):
     text: str
-    where: str          # what a person opens to correct it: a line of the draft, or a table of the facts file
+    where: str              # what a person opens to correct it: a line of the draft, or a table of the facts file
     from_facts: bool
+    commit: Optional[str]   # what its code references are about; None: the files on disk
 
 
 class GuideFacts:
@@ -52,19 +50,46 @@ class GuideFacts:
         if page == DATA_PAGE and self._made or page in self._made:
             texts = self._data_table_page(self._made[page]) if page in self._made else DATA_START + self._table("data-tables") + DATA_ORDER
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
-            return [Line(text, "facts data", True) for text in texts], problems
-        lines, problems = [], []
-        for number, text in enumerate(self.drafts[page].splitlines(), start=1):
-            marker = LINE_RE.match(text)
-            if not marker:
-                lines.append(Line(text, "line %d" % number, False))
+            return [Line(text, "facts data", True, None) for text in self._with_errors(texts, dt.DATA_SECTION, page == DATA_PAGE)], problems
+        lines, problems, errors, texts = [], [], {}, self.drafts[page].splitlines()
+        starts = dict(page_files.sections(page, texts, dt.flow_ids(self.app_state)))
+        section, commit, in_code, by_hand = None, None, False, False
+        for number, text in enumerate(texts, start=1):
+            if number - 1 in starts:
+                section = starts[number - 1]
+                commit = dt.refs_commit(self.app_state.get("sections", {}).get("dev:%s" % section)) if self.guide == "dev" else None
+                errors = [] if dt.flow_ids(self.app_state) and page_files.flow_of(page, dt.flow_ids(self.app_state)) not in (None, page) else self._errors(section)
+            if dt.KEEP_START_RE.match(text.strip()) or dt.KEEP_END_RE.match(text.strip()):
+                by_hand = bool(dt.KEEP_START_RE.match(text.strip()))
                 continue
-            block = marker.group(1)
-            try:
-                lines += [Line(row, "line %d, facts %s" % (number, block), True) for row in self._table(block)]
-            except KeyError:
-                problems.append("line %d: there is no table %s (page-guide.md §7)" % (number, block))
-        return _start_order(lines) if page == START_PAGE else lines, problems
+            where, marker = "line %d" % number, LINE_RE.match(text)
+            in_code ^= text.startswith("```")
+            if marker:
+                try:
+                    lines += [Line(row, "%s, facts %s" % (where, marker.group(1)), True, None) for row in self._table(marker.group(1))]
+                except KeyError:
+                    problems.append("%s: there is no table %s (page-guide.md §7)" % (where, marker.group(1)))
+                continue
+            if by_hand and not in_code:         # the person doesn't know archify's rules
+                text = _plain(text)
+            linked = dt._link_refs(text, self.ctx.base, commit, self.ctx.repo) if commit and self.ctx.base and not in_code else text
+            lines.append(Line(linked, where, False, commit))
+            if errors and page_files.HEADING_RE.match(text):
+                lines += [Line(row, where, True, None) for row in errors]
+                errors = []
+        return _start_order(lines) if page == page_files.START_PAGE else lines, problems
+
+    def _errors(self, section):
+        """A callout for each error of the section that two corrections didn't solve."""
+        out = []
+        for error in review_rules.errors_in(self.app_state, self.ctx.kind, section):
+            text = dr.ERROR_TEXT[self.ctx.kind] % error["text"][self.ctx.lang].rstrip(".")
+            out += ["", '@callout id=known-error-%s level=warning title="%s"' % (error["id"].lower(), dr.ERROR_TITLE[self.ctx.kind]), "| %s |" % text.replace("|", "\\|"), ""]
+        return out
+
+    def _with_errors(self, texts, section, shown):
+        first = next(i for i, text in enumerate(texts) if page_files.HEADING_RE.match(text)) + 1
+        return texts[:first] + self._errors(section) + texts[first:] if shown else texts
 
     def not_shown(self):
         """The tables of the facts file that no page of the guide shows."""
@@ -80,7 +105,7 @@ class GuideFacts:
         flow_id = flow_levels.lead_id(flow, self.app_state["flows"])
         if flow_id in self.drafts:
             return "%s.html%s" % (flow_id, "#" + section if section in _sections(self.drafts[flow_id]) else "")
-        return "%s.html#%s" % (SHORT_FLOWS_PAGE, flow_id) if flow_id in _sections(self.drafts.get(SHORT_FLOWS_PAGE, "")) else None
+        return "%s.html#%s" % (page_files.SHORT_FLOWS_PAGE, flow_id) if flow_id in _sections(self.drafts.get(page_files.SHORT_FLOWS_PAGE, "")) else None
 
     def _table(self, block):
         """The Markdown lines of one table. Raises KeyError when there is no such table."""
@@ -110,9 +135,9 @@ class GuideFacts:
         if block in MARKS:
             return self._marks(MARKS[block]) or [none]
         name, _, flow_id = block.partition(":")
-        if name in (dr.ERROR_BLOCK, dt.DATA_SECTION) or (name in ("errors", "side-effects", "if-failed", "similar") and flow_id not in flows):
+        if (name in ("errors", "side-effects", "if-failed", "similar") and flow_id not in flows):
             raise KeyError(block)
-        return dr.render_block(block, self.facts, self.ctx, "app-flow/%s" % flow_id if flow_id in flows else COMMIT_OF.get(name, name))
+        return dr.render_block(block, self.facts, self.ctx, "app-flow/%s" % flow_id if flow_id in flows else page_files.START_PAGE)
 
     def _marks(self, title):
         """The callouts with this title on all pages of the guide, with a link to the section of each."""
@@ -120,7 +145,7 @@ class GuideFacts:
         for page, text in self.drafts.items():
             section, lines = None, text.splitlines()
             for number, line in enumerate(lines):
-                heading, mark = SECTION_RE.match(line), MARK_RE.match(line)
+                heading, mark = page_files.HEADING_RE.match(line), MARK_RE.match(line)
                 section = heading.group(1) if heading else section
                 if mark and mark.group(1) == title:
                     said = next((following.strip(" |") for following in lines[number + 1:] if following.strip()), "")
@@ -201,7 +226,7 @@ class _Context(dr.Context):
 
 
 def _sections(draft):
-    return {found.group(1) for found in map(SECTION_RE.match, draft.splitlines()) if found}
+    return {found.group(1) for found in map(page_files.HEADING_RE.match, draft.splitlines()) if found}
 
 
 def _start_order(lines):
@@ -213,11 +238,11 @@ def _start_order(lines):
         sections[-1].append(line)
 
     def place(section):
-        found = SECTION_RE.match(section[0].text)
+        found = page_files.HEADING_RE.match(section[0].text)
         return START_ORDER.index(found.group(1)) if found and found.group(1) in START_ORDER else len(START_ORDER)
 
     # an empty line of its own: the last section of the draft may end without one
-    return [line for section in [sections[0], *sorted(sections[1:], key=place)] for line in [*section, Line("", section[-1].where if section else "line 1", False)]]
+    return [line for section in [sections[0], *sorted(sections[1:], key=place)] for line in [*section, Line("", section[-1].where if section else "line 1", False, None)]]
 
 
 def _data_page(table):
@@ -232,7 +257,7 @@ def _plain(line):
     if line.count("`") % 2:
         line = line.replace("`", "'")
     parts = re.split(r"(`[^`]*`)", line)
-    parts[::2] = [re.sub(r"<(?=[A-Za-z/!])|~~|(?<!\*)\*(?!\*)", lambda found: "".join("\\" + c for c in found.group(0)), text) for text in parts[::2]]
+    parts[::2] = [re.sub(r"(?<!\\)<(?=[A-Za-z/!])|~~|(?<![\*\\])\*(?!\*)", lambda found: "".join("\\" + c for c in found.group(0)), text) for text in parts[::2]]
     return "".join(parts)
 
 

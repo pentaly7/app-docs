@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 import archify  # noqa: E402
 import guide_pages  # noqa: E402
+import page_files  # noqa: E402
 from test_docs_tool import documented_repo, run  # noqa: E402
 
 EXAMPLES = HERE.parent.parent / "references" / "page-examples"
@@ -65,7 +66,7 @@ class Folder(unittest.TestCase):
         self.out = self.folder / "out/user"
 
     def build(self, guide="user", only=None, **pages):
-        drafts = guide_pages.folder(self.folder, "pay", guide)
+        drafts = page_files.folder(self.folder, "pay", guide)
         shutil.rmtree(drafts, ignore_errors=True)
         drafts.mkdir(parents=True)
         for name, text in dict({"index": START, "pay": PAGE}, **pages).items():
@@ -174,7 +175,7 @@ class Pages(Folder):
 
     def test_a_guide_shows_every_table_of_the_facts(self):
         gateway(self.folder)
-        start = guide_pages.folder(self.folder, "gateway", "user") / "index.archify.md"
+        start = page_files.folder(self.folder, "gateway", "user") / "index.archify.md"
         start.write_text(start.read_text(encoding="utf-8").replace("@from-facts alerts\n", ""), encoding="utf-8")
         problems = guide_pages.build(self.folder, "gateway", "user", self.out)
         self.assertEqual(["no page shows the table: add `@from-facts alerts`"], problems.pop("index"))

@@ -6,7 +6,7 @@ How to write the draft of a guide page. A script builds the HTML page from it, w
 
 ## 1. Files
 
-`docs/<app>/pages/user/` holds the User Guide (Bahasa Indonesia, for operators) and `docs/<app>/pages/dev/` the Dev Guide (English, for developers). One draft per page: `<page>.archify.md`.
+`docs/<app>/pages/user/` holds the User Guide (Bahasa Indonesia, for operators) and `docs/<app>/pages/dev/` the Dev Guide (English, for developers). One draft per page: `<page>.archify.md`. A script writes the page `other-flows` from the sections of the short flows, so nobody writes that file as a whole.
 
 | Page | Name |
 |---|---|
@@ -94,13 +94,13 @@ The page begins with the config, the flows, the data that people change by hand 
 | `erd` | Dev | The tables with their keys and relations. From the DDL, else from the queries, with an `Unverified` mark |
 | `run` / `setup` | User / Dev | Exact commands to start, stop, build and test; what happens at startup; what makes the start fail; what the repo shows about deployment |
 | `health` | User | Where the logs are, how to find one transaction, how to check that the app is healthy |
-| `states` | both | Only when the old guide has `state-machine/…` sections. One table per state machine: state, meaning, what moves it on, what to check when it is stuck |
+| `states` | both | Only with `FSM: on` and a state machine in the app state. One table per state machine (state-machines.md §6) |
 
 Every table of §7 marked "start page" is on it. The build names the ones that are missing.
 
 ## 6. The page "Other flows"
 
-One section per short flow, in the order of the flow index. The section id is the flow id. The heading is the entry and what it does: `## GET /reload-config: loads the response code map again {#reload-config}`. Under it, 2 to 6 numbered steps, each a sentence that says what is checked, changed or sent, then the errors from the facts. No diagram. Copy the examples `other-flows.archify.md`.
+One section per short flow. The section id is the flow id. The heading is the entry and what it does: `## GET /reload-config: loads the response code map again {#reload-config}`. Under it, 2 to 6 numbered steps, each a sentence that says what is checked, changed or sent, then the errors from the facts. No diagram. Copy the sections of the examples `other-flows.archify.md`.
 
 ## 7. Tables from the facts
 
@@ -112,7 +112,7 @@ One section per short flow, in the order of the flow index. The section id is th
 | `flow-index`, `storage`, `config`, `glossary` | both | start page |
 | `log-index`, `common-errors`, `config-effects`, `metrics`, `alerts`, `owners`, `data-tables` | User | start page |
 | `notes:gotchas`, `notes:tech-debt` | Dev | start page |
-| `notes:unverified`, `notes:contradictions`, `notes:security`: the marks (§8) of all pages | Dev | start page |
+| `notes:unverified`, `notes:contradictions`, `notes:security`: the marks of all pages | Dev | start page |
 | `if-failed:<flow-id>` | User | `other-flows` |
 | `errors:<flow-id>`, `side-effects:<flow-id>` | Dev | `other-flows` |
 | `similar:<flow-id>` | both | the flow's page or section |
@@ -126,15 +126,15 @@ One section per short flow, in the order of the flow index. The section id is th
 
 **User Guide:** semiformal Indonesian. No `Anda`, no `kamu`, no slang, no em or en dash. Technical terms stay English (request, retry, log). No file paths and no function names. Every error says what to check, and "hubungi developer" is never the only answer. Leave out what you couldn't verify, unless an operator would act wrongly without it. Then write it as unknown.
 
-**Dev Guide:** cite the code as `` `path/from/repo/root.go:12-30` `` in the step that describes it. Every step that does something in the app's own code has one. Three marks, each a callout in the section it is about, with this exact title. The start page lists them all:
+**Dev Guide:** cite the code as `` `path/from/repo/root.go:12-30` `` in the step that describes it. Every step that does something in the app's own code has one. What the code doesn't settle, what an old document says wrong, and security problems get a **mark** (conventions §6), a callout in the section it is about:
 
 ```
 @callout id=retry-count level=warning title="Unverified"
 | The number of retries comes from a library that isn't in the repo. |
 ```
 
-`Unverified`: the code doesn't settle it. `Contradiction`: a comment, an old document and the code disagree; say which one the code does. `Security finding`: for example a hardcoded secret, with the value left out.
+**Hand-written text:** copy a `<!-- app-docs:keep -->` … `<!-- /app-docs:keep -->` block unchanged, with both marker lines, to the section it belongs to. A page can't hold `###` headings or `>` quotes: when the block has them, write them as bold text. A script puts back a block that you leave out, at the end of the page.
 
 ## 9. Check
 
-`docs_tool.py pages --repo <repo> --app <app> --only <page>` builds the page in both guides and names each problem with its line. It finds broken layout, boxes without a text, wrong code references, card numbers, secrets and the wrong voice. It doesn't know if the text is true.
+`docs_tool.py pages --repo <repo> --app <app> --only <page>` builds the page in both guides and names each problem with its line. It finds a broken layout, boxes without a text, wrong code references, card numbers, secrets and the wrong voice. It doesn't know if the text is true.

@@ -1,151 +1,77 @@
 """Setup check, and what differs between computers: installed programs, encoding, line endings, shell commands."""
 import json
-import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_archify import fake_archify  # noqa: E402
+from paged import fake_computer  # noqa: E402
 from test_docs_tool import documented_repo  # noqa: E402
 from test_pipeline import service_repo  # noqa: E402
 import docs_tool  # noqa: E402
 import host  # noqa: E402
-import setup_check  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-EXPORTS = "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\necho svg > \"$out\"\n"
-FAILS = "#!/bin/sh\necho 'cannot open display' >&2\nexit 1\n"
-DOT = "#!/bin/sh\ncat > /dev/null\necho '{}'\n"
 
 
 @unittest.skipIf(host.WINDOWS, "installs fake programs as shell scripts")
 class Computer(unittest.TestCase):
-    """A home folder and a PATH that hold only git and what a test installs."""
+    """A home folder with archify, and a PATH that holds only git, the shell and node."""
 
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp(prefix="docgen-host-"))
-        self.bin = self.folder / "bin"
-        self.bin.mkdir()
-        for name in ("git", "sh", "cat"):
-            (self.bin / name).symlink_to(shutil.which(name))
+        self.env = fake_computer()
+        self.home = Path(self.env["HOME"])
+        for name in ("git", "sh", "cat", "cp", "grep"):
+            (self.home / "bin" / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = str(self.home / "bin")
         self.repo = service_repo()
 
     def tearDown(self):
         self.repo.cleanup()
-        shutil.rmtree(self.folder, ignore_errors=True)
-
-    def install(self, name, script):
-        (self.bin / name).write_text(script, encoding="utf-8")
-        (self.bin / name).chmod(0o755)
-
-    def install_skill(self):
-        skill = self.folder / ".claude/skills/drawio-skill"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("x", encoding="utf-8")
 
     def script(self, name, *args):
-        env = dict(os.environ, HOME=str(self.folder), PATH=str(self.bin))
-        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], capture_output=True, encoding="utf-8", env=env, cwd=str(self.repo.path))
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], capture_output=True, encoding="utf-8", env=self.env, cwd=str(self.repo.path))
 
     def start(self, *args):
         return json.loads(self.script("pipeline.py", "start", "--root", str(self.repo.path), *args).stdout)
 
-    def test_a_drawio_run_lists_everything_missing_and_starts_nothing(self):
-        action = self.start("--drawio")
-        self.assertEqual(action["action"], "stop")
-        self.assertIn("draw.io skill: not found", action["say"])
-        self.assertIn("draw.io: not found", action["say"])
-        self.assertIn("winget install JGraph.Draw", action["say"])
-        self.assertFalse((self.repo.path / "docs").exists())
-
-    def test_without_drawio_the_same_computer_is_ready(self):
+    def test_a_complete_computer_starts(self):
         self.assertEqual(self.start()["action"], "classify")
 
-    def test_an_unattended_run_continues_with_mermaid(self):
-        self.assertEqual(self.start("--drawio", "--unattended")["action"], "classify")
-        env = json.loads((self.repo.path / "docs/.docgen/.work/run.json").read_text(encoding="utf-8"))["env"]
-        self.assertEqual(env["diagram_mode"], "mermaid")
-        self.assertIn("draw.io: not found", env["notes"][-1])
+    def test_without_archify_nothing_starts_also_when_nobody_is_there(self):
+        shutil.rmtree(self.home / ".app-docs")
+        for more in ((), ("--unattended",)):
+            action = self.start(*more)
+            self.assertEqual(action["action"], "stop", action)
+            self.assertRegex(action["say"], r"archify: archify [\d.]+ not installed\. Fix: .*install")
 
-    def test_a_program_that_is_installed_but_fails_is_found_before_any_agent(self):
-        self.install_skill()
-        self.install("dot", DOT)
-        self.install("drawio", FAILS)
-        say = self.start("--drawio")["say"]
-        self.assertIn("can't export a diagram: cannot open display", say)
-        self.assertNotIn("Graphviz", say)
-        self.install("drawio", EXPORTS)
-        self.assertEqual(self.start("--drawio")["action"], "classify")
-
-    def environment(self):
-        return json.loads((self.repo.path / "docs/.docgen/.work/run.json").read_text(encoding="utf-8"))["env"]
-
-    def test_an_archify_run_needs_node_archify_and_a_drawing_that_works(self):
-        self.assertIn("Node.js: not found", self.start("--archify")["say"])
-        node = fake_archify(self.folder, {"ok": False, "diagnostics": [{"message": "no browser"}]})
-        node.rename(self.bin / "node")
-        say = self.start("--archify")["say"]
-        self.assertIn("no browser", say)
-        self.assertIn("without `archify`", say)
-        self.assertFalse((self.repo.path / "docs").exists())
-        self.install("node", (self.bin / "node").read_text(encoding="utf-8").replace('"ok": false', '"ok": true'))
-        self.assertEqual(self.start("--archify")["action"], "classify")
-        self.assertEqual(self.environment()["diagram_mode"], "archify")
-
-    def test_the_last_choice_of_drawing_program_stays_until_another_is_named(self):
-        fake_archify(self.folder, {"ok": True}).rename(self.bin / "node")
-        self.install_skill()
-        self.install("dot", DOT)
-        self.install("drawio", EXPORTS)
-        for args, mode in ((["--drawio"], "drawio"), ([], "drawio"), (["--archify"], "archify"), ([], "archify")):
-            self.start(*args)
-            self.assertEqual(self.environment()["diagram_mode"], mode, args)
-
-    def test_a_run_of_an_older_version_keeps_drawio(self):
-        self.install_skill()
-        self.install("dot", DOT)
-        self.install("drawio", EXPORTS)
-        self.start("--drawio")
-        path = self.repo.path / "docs/.docgen/.work/run.json"
-        run = json.loads(path.read_text(encoding="utf-8"))
-        del run["options"]["diagrams"]
-        path.write_text(json.dumps(dict(run, options=dict(run["options"], drawio=True))), encoding="utf-8")
-        self.start()
-        self.assertEqual(self.environment()["diagram_mode"], "drawio")
+    def test_an_old_or_broken_node_is_named(self):
+        node = self.home / "bin/node"
+        node.write_text(node.read_text(encoding="utf-8").replace("v20", "v16"), encoding="utf-8")
+        self.assertIn("Node.js: this is v16.0.0", self.start()["say"])
+        node.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo v20.0.0 && exit\necho 'no memory' >&2\nexit 1\n", encoding="utf-8")
+        self.assertIn("it can't write a page: no memory", self.start()["say"])
 
     def test_no_git(self):
-        (self.bin / "git").unlink()
+        (self.home / "bin/git").unlink()
         action = self.start()
         self.assertEqual(action["action"], "stop")
         self.assertIn("git: not found", action["say"])
 
     def test_the_check_by_hand(self):
         self.assertEqual(self.script("setup_check.py").returncode, 0)
-        out = self.script("setup_check.py", "drawio")
+        shutil.rmtree(self.home / ".app-docs")
+        out = self.script("setup_check.py")
         self.assertEqual(out.returncode, 1)
         self.assertRegex(out.stdout, r"git +ok")
-        self.assertRegex(out.stdout, r"draw\.io +PROBLEM")
+        self.assertRegex(out.stdout, r"archify +PROBLEM")
 
 
 class Windows(unittest.TestCase):
-    def test_programs_are_found_where_the_windows_installers_put_them(self):
-        folder = Path(tempfile.mkdtemp())
-        try:
-            for exe in ("Graphviz/bin/dot.exe", "draw.io/draw.io.exe"):
-                (folder / exe).parent.mkdir(parents=True)
-                (folder / exe).write_text("", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"ProgramFiles": str(folder), "PATH": ""}):
-                self.assertEqual(Path(host.find_dot()), folder / "Graphviz/bin/dot.exe")
-                self.assertEqual(Path(host.find_drawio()), folder / "draw.io/draw.io.exe")
-        finally:
-            shutil.rmtree(folder)
-
     def test_commands_for_both_shells(self):
         with mock.patch.object(host, "WINDOWS", True), mock.patch.object(sys, "executable", "C:/Program Files/Python313/python.exe"):
             self.assertEqual(host.bash_command("C:/x/pipeline.py", "answer"), "'C:/Program Files/Python313/python.exe' C:/x/pipeline.py answer")

@@ -13,11 +13,9 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
 ```json
 {
-  "template_version": 5,
-  "split_all": false,
+  "template_version": 6,
   "skills": {
-    "humanizer-indonesia": { "sha256": "3f2a…", "commit": "9c1d2e3f4a" },
-    "drawio": { "sha256": "b81c…", "commit": null }
+    "humanizer-indonesia": { "sha256": "3f2a…", "commit": "9c1d2e3f4a" }
   },
   "apps": {
     "payment-api": {
@@ -34,7 +32,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
       "payment-api": {
         "url": "https://docmost.example.com/s/engineering/p/payment-api-x1y2",
         "content_hash": "sha256:…",
-        "uploads": {"sha256:…": "/api/files/…/create.flow.drawio.svg"},
+        "uploads": {"sha256:…": "/api/files/…/create.flow.svg"},
         "synced_sha": "a1b2c3d4…",
         "synced_at": "2026-11-15T08:00:00+07:00"
       }
@@ -50,29 +48,20 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `job`, `step`, `jobs`, `job_started`, `flows_todo`, `flows_done`: written by `pipeline.py` only, while an app has work (pipeline §5). They're what lets a cut-off run resume at the same step; they're removed when the app is `done`. 2.x stages (`app-done`, `drafted`, …) aren't continued: the next run asks to start those apps fresh.
 - `flows_done`: flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
-- `split_all`: true when the repo has more than 10 apps (conventions §10).
-- `docmost.pages` holds **User Guide pages only**; the Dev Guide is read in GitLab. Keys follow the doc's structure, not its file paths, so splitting a doc or renaming a file keeps the same Docmost page (and its URL, history and comments):
-  - `<app-id>`: the app's page. Its body is the User Guide (single mode) or the User Guide's top `00-index.md` (split mode; empty without one).
-  - `<app-id>/op/<first-anchor-id>`: one split-mode file, keyed by the first section anchor in it, under the app page.
-  `docs_tool.py migrate` converts keys from plugin versions before 2.9 (file paths) and drops `<app-id>/dev…` keys from 2.x without touching Docmost. `docmost` stays `{}` until the first sync.
+- `docmost.pages`: the pages that sync published from Markdown guides, before an app was converted to HTML pages. A converted app's pages stay as they are. `<app-id>` is the app's page, `<app-id>/op/<section>` a page below it. `docs_tool.py migrate` converts keys from plugin versions before 2.9.
 - Inside a workspace, `docmost.root_url` is also kept in the workspace file (`pipeline.md` §8), and the workspace's value wins. Each repo keeps its own copy, so a sync from that repo alone still works.
-- `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer or draw.io skill is reported.
+- `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer is reported.
 
 ## `apps/<app-id>.json`
 
 ```json
 {
   "app_id": "payment-api",
-  "template_version": 5,
+  "template_version": 6,
   "root": "services/payment-api",
   "kind": "backend",
-  "split": false,
   "fsm": false,
   "state_machines": [],
-  "docs": {
-    "dev": "docs/payment-api/dev-guide.md",
-    "operator": "docs/payment-api/operator-guide.md"
-  },
   "flows": [
     {
       "id": "create-payment",
@@ -96,14 +85,13 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
         "services/payment-api/internal/handler/payment.go",
         "services/payment-api/internal/service/payment.go"
       ],
-      "diagram": "drawio",
       "status": "active"
     }
   }
 }
 ```
 
-- In split mode, `docs.dev` and `docs.operator` are folders (`docs/payment-api/dev/`).
+- `markdown`: `{"dev", "operator"}`, written by scripts: the Markdown guides that an app had before it was converted. An app that isn't converted has them in `docs`, and a `template_version` below 6.
 - `flows[].kind`: `http` | `grpc` | `consumer` | `cron` | `cli` | `page` | `iso8583` | `other`.
 - `open_errors` (app state, top level): serious review findings that two corrections didn't solve: `id`, `section`, `docs` (`dev`, `op`), `text` (`en`, `id`), `evidence`, and for the data guide `no_sql` (the changes whose SQL isn't published). **Scripts own it** (`review_rules.py`). A review of the rewritten section replaces it; after a correction by hand, `docs_tool.py close-error` takes it away.
 - `flows[].effects`: what the flow does: any of `money`, `irreversible`, `external`, `write`, `logic`, or `[]` (conventions §9). Written by the app agent for every flow; a flow agent corrects it. Older docs have `external` (true or false) instead.
@@ -114,15 +102,14 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `flows[].group`: flows documented by one flow agent together because they share most of their code; at most 8, and set on every flow, picked or not (conventions §9). A group is also a chunk. Missing means one group for all.
 - `stage_at`: when `stage` last changed, written by `docs_tool.py stage`.
 - `docmost.pages.<key>.content_hash`: the title and text as last published, with each diagram's hash in the text. A page without it exists in Docmost but its text wasn't sent completely; the next sync sends it. `uploads`: the diagrams on that page, by content hash, so an update doesn't upload an unchanged one again.
-- `flows[].subflows_owned` / `subflows_used`: shared sub-flow ids (`shared.<sub-id>` diagrams). Exactly one full flow owns each; its agent draws it.
-- `flows[].label` must appear verbatim in both docs. The validator checks this.
-- Section keys: `dev:<section-id>` or `op:<section-id>`, matching the anchors.
-- `sha`, `branch`, `date`, `run_by`, `dirty`, `diagram`: recorded by a script when a section was written or checked again. The same values are in its subtitle.
+- `flows[].subflows_owned` / `subflows_used`: ids of steps that several full flows share. Exactly one full flow owns each, and draws it (page-guide §4).
+- Section keys: `dev:<section-id>` or `op:<section-id>` (conventions §3). `dev:app-flow` is the list of flows.
+- `sha`, `branch`, `date`, `run_by`, `dirty`: recorded by a script when a section was written or checked again.
+- `refs_at`: the commit that the line numbers in the section's code references are about, when a script moved them after the section was written.
 - `blobs` / `blobs_at`: written by `docs_tool.py stamp`, never by agents. The git blob id of each file in `files` at the section's commit, so drift compares file contents and still works after a squash merge or rebase removes the commit.
-- `template_version` (app state, top level): the structure of this app's docs. Apps can differ; `state.json → template_version` is the lowest. Docs below 4 can't be updated, only started again (pipeline §5). Newer writing, diagram and humanizer rules need no number: they apply to a section when it is rewritten.
+- `template_version` (app state, top level): the structure of this app's docs. Apps can differ; `state.json → template_version` is the lowest. Below 6 the guides are Markdown files: the next run offers to convert them, and docs below 4 can only be started again (pipeline §5).
 - `checked`: `{path: blob id}`, written by the pipeline. The section was compared with these newer versions of its files, and is still right.
 - `files`: every repo-root-relative file whose change could make this section wrong. Drift detection depends on this list, so be generous. The script adds the files that the section cites, and for a flow every file with code it can run (Go, Java). For `setup`, include the build files, config loader, `.env.example`, Dockerfile and CI files. `glossary` may be empty, since it's refreshed whenever any other section in the doc changes.
-- `diagram`: `drawio` | `archify` | `mermaid` | `none`.
 - `fsm` / `state_machines`: see `state-machines.md` §7.
 - `status`: `active` | `removed`.
 

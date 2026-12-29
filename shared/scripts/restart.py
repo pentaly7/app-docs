@@ -22,7 +22,7 @@ def _app_file(repo, app_id):
 
 
 def set_aside(repo, app_id):
-    """Take the app's old guides, diagrams, facts and state away, and remember what to keep. Does nothing when an
+    """Take the app's old guides, facts and state away, and remember what to keep. Does nothing when an
     interrupted restart already did, so new files are never taken for old ones. Returns the hand-written blocks,
     {"dev" or "op": {section id: [text]}}."""
     folder, state_file = _folder(repo, app_id), _app_file(repo, app_id)

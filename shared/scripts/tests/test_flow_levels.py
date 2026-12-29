@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_docs_tool import HANDLER, run, v4_repo  # noqa: E402
+from paged import write_json  # noqa: E402
+from test_docs_tool import HANDLER, STATE, PagedApp  # noqa: E402
 from test_pipeline import FakeAgents, drive, pipe, service_repo  # noqa: E402
 import flow_levels  # noqa: E402
 
@@ -68,55 +69,28 @@ class Rule(unittest.TestCase):
         self.assertTrue(flow_levels.needs_rewrite(dict(flows[0], level="full"), flows[:2], record))
 
 
-class Guides(unittest.TestCase):
-    """A short section that also covers a similar flow, from its fragment to the guides."""
-
-    def setUp(self):
-        self.repo, self.sha = v4_repo()
-        self.state_file = self.repo.path / "docs/.docgen/apps/pay.json"
-        state = json.loads(self.state_file.read_text(encoding="utf-8"))
-        state["flows"] = [flow("create", "write", entry="pay/handler.go:3"), flow("topup", "write", entry="pay/topup.go:3", same_as="create")]
-        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+class Guides(PagedApp):
+    def test_the_difference_of_a_similar_flow_is_on_the_page_of_its_lead(self):
+        flows = self.load(STATE)["flows"]
         self.repo.write("pay/topup.go", HANDLER)
-        self.tool("flow-pick", "--flows", "")
-        self.fragment = self.repo.path / "docs/.docgen/.work/fragments/pay/create"
-        for name in ("dev.md", "op.md"):
-            text = (self.fragment / name).read_text(encoding="utf-8").replace("![Create: flowchart](diagrams/create.flow.drawio.svg)", "1. `CreatePayment` answers (`pay/handler.go:3-9`).")
-            (self.fragment / name).write_text(text + '\n<!-- docgen:render id="similar:create" -->\n<!-- /docgen:render -->\n', encoding="utf-8")
-
-    def tearDown(self):
-        self.repo.cleanup()
-
-    def tool(self, command, *args):
-        return run(self.repo.path, command, "--repo", str(self.repo.path), "--app-state", str(self.state_file), *args)[1]
-
-    def write_facts(self, **difference):
-        path = self.fragment / "facts.json"
-        facts = json.loads(path.read_text(encoding="utf-8"))
-        facts["flow_details"]["create"]["similar"] = [{"flow": "topup", "difference": difference}]
-        path.write_text(json.dumps(facts), encoding="utf-8")
-
-    def test_the_agent_must_say_what_is_different(self):
-        rules = {p["rule"] for p in self.tool("check-fragment", "--fragment-dir", str(self.fragment))["problems"]}
-        self.assertIn("similar-missing", rules)
-        self.assertNotIn("diagram-missing", rules, "a short section has no diagram")
-
-    def test_the_difference_is_in_both_guides_and_in_the_index(self):
-        self.write_facts(en="Writes `topups`", id="Menulis ke `topups`")
-        self.assertEqual(self.tool("assemble")["problems"], [])
-        dev = (self.repo.path / "docs/pay/dev-guide.md").read_text(encoding="utf-8")
-        op = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
-        self.assertRegex(dev, r"\| `POST /topup` \| Writes `topups` \| \[`pay/topup\.go:3`\]")
-        self.assertIn("| `POST /topup` | Menulis ke `topups` |", op)
-        self.assertIn("Same steps as `POST /create`.", dev)
-        self.assertNotIn("app-flow/topup", dev)
-        section = json.loads(self.state_file.read_text(encoding="utf-8"))["sections"]["dev:app-flow/create"]
+        self.change(STATE, flows=flows + [flow("topup", "write", entry="pay/topup.go:3", same_as="refund")])
+        self.tool("flow-pick", "--flows", "create", code=0)
+        fragment = self.repo.path / "docs/.docgen/.work/fragments/pay/refund"
+        for name in ("dev.md", "user.md"):
+            (fragment / name).write_text((fragment / name).read_text(encoding="utf-8") + "\n@from-facts similar:refund\n", encoding="utf-8")
+        facts = json.loads((fragment / "facts.json").read_text(encoding="utf-8"))
+        facts["flow_details"]["refund"]["similar"] = [{"flow": "topup", "difference": {"en": "Writes `topups`", "id": "Menulis ke `topups`"}}]
+        write_json(fragment / "facts.json", facts)
+        self.assemble()
+        self.assertRegex(self.shown("dev", "other-flows"), r"\| \[POST /topup\]\(other-flows\.html#refund\) \| Writes `topups` \| \[`pay/topup\.go:3`\]")
+        self.assertIn("Menulis ke `topups`", self.shown("user", "other-flows"))
+        self.assertIn("other-flows.html#refund", next(line for line in self.shown("dev").splitlines() if "/topup" in line), "its row in the list of flows leads there")
+        section = self.load(STATE)["sections"]["dev:app-flow/refund"]
         self.assertEqual((section["level"], section["similar"]), ("short", ["topup"]))
-        failures = [f["message"] for f in self.tool("validate")["failures"] if f["rule"].startswith(("diagram-", "flow-")) and "'data-flow'" not in f["message"]]
-        self.assertEqual(failures, [])
-        self.tool("humanize-plan", "--skill", "none")
-        plan = json.loads((self.repo.path / "docs/.docgen/.work/humanize-pay-plan.json").read_text(encoding="utf-8"))
-        self.assertIn("flow_details.create.similar[0].difference.id", {s["facts_path"] for s in plan["facts_strings"]})
+        self.assertIn("pay/topup.go", section["files"])
+        self.assertEqual(self.validate()["failures"], [])
+        plan = self.load(self.tool("humanize-plan", "--skill", "none")["plan"])
+        self.assertIn("flow_details.refund.similar[0].difference.id", {s["facts_path"] for s in plan["facts_strings"]})
 
 
 class LevelledAgents(FakeAgents):
@@ -134,10 +108,10 @@ class LevelledAgents(FakeAgents):
         state["flows"] = [dict(f, entry="handler.go:3", level="full") for f in self.inventory]
         path.write_text(json.dumps(state), encoding="utf-8")
 
-    def flow_documenter(self, repo, app, prompt):
+    def page_writer(self, repo, app, prompt):
         brief = json.loads((repo / prompt.split("Brief: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
         self.briefs.update({f["flow"]["id"]: dict(f, prompt=prompt) for f in brief["flows"]})
-        super().flow_documenter(repo, app, prompt)
+        super().page_writer(repo, app, prompt)
 
 
 class WholeRun(unittest.TestCase):
@@ -167,8 +141,8 @@ class WholeRun(unittest.TestCase):
         self.assertEqual(self.action["action"], "done", self.action)
         self.assertEqual({k: v["level"] for k, v in self.first.briefs.items()}, {"pay": "full", "edit": "short"})
         self.assertEqual([s["flow"] for s in self.first.briefs["edit"]["similar"]], ["edit-2"])
-        self.assertIn("diagrams-flow.md", self.first.briefs["pay"]["prompt"])
-        self.assertNotIn("diagrams", self.first.briefs["edit"]["prompt"].split("Reading list", 1)[1])
+        self.assertIn("page-examples/dev/inquiry.archify.md", self.first.briefs["pay"]["prompt"])
+        self.assertNotIn("inquiry", self.first.briefs["edit"]["prompt"].split("Reading list", 1)[1])
         self.assertIn("4 flows: 1 full, 1 short, 2 index only", self.action["say"])
 
     def test_the_dev_makes_a_flow_full_later_and_only_that_section_is_written(self):
@@ -187,7 +161,7 @@ class WholeRun(unittest.TestCase):
         (self.root / "handler.go").write_text(HANDLER, encoding="utf-8")
         path = self.root / "docs/.docgen/apps/shop.json"
         state = json.loads(path.read_text(encoding="utf-8"))
-        state["sections"]["dev:overview"]["files"] = ["other.go"]       # only this section is stale
+        state["sections"]["dev:index"]["files"] = ["other.go"]       # only this section is stale
         path.write_text(json.dumps(state), encoding="utf-8")
         agents = LevelledAgents(self.inventory + [flow("refund", "money", group="core"), flow("edit-3", "write", group="admin", same_as="edit")])
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)

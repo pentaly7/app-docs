@@ -1,12 +1,12 @@
 """Flow pick, the data guide (facts, checks, rendering, the workspace page) and card-number masking."""
 import copy
-import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from test_docs_tool import Repo, docs_tool, run, v4_repo
+from paged import write_json
+from test_docs_tool import FACTS, STATE, PagedApp, Repo, docs_tool, run
 import docs_render
 
 DDL = """CREATE TABLE PRODUCT (PRODUCT_CODE VARCHAR2(10) PRIMARY KEY, STATUS CHAR(1), ZPK VARCHAR2(48));
@@ -105,73 +105,37 @@ class DataChecks(unittest.TestCase):
         self.assertEqual(self.problems(table), set())
 
 
-class FlowPick(unittest.TestCase):
-    def test_placeholders_and_sections_follow_the_pick(self):
-        repo, sha = v4_repo()
-        try:
-            state_file = repo.path / "docs/.docgen/apps/pay.json"
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-            state["flows"] += [{"id": "refund", "label": "POST /refund", "important": False},
-                               {"id": "list", "label": "GET /list", "important": False}]
-            state_file.write_text(json.dumps(state), encoding="utf-8")
-            run(repo.path, "assemble", "--repo", str(repo.path), "--app-state", str(state_file), code=0)
-            out = run(repo.path, "flow-pick", "--repo", str(repo.path), "--app-state", str(state_file), "--flows", "list,refund", code=0)[1]
-            self.assertEqual(out["levels"], {"full": 2, "short": 0, "list": 1})
-            self.assertIn("op:app-flow/create", out["removed_sections"], "a section of a flow no longer picked goes")
-            guide = (repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
-            self.assertNotIn('id="app-flow/create"', guide)
-            self.assertLess(guide.index('docgen:flow id="refund"'), guide.index('docgen:flow id="list"'), "index order")
-            self.assertLess(guide.index('docgen:flow id="list"'), guide.index('docgen:section id="data-flow"'), "inside app-flow")
-            flows = {f["id"]: f["level"] for f in json.loads(state_file.read_text(encoding="utf-8"))["flows"]}
-            self.assertEqual(flows, {"create": "list", "refund": "full", "list": "full"})
-        finally:
-            repo.cleanup()
-
-
-class DataSection(unittest.TestCase):
+class DataPages(PagedApp):
     def setUp(self):
-        self.repo, self.sha = v4_repo()
+        super().setUp()
         self.repo.write("db/schema.sql", DDL)
         self.repo.commit("ddl")
-        self.state = self.repo.path / "docs/.docgen/apps/pay.json"
-        run(self.repo.path, "assemble", "--repo", str(self.repo.path), "--app-state", str(self.state), code=0)
-        work = self.repo.path / "docs/.docgen/.work/data/pay"
-        work.mkdir(parents=True)
+        self.assemble()
+        work = self.repo.path / "docs/.docgen/.work"
         table = copy.deepcopy(PRODUCT)
         table["samples"][0]["NOTE"] = "kartu uji 4111111111111111"
-        (work / "data.json").write_text(json.dumps({"dialect": "oracle", "tables": [table]}), encoding="utf-8")
-        (work / "state.json").write_text(json.dumps({"files": ["db/schema.sql"]}), encoding="utf-8")
-        procedures = self.repo.path / "docs/.docgen/.work/procedures/pay"
-        procedures.mkdir(parents=True)
-        (procedures / "SYNC.sql").write_text("CREATE PROCEDURE SYNC …", encoding="utf-8")
+        write_json(work / "data/pay/data.json", {"dialect": "oracle", "tables": [table]})
+        write_json(work / "data/pay/state.json", {"files": ["db/schema.sql"]})
+        self.procedures = work / "procedures/pay"
+        self.procedures.mkdir(parents=True)
+        (self.procedures / "SYNC.sql").write_text("CREATE PROCEDURE SYNC …", encoding="utf-8")
+        self.tool("data-assemble", code=0)
 
-    def tearDown(self):
-        self.repo.cleanup()
-
-    def test_assemble_places_masks_and_renders(self):
-        run(self.repo.path, "data-assemble", "--repo", str(self.repo.path), "--app-state", str(self.state), code=0)
-        guide = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
-        self.assertLess(guide.index('id="data-guide"'), guide.index('docgen:section id="glossary"'), "before the glossary")
-        self.assertIn("### `PRODUCT` (master)", guide)
-        self.assertIn("UPDATE PRODUCT SET STATUS = 'I' WHERE PRODUCT_CODE = '<kode>';\nCOMMIT;", guide, "Oracle: COMMIT added by the renderer")
-        self.assertIn("`CHAR(1)` (asumsi)", guide)
-        self.assertIn("Kolom rahasia (`ZPK`)", guide)
-        facts = (self.repo.path / "docs/.docgen/facts/pay.json").read_text(encoding="utf-8")
+    def test_assemble_masks_card_numbers_and_makes_a_page_per_table(self):
+        facts = (self.repo.path / FACTS).read_text(encoding="utf-8")
         self.assertIn("411111******1111", facts)
         self.assertNotIn("4111111111111111", facts)
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["template_version"], 5)
-        self.assertFalse((self.repo.path / "docs/.docgen/.work/procedures/pay").exists(), "procedure sources are never kept")
-        result = run(self.repo.path, "validate", "--repo", str(self.repo.path), "--app-state", str(self.state))[1]
-        ours = [f for f in result["failures"] if f["rule"] in ("render-stale", "render-missing", "pan-unmasked")
-                or f["rule"].startswith("data-") or "data-guide" in f["message"]]
-        self.assertEqual(ours, [], "the fixture's other gaps aren't this test's business")
+        self.assertFalse(self.procedures.exists(), "procedure sources are never kept")
+        self.assertEqual(self.load(STATE)["sections"]["op:data-guide"]["files"], ["db/schema.sql"])
+        page = self.shown("user", "data-product")
+        self.assertIn("UPDATE PRODUCT SET STATUS = 'I' WHERE PRODUCT_CODE = '<kode>';\n\n-- 3.", page)
+        self.assertIn("`CHAR(1)` (asumsi)", page)
+        self.assertIn("Kolom rahasia (`ZPK`)", page)
+        self.assertEqual(self.validate()["failures"], [])
 
-    def test_validator_finds_an_unmasked_card_in_a_guide(self):
-        run(self.repo.path, "data-assemble", "--repo", str(self.repo.path), "--app-state", str(self.state), code=0)
-        guide = self.repo.path / "docs/pay/operator-guide.md"
-        guide.write_text(guide.read_text(encoding="utf-8") + "\nContoh kartu 5555555555554444.\n", encoding="utf-8")
-        result = run(self.repo.path, "validate", "--repo", str(self.repo.path), "--app-state", str(self.state))[1]
-        self.assertIn("pan-unmasked", {f["rule"] for f in result["failures"]})
+    def test_an_unmasked_card_stops_the_page(self):
+        self.edit("user", "create", "30 detik", "30 detik, contoh kartu 5555555555554444,")
+        self.assertIn("555555", next(f["message"] for f in self.validate()["failures"] if f["doc"] == "user/create"))
 
 
 class WorkspaceGuide(unittest.TestCase):

@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 """Checks what this computer needs for app-docs, by trying each program, and says how to install what is missing.
 
-    python3 setup_check.py            what every run needs
-    python3 setup_check.py drawio     also what `drawio` runs need
-    python3 setup_check.py archify    also what `archify` runs need
-    python3 setup_check.py install    install the code parser (tree-sitter) for the current user
-    python3 setup_check.py install archify
+    python3 setup_check.py            check
+    python3 setup_check.py install    install the code parser (tree-sitter) and archify for the current user
 
 `generate` and `update` run the same checks before they start any agent, so a missing program costs no tokens.
 """
@@ -18,22 +15,13 @@ import archify  # noqa: E402
 import code_index  # noqa: E402
 import host  # noqa: E402
 
-SAMPLE = ('<mxfile><diagram name="t"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
-          '<mxCell id="2" value="ok" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>'
-          '</root></mxGraphModel></diagram></mxfile>')
-ARCHIFY_SAMPLE = {"type": "sequence", "title": "Check", "participants": [{"id": "a"}, {"id": "b"}], "steps": [{"from": "a", "to": "b", "label": "ok"}]}
 PARSER_PACKAGES = ["tree-sitter>=0.23,<1", "tree-sitter-go>=0.23,<1", "tree-sitter-java>=0.23,<1"]
 FIX = {
     "code parser": "run in a terminal: `%s`" % host.terminal_command(Path(__file__).resolve(), "install"),
     "git": "`brew install git` (macOS), `sudo apt install git` (WSL, Ubuntu), `winget install Git.Git` (Windows)",
     "Python": "install Python 3.8 or later: python.org, or `winget install Python.Python.3.13` (Windows)",
-    "Graphviz": "`brew install graphviz` (macOS), `sudo apt install graphviz` (WSL, Ubuntu), `winget install Graphviz.Graphviz` (Windows)",
-    "draw.io": "`brew install --cask drawio` (macOS), `winget install JGraph.Draw` (Windows; WSL uses the Windows one)",
-    "draw.io skill": "`npx skills add Agents365-ai/drawio-skill -g`",
     "Node.js": "install version 18 or later: `brew install node` (macOS), `sudo pacman -S nodejs` (Arch), `winget install OpenJS.NodeJS` (Windows)",
-    "archify": "run in a terminal: `%s`" % host.terminal_command(Path(__file__).resolve(), "install", "archify"),
-    "archify drawing": "archify checks each diagram in a browser. Install Chrome or Chromium where this script runs (`sudo pacman -S chromium` on Arch), "
-                       "or set ARCHIFY_CHROME to its path",
+    "archify": "run in a terminal: `%s`" % host.terminal_command(Path(__file__).resolve(), "install"),
 }
 
 
@@ -67,39 +55,20 @@ def install_parser():
     return code
 
 
-def drawio_problems(skill):
-    """The same for `drawio` runs. `skill` is the folder of the draw.io skill, or None when it isn't installed."""
-    found = [] if skill else [("draw.io skill", "not found")]
-    dot = host.find_dot()
-    if not dot:
-        found.append(("Graphviz", "not found"))
-    elif not _works([dot, "-Tjson"], input="digraph { a -> b }"):
-        found.append(("Graphviz", "%s doesn't draw a graph" % dot))
-    drawio = host.find_drawio()
-    if not drawio:
-        found.append(("draw.io", "not found"))
-    else:
-        with tempfile.TemporaryDirectory() as folder:       # installed isn't enough: it can fail without a display
-            source = Path(folder) / "check.drawio"
-            host.write_text(source, SAMPLE)
-            error = host.export_diagram(drawio, source, Path(folder) / "check.svg", "svg")
-        if error:
-            found.append(("draw.io", "%s can't export a diagram: %s" % (drawio, error)))
-    return found
-
-
 def archify_problems():
-    """The same for `archify` runs."""
+    """The same for archify, which writes the guide pages."""
     node = host.shutil.which("node")
     version = host.run([node, "--version"], timeout=30).stdout.strip() if node else ""
     if not node or int(version.lstrip("v").split(".")[0] or 0) < 18:
         return [("Node.js", "this is %s" % version if version else "not found")]
     with tempfile.TemporaryDirectory() as folder:
+        draft = Path(folder) / "check.archify.md"
+        host.write_text(draft, "# Check {#check}\n\nIt works.\n\n## Does it work? {#works}\n\nYes.\n")
         try:
-            wrong = archify.draw(["check"], {"check": ARCHIFY_SAMPLE}, folder, folder)["check"]["problems"]
+            wrong = archify.build_page(draft, Path(folder) / "check.html", ask_buttons=False)
         except archify.ArchifyMissing as error:
             return [("archify", str(error))]
-    return [("archify drawing", "; ".join(wrong))] if wrong else []
+    return [("archify", "it can't write a page: %s" % "; ".join(wrong))] if wrong else []
 
 
 def install_archify():
@@ -126,19 +95,12 @@ def _works(command, **options):
 
 def main():
     host.print_utf8()
-    if sys.argv[1:] not in ([], ["drawio"], ["archify"], ["install"], ["install", "archify"]):
+    if sys.argv[1:] not in ([], ["install"]):
         sys.exit(__doc__)
-    if sys.argv[1:] == ["install"] and install_parser() or sys.argv[1:] == ["install", "archify"] and install_archify():
+    if sys.argv[1:] == ["install"] and (install_parser() or install_archify()):
         sys.exit(1)
     import pipeline     # here, because pipeline imports this module
-    names, found = ["Python", "git", "code parser"], base_problems() + parser_problems()
-    if sys.argv[1:] == ["drawio"]:
-        names += ["draw.io skill", "Graphviz", "draw.io"]
-        found += drawio_problems(pipeline.find_skill(Path.cwd(), "*drawio*"))
-    if "archify" in sys.argv[1:]:
-        wrong = archify_problems()
-        names += [wrong[0][0]] if wrong else ["Node.js", "archify", "archify drawing"]
-        found += wrong
+    names, found = ["Python", "git", "code parser", "Node.js", "archify"], base_problems() + parser_problems() + archify_problems()
     for name in names:
         print("%-14s %s" % (name, "PROBLEM" if name in dict(found) else "ok"))
     if not pipeline.find_skill(Path.cwd(), "humanizer-indonesia"):

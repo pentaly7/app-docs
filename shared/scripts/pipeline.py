@@ -12,8 +12,8 @@ disk, and resuming after an interruption. Each command prints one JSON action:
   next     the next action without reporting anything (after a restart, or when unsure)
 
 Actions: ask, classify, agents (launch these tasks), wait (agents still running), stop, done (with the report).
-Questions come at the start (once per run) and, mid-run, from steps that need the dev: which flows get a full
-section, chunking, the review after each chunk, the data tables, and the agents' own questions.
+Questions come at the start (once per run) and, mid-run, from steps that need the dev: which flows get a page
+of their own, chunking, the review after each chunk, the data tables, and the agents' own questions.
 """
 import argparse
 import datetime
@@ -29,10 +29,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import code_index  # noqa: E402
+import convert  # noqa: E402
 import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import flow_levels  # noqa: E402
 import host  # noqa: E402
+import page_files  # noqa: E402
 import restart  # noqa: E402
 import review_rules  # noqa: E402
 import setup_check  # noqa: E402
@@ -43,14 +45,14 @@ PARALLEL = 3          # agents at once: more only reaches a usage limit sooner, 
 RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
-# Steps of each job. "app" and "flows" are agent steps; "data", "review", "fix", "check", "recheck", "devfix" and "humanize"
-# have an agent part; "pick" and "devreview" ask the dev; "assemble" and "finish" are script only. In a job with chunks,
-# "flows" (or "data") to "devfix" runs once per chunk (pipeline §5). A `fresh` job with `restart` replaces old docs.
+# Steps of each job. "app" and "flows" are agent steps; "data", "review", "fix", "check", "recheck", "devfix", "humanize"
+# and "finish" have an agent part; "pick" and "devreview" ask the dev; "assemble" is script only. In a job with chunks,
+# "flows" (or "data") to "devfix" runs once per chunk (pipeline §5). A `fresh` job with `restart` replaces old docs, and an
+# `update` job with `convert` writes pages from Markdown guides.
 FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
     "fresh": FLOW_JOB,
     "update": ["check"] + FLOW_JOB,
-    "data": ["data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"],
 }
 APP_MODE = {"fresh": "app", "update": "update"}
 DATA_CHUNK = "data"   # the chunk that writes the data guide; always a job's last
@@ -261,31 +263,22 @@ def find_skill(repo, name):
     return None
 
 
-def environment(repos, drawing_program, unattended):
-    """Diagram mode and outside skills, once per run. Stops when the code parser is missing, or when the drawing
-    program that was asked for ("drawio", "archify" or None) can't work here."""
-    env = {"diagram_mode": "mermaid", "drawio_skill": None, "humanizer_skill": None, "notes": []}
+def environment(repos, unattended):
+    """What this computer has for a run, checked once. Stops when a program is missing that the run can't do without."""
+    env = {"humanizer_skill": None, "notes": []}
     humanizer = find_skill(repos[0], "humanizer-indonesia")
     env["humanizer_skill"] = str(humanizer) if humanizer else None
     if not humanizer:
         env["notes"].append("humanizer-indonesia not installed: using the plugin's fallback rules. Install: "
                             "`git clone https://github.com/adhiprib/humanizer-indonesia ~/.claude/skills/humanizer-indonesia`")
+    found = setup_check.archify_problems()
+    if found:
+        raise Stop("Nothing was started. archify writes the pages of the guides.\n%s" % setup_check.explain(found))
     found = setup_check.parser_problems() if any(code_index.has_code(r) for r in repos) else []
     if found and not unattended:
         raise Stop("Nothing was started. The code index, which saves the agents most of their searching, needs a parser.\n%s" % setup_check.explain(found))
     if found:
         env["notes"].append("no code index, so the agents searched the code themselves:\n%s" % setup_check.explain(found))
-    if drawing_program:
-        name = {"drawio": "draw.io", "archify": "archify"}[drawing_program]
-        skill = find_skill(repos[0], "*drawio*") if drawing_program == "drawio" else None
-        found = setup_check.drawio_problems(skill) if drawing_program == "drawio" else setup_check.archify_problems()
-        if not found:
-            env.update(diagram_mode=drawing_program, drawio_skill=str(skill) if skill else None)
-        elif unattended:
-            env["notes"].append("%s isn't ready on this computer, so the diagrams are Mermaid:\n%s" % (name, setup_check.explain(found)))
-        else:
-            raise Stop("%s isn't ready on this computer. Nothing was started.\n%s\n"
-                       "Install these and run again, or run without `%s` to get Mermaid diagrams." % (name, setup_check.explain(found), drawing_program))
     return env
 
 
@@ -296,7 +289,7 @@ def preflight(repo, run):
     meta.pop("_code", None)
     info["meta"] = meta
     if meta.get("windows_drive"):
-        info["notes"].append("on a Windows drive under WSL: git and layout run several times slower, and line-ending noise can show every file as changed. Clone it into the Linux home folder.")
+        info["notes"].append("on a Windows drive under WSL: git runs several times slower, and line-ending noise can show every file as changed. Clone it into the Linux home folder.")
     if meta.get("web_url") is None:
         info["notes"].append("no `origin` remote: code references stay plain text, without GitLab links")
     elif meta.get("head_pushed") is False:
@@ -305,16 +298,16 @@ def preflight(repo, run):
         ensure_ignore(repo)
         migrated = tool(repo, "migrate")
         counts = {k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in migrated.items()
-                  if k in ("titles", "subtitles", "links", "page_keys", "dev_pages_dropped", "specs") and v}
+                  if k in ("page_keys", "dev_pages_dropped") and v}
         if counts:
             info["notes"].append("migrate: %s" % ", ".join("%s %s" % (v, k) for k, v in counts.items()))
         if (Path(repo) / dt.DOCS_DIR / ".docgen" / "bin").exists() or (Path(repo) / dt.DOCS_DIR / ".docgen" / "gitlab-ci.app-docs.yml").exists():
             info["notes"].append("docs/.docgen/bin/ and docs/.docgen/gitlab-ci.app-docs.yml (the removed CI check) can be deleted, with their `include:` line")
-        for name, key in (("humanizer-indonesia", "humanizer_skill"), ("drawio", "drawio_skill")):
+        for name, key in (("humanizer-indonesia", "humanizer_skill"),):
             if run["env"].get(key):
                 pin = tool(repo, "skill-pin", "--name", name, "--dir", run["env"][key])
                 if pin.get("changed"):
-                    info["notes"].append("%s changed since the last run (`%s` → `%s`): sections written in this run may read or look different from older ones. Nothing else is redone."
+                    info["notes"].append("%s changed since the last run (`%s` → `%s`): sections written in this run may read different from older ones. Nothing else is redone."
                                          % (name, (pin.get("previous") or {}).get("commit"), pin["pin"].get("commit")))
     return info
 
@@ -361,11 +354,6 @@ def plan_repo(repo, run):
     for item in run.get("classified", {}).get(key, []):
         state["apps"].setdefault(item["id"], {"root": item["path"], "kind": item.get("kind"), "stage": "pending",
                                               "fsm": bool(run["options"].get("fsm"))})
-    apps_now = len(state["apps"])
-    if apps_now > 10 and not state.get("split_all"):
-        state["split_all"] = True
-        if any(a.get("stage") == "done" for a in state["apps"].values()):
-            info["split_flip"] = True
     if run["options"].get("fsm"):
         for app in state["apps"].values():
             if not app.get("fsm"):
@@ -379,6 +367,7 @@ def plan_repo(repo, run):
             dt.save_json(state_path(repo), state)
             return
     info["restart"] = restart_plan(repo, run, state)
+    info["convert"] = convert_plan(repo, run, state)
     for app_id, app in sorted(state["apps"].items()):
         if app_id in legacy:
             app.update(stage="pending" if not app_file(repo, app_id).exists() else "done", jobs=[], legacy=True)
@@ -397,17 +386,18 @@ def plan_repo(repo, run):
             jobs = [_job("fresh")]
         elif app.get("legacy") or app_id in info.get("restart", {}).get("apps", {}) and answers.get("restart") == "now":
             jobs = [_job("fresh", restart=True)]
-        elif info.get("split_flip") and answers.get("split") == "restart-split":
-            jobs = [_job("fresh", restart=True, split="forced")]
         elif template_of(repo, app_id, state) < dt.OLDEST_TEMPLATE:
             info["notes"].append("%s: its docs are from a version that can't be updated any more. Start again with `/app-docs:generate restart %s`" % (app_id, app_id))
         else:
-            app_drift = drift.get("apps", {}).get(app_id, {})
-            stale = sorted(app_drift.get("stale_sections", {}))
-            if stale or app.get("fsm_new") or pick_waits(repo, app, app_id):
+            stale = sorted(drift.get("apps", {}).get(app_id, {}).get("stale_sections", {}))
+            app_state = dt.load_json(app_file(repo, app_id))
+            if app_id in info["convert"]:
+                if answers.get("convert") == "now":
+                    jobs.append(_job("update", stale=stale, convert=True, fsm_new=bool(app.get("fsm_new"))))
+                elif answers.get("convert"):
+                    info["notes"].append("%s: its guides are still Markdown files, which this version doesn't update. Run again to convert them to pages" % app_id)
+            elif stale or app.get("fsm_new") or pick_waits(repo, app, app_id) or dt.missing_sections(repo, app_state):
                 jobs.append(_job("update", stale=stale, fsm_new=bool(app.get("fsm_new"))))
-            if template_of(repo, app_id, state) < dt.SECTIONS_SINCE[dt.DATA_SECTION]:
-                jobs.append(_job("data"))                   # a section that these docs don't have yet
         if jobs:
             app["jobs"] = jobs
         else:
@@ -438,6 +428,20 @@ def restart_plan(repo, run, state):
     return {"asked": bool(wanted), "apps": {a: dt.COST["fresh_app"] + dt.COST["data_app"] + dt.flows_cost(flows[a]) for a in chosen}}
 
 
+def convert_plan(repo, run, state):
+    """{app id: estimated tokens}: the finished apps whose guides are still Markdown files."""
+    out = {}
+    for app_id, app in state["apps"].items():
+        if app.get("stage") != "done" or app.get("job") or not app_file(repo, app_id).exists() or template_of(repo, app_id, state) < dt.OLDEST_TEMPLATE:
+            continue
+        app_state = dt.load_json(app_file(repo, app_id))
+        if convert.waits(app_state):
+            missing = set(dt.missing_sections(repo, dict(app_state, template_version=dt.TEMPLATE_VERSION)))
+            flows = [f for f in app_state.get("flows", []) if "app-flow/%s" % f["id"] in missing]
+            out[app_id] = dt.flows_cost(flows) + dt.COST["fresh_app"] * (page_files.START_PAGE in missing)
+    return out
+
+
 def ensure_ignore(repo):
     ignore = Path(repo) / dt.DOCS_DIR / ".docgen" / ".gitignore"
     current = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
@@ -463,10 +467,12 @@ def questions(run):
                        "; ".join("%s: %s" % (i["name"], ", ".join(i["restart"]["apps"])) for i in restarts), sum(t for i in restarts for t in i["restart"]["apps"].values()) // 1000),
                     "options": [{"value": "now", "label": "Start again"}, {"value": "not-now", "label": "Not now", "description": "Their docs stay as they are"}],
                     "unattended": "now" if asked else "not-now"})
-    flips = [i["name"] for i in run["repos"].values() if i.get("split_flip")]
-    if flips and "split" not in run["answers"]:
-        out.append({"id": "split", "header": "Split", "question": "%s now has more than 10 apps, so every app's docs should be split into one file per section. That writes every documented app again from zero (page addresses, hand-written text, answers and flow choices are kept). Do it now?" % ", ".join(flips),
-                    "options": [{"value": "restart-split", "label": "Split them"}, {"value": "not-now", "label": "Not now"}],
+    waiting = [i for i in run["repos"].values() if set(i.get("convert", {})) - set(i.get("restart", {}).get("apps", {}))]
+    if waiting and "convert" not in run["answers"]:
+        out.append({"id": "convert", "header": "Convert", "question": "The guides of these apps are Markdown files: %s. This version writes HTML pages and doesn't update Markdown any more. "
+                    "Write the pages now, from the old text and the code (at most about %dk tokens)? Pages that already exist are kept, and the Markdown files and Docmost pages stay as they are."
+                    % ("; ".join("%s: %s" % (i["name"], ", ".join(i["convert"])) for i in waiting), sum(t for i in waiting for t in i["convert"].values()) // 1000),
+                    "options": [{"value": "now", "label": "Convert"}, {"value": "not-now", "label": "Not now", "description": "Their docs stay as they are"}],
                     "unattended": "not-now"})
     legacy = ["%s/%s" % (i["name"], a) for i in run["repos"].values() for a in i.get("legacy", [])]
     if legacy and "legacy" not in run["answers"]:
@@ -562,8 +568,6 @@ def start_next_job(repo, app_id, state=None):
     app.update(job=job, step=STEPS[job["name"]][0], stage="working", stage_at=now(), job_started=now(), flows_done=[])
     for key in ("stage_error", "flows_todo", "chunks", "chunk", "chunked", "fix_round"):
         app.pop(key, None)
-    if job["name"] == "data":
-        app.update(chunks=[{"name": DATA_CHUNK}], chunk=0)
     if not app["jobs"]:
         app.pop("jobs")
     dt.save_json(state_path(repo), state)
@@ -584,61 +588,27 @@ def set_app(repo, app_id, **fields):
 
 # ---------------------------------------------------------------- agent prompts
 
-def reading_list(agent, run, fsm, short_only=False):
-    """The reference files a writing agent reads: only what it needs. `short_only`: a flow agent
-    without a full flow draws nothing."""
-    mermaid = run["env"]["diagram_mode"] == "mermaid"
-    diagram_rules = ["diagrams-style.md"] if mermaid else ["diagrams-spec.md", "spec-examples/ (the closest example only)"]
+def reading_list(agent, fsm=False, short_only=False):
+    """The reference files a writing agent reads: only what it needs. `short_only`: a flow agent without a full flow."""
     if agent == "app-documenter":
-        return ["conventions.md", "state-schema.md", "facts-schema.md", "dev-guide-template.md", "operator-guide-template.md",
-                    "diagrams.md", "diagrams-app.md"] + diagram_rules[:1] + (["state-machines.md"] if fsm else [])
+        return ["conventions.md", "state-schema.md", "facts-schema.md", "page-guide.md §1, §2, §5, §7, §8, §9", "page-examples/dev/index.archify.md",
+                "page-examples/user/index.archify.md"] + (["state-machines.md"] if fsm else [])
     if short_only:
-        return ["conventions.md §3–7, §12", "flow-template.md (Short sections, Similar flows)", "facts-schema.md (Rules, flow_details, logs)"]
-    return ["conventions.md §3–7, §12", "flow-template.md", "facts-schema.md (Rules, flow_details, logs)", "diagrams.md", "diagrams-flow.md"] + diagram_rules
+        return ["page-guide.md §6–8", "page-examples/dev/other-flows.archify.md", "page-examples/user/other-flows.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
+    return ["page-guide.md", "page-examples/dev/inquiry.archify.md", "page-examples/user/inquiry.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
 
 
 def header(repo, run):
     meta = dict(run["repos"][str(repo)]["meta"])
     for k in ("dirty_files", "windows_drive"):
         meta.pop(k, None)
-    mode = run["env"]["diagram_mode"]
-    lines = locations(repo) + ["Meta: %s" % json.dumps(meta, ensure_ascii=False),
-                               "Diagram mode: %s   Draw.io skill: %s" % (mode, run["env"].get("drawio_skill") or "none")]
-    if mode != "mermaid":
-        lines.append("Diagram command: %s" % host.bash_command(TOOL, "diagrams", "--repo", Path(repo), "--mode", mode))
-    return "\n".join(lines)
-
-
-def gitlab_doc_url(repo, path):
-    base = run_meta_cache.get(str(repo)) or dt.web_url(repo)
-    run_meta_cache[str(repo)] = base
-    return "%s/-/blob/HEAD/%s" % (base, path) if base else None
-
-
-run_meta_cache = {}
+    return "\n".join(locations(repo) + ["Meta: %s" % json.dumps(meta, ensure_ascii=False)])
 
 
 def other_apps(repo, app_id, run):
-    """Cross-app link targets (conventions §12): same repo as relative paths, other repos as GitLab links."""
-    lines = []
-    for key in run["order"]:
-        state = load_state(key) or {"apps": {}}
-        for other, entry in sorted(state["apps"].items()):
-            if key == str(repo) and other == app_id:
-                continue
-            path = app_file(key, other)
-            docs = dt.load_json(path).get("docs", {}) if path.exists() else {}
-            planned = entry.get("stage") == "done" or entry.get("job") or entry.get("jobs")
-            if not docs and planned:
-                docs = {"dev": "docs/%s/dev-guide.md" % other, "operator": "docs/%s/operator-guide.md" % other}
-            if not docs:
-                lines.append("- %s%s: not documented yet" % ("" if key == str(repo) else Path(key).name + "/", other))
-            elif key == str(repo):
-                lines.append("- %s (this repo): Dev Guide `%s` · User Guide `%s`" % (other, docs["dev"], docs["operator"]))
-            else:
-                dev, op = gitlab_doc_url(key, docs["dev"]), gitlab_doc_url(key, docs["operator"])
-                lines.append("- %s/%s (another repo): Dev Guide %s · User Guide %s" % (Path(key).name, other, dev or "(no GitLab remote)", op or "(no GitLab remote)"))
-    return "\n".join(lines) or "none"
+    """The names of the other documented apps, for text about calls between them."""
+    return ", ".join("%s%s" % ("" if key == str(repo) else Path(key).name + "/", other) for key in run["order"]
+                     for other in sorted((load_state(key) or {"apps": {}})["apps"]) if (key, other) != (str(repo), app_id)) or "none"
 
 
 def app_prompt(repo, app_id, job, run):
@@ -646,14 +616,12 @@ def app_prompt(repo, app_id, job, run):
     app = state["apps"][app_id]
     mode = APP_MODE[job["name"]]
     fsm = bool(app.get("fsm"))
-    split = "forced (repo has >10 apps)" if state.get("split_all") or job.get("split") else "decide by conventions §10"
     lines = [header(repo, run),
              "Mode: %s" % mode,
              "App: id=%s root=%s kind=%s" % (app_id, app.get("root"), app.get("kind") or "guess"),
              "FSM: %s" % ("on" if fsm else "off"),
-             "Split: %s" % split,
-             "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("app-documenter", run, fsm)),
-             "Other apps (cross-app links, conventions §12):\n%s" % other_apps(repo, app_id, run)]
+             "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("app-documenter", fsm)),
+             "Other apps (conventions §12): %s" % other_apps(repo, app_id, run)]
     if mode == "update":
         drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
         drift.pop("to_check", None)
@@ -662,6 +630,9 @@ def app_prompt(repo, app_id, job, run):
         lines.append("Drift: %s" % json.dumps(drift, ensure_ascii=False))
         lines += changes_line(repo, app_id, job)
         lines.append("FSM newly enabled: %s" % ("yes" if job.get("fsm_new") else "no"))
+        app_state = dt.load_json(app_file(repo, app_id))
+        if page_files.START_PAGE in dt.missing_sections(repo, app_state):
+            lines.append("Start page: missing. Write it. Old guides in Markdown: %s" % (", ".join(app_state.get("markdown", {}).values()) or "none"))
     earlier = restart.earlier_flows(repo, app_id)
     if earlier:
         lines.append("Earlier flow ids (docs written before; give a flow with the same label the same id, everything else is new): %s" % json.dumps(earlier, ensure_ascii=False))
@@ -710,7 +681,7 @@ def flow_prompt(repo, made, run, fsm):
     questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
     return "\n".join([header(repo, run), "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
                       "Questions for the dev: %s" % questions.as_posix(),
-                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("flow-documenter", run, fsm, made["short_only"]))]
+                      "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("page-writer", fsm, made["short_only"]))]
                      + changes_line(repo, Path(brief).parent.name, load_state(repo)["apps"][Path(brief).parent.name]["job"]))
 
 
@@ -719,15 +690,12 @@ def review_prompt(repo, app_id, keys, out, doubts=None):
     app_state = dt.load_json(app_file(repo, app_id))
     plan = in_work(repo, "review", app_id, "%s-plan.json" % Path(out).stem)
     dt.save_json(plan, {"sections": dt.review_sections(repo, app_state, keys)})
-    full = any(flow_levels.level(f) == "full" for f in app_state.get("flows", []) if "dev:app-flow/%s" % f["id"] in keys)
     data = review_rules.DATA_KEY in keys
-    reading = ["review.md", "conventions.md §1, §5–9%s" % (", §13" if data else "")]
-    reading += (["diagrams.md §7", "diagrams-flow.md"] if full else []) + (["facts-schema.md (data)"] if data else [])
-    reading += ["state-machines.md"] if any(":state-machine" in k for k in keys) else []
+    reading = ["review.md", "conventions.md §1, §7–9%s" % (", §13" if data else ""), "page-guide.md §2–8"] + (["facts-schema.md (data)"] if data else [])
     lines = locations(repo) + [
         "Mode: review", "App state: %s" % rel(repo, app_file(repo, app_id)), "Facts: docs/.docgen/facts/%s.json" % app_id,
         "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading),
-        "Sections to review, each with its place, its code and its diagram specs: %s" % rel(repo, plan)]
+        "Sections to review, each with its place and its code: %s" % rel(repo, plan)]
     if doubts:
         lines.append("Suspected errors in these sections, from a quicker reviewer (check each; report the ones that hold as your own findings): %s" % rel(repo, doubts))
     return "\n".join(lines + ["Write findings to: %s" % rel(repo, out)])
@@ -739,11 +707,11 @@ def recheck_prompt(repo, app_id, errors, out):
         "Errors to check: %s" % rel(repo, errors), "Write results to: %s" % rel(repo, out)])
 
 
-def fixer_prompt(repo, app_id, findings=None):
-    """`findings`: the file to apply; without it, the dev's review."""
-    source = "Findings: %s" % rel(repo, findings) if findings else "Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix()
-    return "\n".join(locations(repo) + [
-                      "App state: %s" % rel(repo, app_file(repo, app_id)), source])
+def fixer_prompt(repo, app_id, findings=None, problems=None):
+    """`findings`: the review file to apply; `problems`: what stops the build of the pages. Without both: the dev's review."""
+    source = ("Findings: %s" % rel(repo, findings) if findings else "Build problems: %s" % rel(repo, problems) if problems else
+              "Dev review: %s" % (WORK / ("devreview-%s.json" % app_id)).as_posix())
+    return "\n".join(locations(repo) + ["App: %s" % app_id, "App state: %s" % rel(repo, app_file(repo, app_id)), source])
 
 
 def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
@@ -755,7 +723,7 @@ def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
              "App state: %s" % rel(repo, app_file(repo, app_id)), answers_line(repo, app_id),
              "Reading list (under the Shared folder's references/; nothing else from there): %s" % (
                  "conventions.md §7, §13; facts-schema.md (data)" if mode == "tables" else
-                 "conventions.md §7, §13; facts-schema.md (Rules, data); operator-guide-template.md (Data guide)"),
+                 "conventions.md §7, §13; facts-schema.md (Rules, data); voice-operator-docs.md"),
              "Questions for the dev: %s" % (WORK / "questions" / app_id / ("data-%s.json" % mode)).as_posix()]
     if mode == "tables":
         lines.append(index_line(repo, app_id, app.get("root")))
@@ -899,28 +867,36 @@ def fail_app(run, repo, app_id, why):
     r["error"] = "%s (at %s)" % (why, load_state(repo)["apps"][app_id].get("step"))
 
 
+def app_job(repo, app_id):
+    return load_state(repo)["apps"][app_id].get("job")
+
+
 def ensure_job_start(run, repo, app_id):
     """Once per job: the keep-block snapshot (once per run) and the section snapshot for the scope."""
     marker = "%s::%s" % (repo, app_id)
-    if marker not in run.setdefault("kept", []) and app_file(repo, app_id).exists() and not restart.in_progress(repo, app_id):
+    if marker not in run.setdefault("kept", []) and app_file(repo, app_id).exists() and not restart.in_progress(repo, app_id) and not (app_job(repo, app_id) or {}).get("convert"):
         tool(repo, "keep-snapshot", "--app-state", rel(repo, app_file(repo, app_id)), "--out", str(in_work(repo, "keep-%s.json" % app_id)))
         run["kept"].append(marker)
     before = in_work(repo, "sections-before-%s.json" % app_id)
     if not before.exists() or dt.load_json(before).get("job") != job_seq(repo, app_id):
         known = app_file(repo, app_id).exists()
-        levels = {f["id"]: flow_levels.level(f) for f in dt.load_json(app_file(repo, app_id)).get("flows", [])} if known else {}
-        dt.save_json(before, {"job": job_seq(repo, app_id), "sections": app_snapshot(repo, app_id) if known else {}, "levels": levels})
+        app_state = dt.load_json(app_file(repo, app_id)) if known else {}
+        dt.save_json(before, {"job": job_seq(repo, app_id), "sections": app_snapshot(repo, app_id) if known else {},
+                              "levels": {f["id"]: flow_levels.level(f) for f in app_state.get("flows", [])}, "markdown": app_state.get("markdown")})
 
 
-def restore_levels(repo, app_id):
-    """The scripts own `level`: undo what the app agent did to it, or a dropped level would rewrite its section."""
-    levels = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id)).get("levels", {})
+def restore_script_part(repo, app_id):
+    """The scripts own `level` and `markdown`: undo what the app agent did to them, or a dropped level would rewrite its page."""
+    before = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id))
     app_state = dt.load_json(app_file(repo, app_id))
     for flow in app_state.get("flows", []):
         flow.pop("important", None)
         flow.pop("level", None)
-        if flow["id"] in levels:
-            flow["level"] = levels[flow["id"]]
+        if flow["id"] in before.get("levels", {}):
+            flow["level"] = before["levels"][flow["id"]]
+    app_state.pop("markdown", None)
+    if before.get("markdown"):
+        app_state["markdown"] = before["markdown"]
     dt.save_json(app_file(repo, app_id), app_state)
 
 
@@ -979,6 +955,11 @@ def step_check(run, repo, app_id, job):
     """Before an update rewrites anything: a small agent reads the changed lines of the sections that the script can't
     decide, and says which ones are still right. Those stay as they are, also in later runs. Then only the steps that the
     rest needs: no app agent when only flow sections changed, nothing at all when no section did."""
+    if job.get("convert") and convert.waits(dt.load_json(app_file(repo, app_id))):
+        app_state = dt.load_json(app_file(repo, app_id))
+        blocks = convert.to_pages(repo, app_state)
+        dt.save_json(in_work(repo, "keep-%s.json" % app_id), blocks)        # first: a run that is cut off here converts again
+        dt.save_json(app_file(repo, app_id), app_state)
     ensure_job_start(run, repo, app_id)
     plan, out = check_file(repo, app_id, "plan"), check_file(repo, app_id, "results")
     tasks = step_tasks(run, repo, app_id, "check")
@@ -988,8 +969,10 @@ def step_check(run, repo, app_id, job):
         for path in (plan, out):
             path.unlink(missing_ok=True)
         drift = tool(repo, "drift").get("apps", {}).get(app_id, {})
-        to_check = drift.get("to_check") or {}
-        job["stale"] = sorted(k for k in drift.get("stale_sections", {}) if k.split(":", 1)[1] not in to_check)
+        missing = dt.missing_sections(repo, dt.load_json(app_file(repo, app_id)))
+        to_check = {sid: found for sid, found in (drift.get("to_check") or {}).items() if sid not in missing}
+        job["stale"] = sorted({k for k in drift.get("stale_sections", {}) if k.split(":", 1)[1] not in to_check}
+                              | {"%s:%s" % (kind, sid) for sid in missing for kind in ("dev", "op")})
         set_app(repo, app_id, job=job)
         if to_check:
             app_state = dt.load_json(app_file(repo, app_id))
@@ -1000,7 +983,7 @@ def step_check(run, repo, app_id, job):
                 for change in found:
                     if change not in changes:
                         changes.append(change)
-                place = dt.section_place(docs["dev"], sid)[0] or dt.section_place(docs["op"], sid)[0]
+                place = dt.section_place(docs["dev"], sid) or dt.section_place(docs["op"], sid)
                 sections.append(dict(place or {}, section=sid, changes=["C%d" % (changes.index(c) + 1) for c in found],
                                      **({"entry": entries[sid][0]} if entries.get(sid) else {})))
             dt.save_json(plan, {"changes": [dict(c, id="C%d" % n) for n, c in enumerate(changes, 1)], "sections": sections})
@@ -1041,7 +1024,7 @@ def apply_check(run, repo, app_id, job, plan, results):
             for path in {paths[c] for c in section["changes"]} - working:
                 if path in known.get(key, {}).get("files", []):
                     known[key].setdefault("checked", {})[path] = dt.blob_at(repo, "HEAD", path)
-    job["stale"] = sorted(k for k in known if k.split(":", 1)[1] in stale and known[k].get("status") != "removed")
+    job["stale"] = sorted({k for k in known if k.split(":", 1)[1] in stale and known[k].get("status") != "removed"} | {k for k in job["stale"] if k not in known})
     dt.pin_entries(repo, app_state, working)
     dt.pin_entries(repo, app_state, working, move=[s.split("/", 1)[1] for s in stale if s.startswith("app-flow/")])
     dt.save_json(app_file(repo, app_id), app_state)
@@ -1055,6 +1038,7 @@ def step_app(run, repo, app_id, job):
         dt.save_json(in_work(repo, "keep-%s.json" % app_id), restart.set_aside(repo, app_id))
     ensure_job_start(run, repo, app_id)
     if not tasks:
+        move_references(repo, app_id, job, lambda sid: not sid.startswith("app-flow/"))
         add_task(run, repo, app_id, "app-documenter", app_prompt(repo, app_id, job, run), "app", job_seq=task_seq(repo, app_id),
                  description="%s: %s (%s)" % (app_id, "document app" if job["name"] == "fresh" else job["name"], Path(repo).name))
         return "wait"
@@ -1071,23 +1055,31 @@ def step_app(run, repo, app_id, job):
     return "next"
 
 
+def move_references(repo, app_id, job, wanted):
+    """Before an agent writes the stale sections that `wanted` chooses: bring their code references up to date."""
+    sids = {k.split(":", 1)[1] for k in job.get("stale", [])}
+    if any(map(wanted, sids)):
+        app_state = dt.load_json(app_file(repo, app_id))
+        dt.move_references(repo, app_state, sorted(filter(wanted, sids)))
+        dt.save_json(app_file(repo, app_id), app_state)
+
+
 def settle_app(run, repo, app_id, job):
     """After the app agent: give the flows their levels back, fill in what needs no judgement, bring back what a
     restart kept, and record the sections that the agent wrote or checked."""
-    restore_levels(repo, app_id)
+    restore_script_part(repo, app_id)
     app_state, state = dt.load_json(app_file(repo, app_id)), load_state(repo)
     app = state["apps"][app_id]
-    dt.complete_app_state(repo, app_state, app_id, app, dt.TEMPLATE_VERSION if job["name"] == "fresh" else None)
+    app_state.update(app_id=app_id, root=app.get("root", "."), kind=app.get("kind"), fsm=bool(app.get("fsm")), template_version=dt.TEMPLATE_VERSION)
     if job.get("restart"):
         dt.save_json(in_work(repo, "keep-%s.json" % app_id), restart.bring_back(repo, app_id, app_state, app.get("flow_pick")))
         dt.save_json(state_path(repo), state)
     before = dt.load_json(Path(repo) / WORK / ("sections-before-%s.json" % app_id))["sections"]
     dt.save_json(app_file(repo, app_id), app_state)
-    written = {k for k, text in app_snapshot(repo, app_id).items() if before.get(k) != text} | set(job.get("stale", []))
+    written = {k for k, text in app_snapshot(repo, app_id).items() if before.get(k) != text} | set(job.get("stale", [])) | ({"dev:app-flow"} if job["name"] == "fresh" else set())
     dt.record_sections(repo, app_state, {k for k in written if not k.split(":", 1)[1].startswith("app-flow/") and k != review_rules.DATA_KEY})
     dt.save_json(app_file(repo, app_id), app_state)
     keep_restore(run, repo, app_id)
-    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
 
 
 def verify_app(repo, app_id):
@@ -1096,10 +1088,9 @@ def verify_app(repo, app_id):
         app_state = dt.load_json(path)
     except (OSError, ValueError):
         return "app-documenter finished without a readable app state (%s)" % rel(repo, path)
-    docs = Path(repo) / dt.DOCS_DIR / app_id
-    missing = [name for name, file in (("dev", "dev-guide.md"), ("operator", "operator-guide.md")) if not (docs / file).exists() and not (docs / name).is_dir()]
+    missing = [guide for guide in dt.GUIDES if not page_files.draft(repo, app_id, guide, page_files.START_PAGE).exists()]
     if missing or "flows" not in app_state:
-        return "app-documenter finished without %s" % ("its flows" if "flows" not in app_state else "the %s guide" % " and ".join(missing))
+        return "app-documenter finished without %s" % ("its flows" if "flows" not in app_state else "the start page of the guide: %s" % ", ".join(missing))
     return None
 
 
@@ -1119,7 +1110,7 @@ def step_flows(run, repo, app_id, job):
     if any(t["status"] in ("queued", "running") for t in tasks):
         return "wait"
     if tasks:
-        # every task of this step finished: flows without a fragment are reported and left as placeholders
+        # every task of this step finished: flows without a complete fragment are reported and stay without a page
         missing = [f for f in todo]
         if missing:
             add_problem(run, repo, app_id, "flows not documented (their agent stopped early): %s" % ", ".join(missing))
@@ -1127,9 +1118,10 @@ def step_flows(run, repo, app_id, job):
         return "next"
     if not todo:
         return "next"
+    move_references(repo, app_id, job, lambda sid: sid[9:] in todo)
     briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(todo))
     for b in briefs.get("briefs", []):
-        add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, run, bool(app.get("fsm"))), "flows",
+        add_task(run, repo, app_id, "page-writer", flow_prompt(repo, b, run, bool(app.get("fsm"))), "flows",
                  job_seq=task_seq(repo, app_id), flows=b["flows"],
                  description="%s: flows %s" % (app_id, ",".join(b["flows"])[:40]))
     return "wait" if briefs.get("briefs") else "next"
@@ -1137,13 +1129,12 @@ def step_flows(run, repo, app_id, job):
 
 def step_assemble(run, repo, app_id, job):
     state_rel = rel(repo, app_file(repo, app_id))
-    out = tool(repo, "assemble", "--app-state", state_rel)
+    marker = "%s::%s" % (repo, app_id)
+    refresh = marker not in run.setdefault("owners_refreshed", [])
+    out = tool(repo, "assemble", "--app-state", state_rel, *(["--refresh-owners"] if refresh else []))
     for p in out.get("problems", []):
         add_problem(run, repo, app_id, "assemble %s: %s" % (p["flow"], p["error"]))
     keep_restore(run, repo, app_id)
-    marker = "%s::%s" % (repo, app_id)
-    refresh = marker not in run.setdefault("owners_refreshed", [])
-    tool(repo, "render", "--app-state", state_rel, *(["--refresh-owners"] if refresh else []))
     if refresh:
         run["owners_refreshed"].append(marker)
     tool(repo, "facts-snapshot", "--app-state", state_rel, "--out", str(in_work(repo, "facts-%s-draft.json" % app_id)))
@@ -1229,12 +1220,11 @@ def step_fix(run, repo, app_id, job):
         add_problem(run, repo, app_id, "doc-fixer failed: findings not applied (%s)" % rel(repo, path))
     state_rel = rel(repo, app_file(repo, app_id))
     keep_restore(run, repo, app_id)
-    tool(repo, "render", "--app-state", state_rel)
     draft = Path(repo) / WORK / ("facts-%s-draft.json" % app_id)
     if draft.exists():
         diff = tool(repo, "facts-diff", "--app-state", state_rel, "--before", str(draft))
         if diff.get("changes"):
-            report_of(run, repo, app_id)["fix_changed_facts"] = ["%s:%s lost %s, added %s" % (c["doc"], c["section"], c["lost"], c["added"]) for c in diff["changes"]][:10]
+            report_of(run, repo, app_id)["fix_changed_facts"] = ["%s guide, page %s lost %s, added %s" % (page_files.GUIDE[c["doc"]], c["page"], c["lost"], c["added"]) for c in diff["changes"]][:10]
     return "next"
 
 
@@ -1271,8 +1261,6 @@ def step_recheck(run, repo, app_id, job):
     app_state = dt.load_json(app_file(repo, app_id))
     review_rules.record_open(app_state, dt.load_json(merged)["sections"], still_open, docs_render.load_facts(repo, app_id))
     dt.save_json(app_file(repo, app_id), app_state)
-    docs_render.place_error_blocks(Path(repo), app_state)
-    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
     set_app(repo, app_id, fix_round=None)
     return "next"
 
@@ -1297,7 +1285,6 @@ def step_humanize(run, repo, app_id, job):
     if any(t["status"] in ("queued", "running") for t in tasks):
         return "wait"
     keep_restore(run, repo, app_id)
-    tool(repo, "render", "--app-state", state_rel)
     diff = tool(repo, "facts-diff", "--app-state", state_rel, "--before", str(Path(repo) / WORK / ("facts-%s-prehuman.json" % app_id)), "--only", "op", "--strict")
     if diff.get("changes"):
         if len(tasks) == 1:
@@ -1305,24 +1292,34 @@ def step_humanize(run, repo, app_id, job):
                      job_seq=task_seq(repo, app_id), pass_no=2, description="%s: humanizer, restore facts" % app_id)
             return "wait"
         report_of(run, repo, app_id)["validator"].append("humanizer-fact-changed: %s" % "; ".join(
-            "%s lost %s added %s" % (c["section"], c["lost"], c["added"]) for c in diff["changes"])[:300])
+            "%s lost %s added %s" % (c["page"], c["lost"], c["added"]) for c in diff["changes"])[:300])
     return "next"
 
 
 def step_finish(run, repo, app_id, job):
+    """Build the HTML pages and check the facts. The doc-fixer gets one try at what stops the build; what is left goes
+    into the report, and the pages of the last good build stay."""
     state_rel = rel(repo, app_file(repo, app_id))
+    tasks = step_tasks(run, repo, app_id, "finish")
+    if any(t["status"] in ("queued", "running") for t in tasks):
+        return "wait"
     keep_restore(run, repo, app_id, final=True)
+    out = tool(repo, "validate", "--app-state", state_rel)
+    broken = [f for f in out.get("failures", []) if f["rule"] == "page"]
+    if broken and not tasks:
+        problems = in_work(repo, "build-%s.json" % app_id)
+        dt.save_json(problems, {"problems": broken})
+        add_task(run, repo, app_id, "doc-fixer", fixer_prompt(repo, app_id, problems=problems), "finish", job_seq=task_seq(repo, app_id),
+                 description="%s: correct %d build problems" % (app_id, len(broken)))
+        return "wait"
     if job.get("restart"):
         restart.finish(repo, app_id)
-    tool(repo, "svg-theme", "--app", app_id)
     tool(repo, "stamp", "--app-state", state_rel)
-    out = tool(repo, "validate", "--app-state", state_rel)
     r = report_of(run, repo, app_id)
-    r["validator"] = [v for v in r["validator"] if v.startswith("humanizer-")] + [
-        "%s: %s" % (f["rule"], f["message"]) for f in out.get("failures", [])]
-    r["warnings"] = [w for w in out.get("warnings", []) if w.startswith("fact-mismatch")][:10]
-    r["stats"] = out.get("stats")
-    r.setdefault("jobs", []).append(job["name"])
+    r["validator"] = [v for v in r["validator"] if v.startswith("humanizer-")] + ["%s: %s: %s" % (f["rule"], f["doc"], f["message"]) for f in out.get("failures", [])]
+    r["warnings"] = out.get("warnings", [])[:10]
+    r["open"] = out.get("open", [])
+    r.setdefault("jobs", []).append("convert" if job.get("convert") else job["name"])
     return "next"
 
 
@@ -1454,7 +1451,7 @@ def step_pick(run, repo, app_id, job):
         host.write_text(listing, "\n".join("- %s · `%s` (%s) %s · %s" % (
             flow_levels.level(f), f.get("label"), f["id"], f.get("entry", ""), ", ".join(f.get("effects", [])) or "reads only") for f in flow_levels.active(suggested)) + "\n")
         asks += [{"id": "pick:" + base, "header": "Flows", "unattended": "ranking",
-                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a full section with steps, diagrams and a story? "
+                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a page of their own with the full diagram? "
                               "The others get a short section when they change something, else a row of the flow index. To pick by module or pattern, type them, comma-separated: "
                               "`payment/*` (entry paths), `0200/*` (ISO 8583 MTI), `POST /v1/*` (routes)."
                               % (app_id, len(active), _modules(active), rel(repo, listing)),
@@ -1521,8 +1518,7 @@ def step_pick(run, repo, app_id, job):
     chunks = [{"name": g, "flows": ids} for g, ids in groups.items()] if chunked else [{"name": "flows", "flows": todo}]
     data_section = "op:%s" % dt.DATA_SECTION
     sections = dt.load_json(app_file(repo, app_id)).get("sections", {})
-    if job["name"] == "fresh" or (dt.app_template(dt.load_json(app_file(repo, app_id)), state) >= dt.SECTIONS_SINCE[dt.DATA_SECTION]
-                                                  and (data_section in job.get("stale", []) or data_section not in sections)):
+    if job["name"] == "fresh" or data_section in job.get("stale", []) or data_section not in sections:
         chunks.append({"name": DATA_CHUNK})
     set_app(repo, app_id, chunks=chunks, chunk=0, chunked=chunked or None)
     return "next"
@@ -1612,6 +1608,18 @@ def step_data(run, repo, app_id, job):
     return "next"
 
 
+def pages_to_read(repo, app_id, chunk):
+    """Build the pages of a chunk for the dev. Returns where to open them."""
+    if chunk["name"] == DATA_CHUNK:                 # the last chunk: every page exists
+        opened = tool(repo, "pages", "--app", app_id)["open"]
+    else:                                           # page by page, because links to the pages of later chunks open nothing yet
+        flows = dt.load_json(app_file(repo, app_id)).get("flows", [])
+        ids, short = [f["id"] for f in flows], any(flow_levels.level(f) == "short" for f in flows if f["id"] in chunk["flows"])
+        pages = [p for p in page_files.drafts(repo, app_id, "dev") if page_files.flow_of(p, ids) in chunk["flows"] or short and p == page_files.SHORT_FLOWS_PAGE]
+        opened = sorted({Path(path).parent.as_posix() for page in pages for path in tool(repo, "pages", "--app", app_id, "--only", page)["open"]})
+    return ", ".join(opened) or "%s/%s/pages (drafts)" % (dt.DOCS_DIR, app_id)
+
+
 def step_devreview(run, repo, app_id, job):
     """After a chunk is written, reviewed and fixed: the agents' questions, and (chunked jobs and the data
     chunk) the dev's review. Notes and answers go to devfix; nothing to ask goes straight on."""
@@ -1622,9 +1630,9 @@ def step_devreview(run, repo, app_id, job):
     asks = question_asks(base, questions)
     notes_file = Path(dt.DOCS_DIR) / ".docgen" / "review" / ("%s-%s.md" % (app_id, (chunk or {}).get("name", "all")))
     if chunk is not None and (chunk["name"] == DATA_CHUNK or app.get("chunked")):
-        docs = dt.load_json(app_file(repo, app_id)).get("docs", {})
-        what = ("the data guide (the User Guide's data-guide section, %s)" % docs.get("operator") if chunk["name"] == DATA_CHUNK else
-                "flow group `%s` (%s) in %s and %s" % (chunk["name"], ", ".join(chunk.get("flows", [])), docs.get("dev"), docs.get("operator")))
+        opened = pages_to_read(repo, app_id, chunk)
+        what = ("the data guide (the User Guide's data pages, in %s)" % opened if chunk["name"] == DATA_CHUNK else
+                "flow group `%s` (%s) in %s" % (chunk["name"], ", ".join(chunk.get("flows", [])), opened))
         findings = len(read_result(review_file(repo, app_id), "findings") or [])
         warned = {k.split(":", 1)[1] for k in read_result(review_file(repo, app_id), "sections") or []}
         errors = [e for e in dt.load_json(app_file(repo, app_id)).get("open_errors", []) if e["section"] in warned]
@@ -1672,7 +1680,6 @@ def step_devfix(run, repo, app_id, job):
         add_problem(run, repo, app_id, "doc-fixer failed: your review notes weren't applied (%s)" % rel(repo, review))
         return "next"
     keep_restore(run, repo, app_id)
-    tool(repo, "render", "--app-state", rel(repo, app_file(repo, app_id)))
     notes_file = dt.load_json(review).get("notes_file")
     if notes_file and (Path(repo) / notes_file).exists():
         (Path(repo) / notes_file).unlink()
@@ -1707,7 +1714,7 @@ def complete(run, task_id, error=None):
     if error:
         task["error"] = error
     repo, app_id = Path(task["repo"]), task["app"]
-    if task["agent"] == "flow-documenter":
+    if task["agent"] == "page-writer":
         finished = verify_flows(repo, app_id, task)
         if finished:
             state = load_state(repo)
@@ -1722,7 +1729,7 @@ def recover(run):
         if task["status"] != "running":
             continue
         repo, app_id = Path(task["repo"]), task["app"]
-        if task["agent"] == "flow-documenter":
+        if task["agent"] == "page-writer":
             finished = verify_flows(repo, app_id, task)
             if set(finished) == set(task.get("flows", [])):
                 complete(run, task_id)
@@ -1736,7 +1743,7 @@ def recover(run):
             missing = [f for f in task["flows"] if f not in finished]
             briefs = tool(repo, "briefs", "--app-state", rel(repo, app_file(repo, app_id)), "--flows", ",".join(missing))
             for b in briefs.get("briefs", []):
-                add_task(run, repo, app_id, "flow-documenter", flow_prompt(repo, b, run, bool(app.get("fsm"))), task["step"],
+                add_task(run, repo, app_id, "page-writer", flow_prompt(repo, b, run, bool(app.get("fsm"))), task["step"],
                          job_seq=task.get("job_seq"), flows=b["flows"], description="%s: flows %s (resumed)" % (app_id, ",".join(b["flows"])[:40]))
             continue
         if task.get("out") and any(read_result(task["out"], key) is not None for key in ("findings", "results")):
@@ -1817,7 +1824,6 @@ def report_text(run, spend):
     lines = []
     for note in run.get("notes", []) + run["env"].get("notes", []):
         lines.append("Note: %s" % note)
-    changed = False
     for key in run["order"]:
         info = run["repos"][key]
         state = load_state(key) or {"apps": {}}
@@ -1827,7 +1833,6 @@ def report_text(run, spend):
             if r is None and app.get("stage") == "done":
                 continue
             r = r or {}
-            changed |= bool(r.get("jobs"))
             if app.get("stage") == "failed":
                 rows.insert(0, "%s  ❌ failed at %s: %s" % (app_id, app.get("step"), app.get("stage_error")))
                 continue
@@ -1836,9 +1841,13 @@ def report_text(run, spend):
                 continue
             app_state = dt.load_json(app_file(key, app_id))
             flows = app_state.get("flows", [])
-            row = ["%s  ✅ %s  %s  (%s, %d flows: %s)" % (app_id, "+".join(r.get("jobs", [])) or "done", Path(app_state["docs"]["dev"]).parent.as_posix(),
-                                                            "split" if Path(key, app_state["docs"]["dev"]).is_dir() else "single", len(flow_levels.active(flows)),
-                                                            "%(full)d full, %(short)d short, %(list)d index only" % flow_levels.counts(flows))]
+            row = ["%s  ✅ %s  docs/%s/pages  (%d flows: %s)" % (app_id, "+".join(r.get("jobs", [])) or "done", app_id, len(flow_levels.active(flows)),
+                                                                 "%(full)d full, %(short)d short, %(list)d index only" % flow_levels.counts(flows))]
+            row += ["  Open: %s" % page for page in r.get("open", [])]
+            if any(v.startswith("page: ") for v in r.get("validator", [])):
+                row.append("  A guide with a problem below was not built. Correct its drafts, then run `/app-docs:build %s`." % app_id)
+            if "convert" in r.get("jobs", []):
+                row.append("  Converted. The Markdown guides (%s) and their Docmost pages stay as they are, and aren't updated any more." % ", ".join(app_state["markdown"].values()))
             risky = flow_levels.risky_short(flows) if r.get("jobs") else []
             if risky:
                 row.append("  Short, but risky (moves money, hard to reverse, or calls another system): %s%s. To make one full, add its id to "
@@ -1860,7 +1869,7 @@ def report_text(run, spend):
                     e["id"], review_rules.ROUNDS, e["section"], e["text"]["en"], " Code: `%s`." % e["evidence"] if e.get("evidence") else "",
                     " SQL not published: %s." % "; ".join(hidden) if hidden else ""))
             if errors:
-                row.append("  To take a warning away after you corrected the guide or the facts: `%s`" % host.terminal_command(
+                row.append("  To take a warning away after you corrected the page or the facts: `%s`" % host.terminal_command(
                     TOOL, "close-error", "--repo", key, "--app-state", app_file(key, app_id), errors[0]["id"]))
             if r.get("fix_changed_facts"):
                 row.append("  Fix changed facts: %s" % "; ".join(r["fix_changed_facts"][:3]))
@@ -1888,8 +1897,6 @@ def report_text(run, spend):
     elif spend is not None:
         lines.append("Spend: no session transcripts found (%s)" % spend.get("error", "")[:120])
     lines.append("Nothing was committed: review the diff under docs/ (and state.json) and commit.")
-    if changed:
-        lines.append("To publish the User Guides to Docmost, run `/app-docs:sync`.")
     return "\n".join(lines)
 
 
@@ -1922,8 +1929,7 @@ def cmd_start(args):
     old = dt.load_json(path) if path.exists() else None
     if kind == "workspace":
         repos, _ = sync_workspace(root, repos)
-    drawing_program = "archify" if args.archify else "drawio" if args.drawio else None
-    options = {"diagrams": drawing_program, "fsm": args.fsm, "max_apps": args.max_apps, "restart": args.restart}
+    options = {"fsm": args.fsm, "max_apps": args.max_apps, "restart": args.restart}
     if args.restart not in (None, "all"):
         documented = {a for r in repos for a in (load_state(r) or {"apps": {}})["apps"]}
         unknown = sorted(set(args.restart.split(",")) - documented)
@@ -1938,9 +1944,7 @@ def cmd_start(args):
     else:
         run = {"version": 3, "run": now(), "command": args.command, "root": str(root), "kind": kind, "options": options,
                "unattended": args.unattended, "answers": {}, "tasks": {}, "report": {}, "notes": [], "repos": {}}
-    before = (old or {}).get("options", {})
-    drawing_program = drawing_program or before.get("diagrams") or ("drawio" if before.get("drawio") else None)     # "drawio": from an older version
-    run["env"] = environment(repos, drawing_program, args.unattended)
+    run["env"] = environment(repos, args.unattended)
     retry_failed(run, repos)
     run["order"] = [str(r) for r in repos]
     for r in repos:
@@ -1996,9 +2000,6 @@ def main():
     p = sub.add_parser("start")
     p.add_argument("--root", default=".")
     p.add_argument("--command", choices=["generate", "update"], default="generate")
-    drawing = p.add_mutually_exclusive_group()
-    drawing.add_argument("--drawio", action="store_true")
-    drawing.add_argument("--archify", action="store_true")
     p.add_argument("--fsm", action="store_true")
     p.add_argument("--max-apps", type=int, help="start work on at most this many apps in this run (default: all)")
     p.add_argument("--restart", nargs="?", const="all", metavar="APP,APP", help="write documented apps again from zero (all of them, or the ones named)")

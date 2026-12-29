@@ -1,5 +1,4 @@
-"""What differs between macOS, Linux, WSL and Windows, in one place: text encoding, line endings, where outside
-programs are installed, and how to write a command for a shell. Python 3.8+ stdlib only.
+"""What differs between macOS, Linux, WSL and Windows, in one place: text encoding, line endings, and how to write a command for a shell. Python 3.8+ stdlib only.
 """
 import os
 import shlex
@@ -9,13 +8,6 @@ import sys
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
-# Installers on Windows don't put these on PATH, and an app started from the macOS Dock doesn't get Homebrew's PATH.
-DOT_PLACES = ("{ProgramFiles}/Graphviz/bin/dot.exe", "{ProgramFiles(x86)}/Graphviz/bin/dot.exe",
-              "/opt/homebrew/bin/dot", "/usr/local/bin/dot")
-DRAWIO_PLACES = ("{ProgramFiles}/draw.io/draw.io.exe", "{ProgramFiles(x86)}/draw.io/draw.io.exe",
-                 "{LOCALAPPDATA}/Programs/draw.io/draw.io.exe", "/Applications/draw.io.app/Contents/MacOS/draw.io",
-                 "/mnt/c/Program Files/draw.io/draw.io.exe", "/mnt/c/Program Files (x86)/draw.io/draw.io.exe")
-EXPORT_TIMEOUT = 120    # seconds
 
 
 def print_utf8():
@@ -39,51 +31,6 @@ def write_text(path, text):
     """Write UTF-8 with LF line endings, so the same docs give the same file on every computer."""
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-
-
-def find_dot():
-    """Graphviz's dot, or None."""
-    return _find(("dot",), DOT_PLACES)
-
-
-def find_drawio():
-    """The draw.io desktop program, or None. Under WSL this can be the Windows one."""
-    return _find(("drawio", "draw.io"), DRAWIO_PLACES)
-
-
-def _find(names, places):
-    for name in names:
-        if shutil.which(name):
-            return shutil.which(name)
-    for place in places:
-        if place.startswith("{"):
-            variable, _, rest = place[1:].partition("}")
-            if not os.environ.get(variable):
-                continue
-            place = os.environ[variable] + rest
-        if Path(place).is_file():
-            return place
-    return None
-
-
-def export_diagram(drawio, source, target, kind):
-    """Export a .drawio file as "svg" (with the diagram inside, so it stays editable) or "png".
-    Returns None, or what went wrong."""
-    try:
-        done = run([drawio, "-x", "-f", kind] + (["-e"] if kind == "svg" else []) +
-                   ["-o", _native(drawio, target), _native(drawio, source)], timeout=EXPORT_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return str(error)
-    if done.returncode == 0 and Path(target).exists():
-        return None
-    return (done.stderr or done.stdout).strip()[-300:] or "exit code %d, no file" % done.returncode
-
-
-def _native(drawio, path):
-    # the Windows draw.io under WSL needs Windows paths
-    if str(drawio).lower().endswith(".exe") and shutil.which("wslpath"):
-        return run(["wslpath", "-w", str(path)]).stdout.strip()
-    return str(path)
 
 
 def python_in_bash():

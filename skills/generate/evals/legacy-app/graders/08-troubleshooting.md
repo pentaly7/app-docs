@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-The operator guide's Troubleshooting section covers log location, health check, common errors with what to check, and config keys with their effect, or uses the fill-manually placeholder where the repository doesn't say.
+The User Guide start page covers log location, health check, response codes with cause and check, common errors with what to check, and config keys with their effect, or uses the fill-manually placeholder where the repository does not say.

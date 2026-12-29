@@ -9,31 +9,28 @@ import re
 
 import docs_tool as dt
 import flow_levels
+import page_files
 
 DEEP, QUICK = "goldfish-reviewer", "section-reviewer"
 MAX_SECTIONS = 20               # per reviewer: more code than this doesn't fit one context
 ROUNDS = 2                      # fixes of a high finding before it is published with a warning
 DATA_KEY = "op:%s" % dt.DATA_SECTION
-NOT_REVIEWED = {"op:owners"}    # a script writes it from CODEOWNERS
-# facts file part → the section that shows it; flow_details belong to their flow
-FACT_SECTIONS = {"config": "setup", "config_loaded_at": "setup", "flows": "app-flow", "storage": "data-flow", "logs": "log-index",
-                 "metrics": "alerts", "alerts": "alerts", "common_errors": "troubleshooting", "glossary": "glossary", "notes": "dev-notes",
-                 "data": dt.DATA_SECTION}
 UNCLEAR = {"en": "Part of this section doesn't match the code.", "id": "Ada bagian di sini yang tidak sesuai dengan kode aplikasi."}
 
 
 # ---------------------------------------------------------------- who reviews what
 
 def assignments(keys, flows):
-    """[(agent, [section key])] for these sections ("dev:setup", "op:alerts"). A User Guide section whose Dev Guide
-    twin is reviewed too is left out: both render from the same facts, and a script compares the two."""
-    keys = [k for k in keys if k not in NOT_REVIEWED and not (k.startswith("op:") and "dev:" + k[3:] in keys)]
+    """[(agent, [section key])] for these sections ("dev:index", "op:index"). The two guides' versions of a section
+    go to the same reviewer."""
     full = {"app-flow/%s" % f["id"] for f in flows if flow_levels.level(f) == "full"}
-    deep = [k for k in keys if k == DATA_KEY or k.split(":", 1)[1] in full]
-    out = []
-    for agent, mine in ((DEEP, deep), (QUICK, [k for k in keys if k not in deep])):
-        out += [(agent, mine[i:i + MAX_SECTIONS]) for i in range(0, len(mine), MAX_SECTIONS)]
-    return out
+    batches = {DEEP: [[]], QUICK: [[]]}
+    for section in dict.fromkeys(k.split(":", 1)[1] for k in keys):
+        mine = batches[DEEP if section == dt.DATA_SECTION or section in full else QUICK]
+        if len(mine[-1]) >= MAX_SECTIONS:
+            mine.append([])
+        mine[-1] += [k for k in keys if k.split(":", 1)[1] == section]
+    return [(agent, batch) for agent, mine in batches.items() for batch in mine if batch]
 
 
 def section_of(finding):
@@ -43,7 +40,7 @@ def section_of(finding):
         parts = re.split(r"[.\[]", place[6:])
         if parts[0] == "flow_details" and len(parts) > 1:
             return "app-flow/%s" % parts[1]
-        return FACT_SECTIONS.get(parts[0], "overview")
+        return dt.DATA_SECTION if parts[0] == "data" else page_files.START_PAGE
     return re.sub(r"^(dev|op|both):", "", place)
 
 

@@ -23,21 +23,22 @@ WRONG = {"id": "F1", "severity": "high", "doc": "dev", "target": "doc", "section
 
 class Rules(unittest.TestCase):
     def test_opus_reads_full_flows_and_the_data_guide_sonnet_the_rest(self):
-        keys = ["dev:setup", "op:setup", "dev:app-flow/pay", "op:app-flow/pay", "dev:app-flow/edit", "op:alerts", "op:owners", "op:data-guide"]
+        keys = ["dev:app-flow/edit", "dev:app-flow/pay", "dev:index", "op:app-flow/pay", "op:data-guide", "op:index"]
         self.assertEqual(review_rules.assignments(keys, FLOWS), [
-            ("goldfish-reviewer", ["dev:app-flow/pay", "op:data-guide"]),
-            ("section-reviewer", ["dev:setup", "dev:app-flow/edit", "op:alerts"])])
+            ("goldfish-reviewer", ["dev:app-flow/pay", "op:app-flow/pay", "op:data-guide"]),
+            ("section-reviewer", ["dev:app-flow/edit", "dev:index", "op:index"])])
 
     def test_many_sections_are_shared_between_reviewers(self):
-        sizes = [len(keys) for _, keys in review_rules.assignments(["dev:app-flow/f%d" % n for n in range(45)], [])]
-        self.assertEqual(sizes, [20, 20, 5])
+        batches = [keys for _, keys in review_rules.assignments(["%s:app-flow/f%d" % (kind, n) for kind in ("dev", "op") for n in range(23)], [])]
+        self.assertEqual([len(keys) for keys in batches], [20, 20, 6])
+        self.assertEqual(batches[0][:2], ["dev:app-flow/f0", "op:app-flow/f0"], "both guides of a flow go to one reviewer")
 
     def test_a_user_guide_section_is_reviewed_when_only_that_one_changed(self):
         self.assertEqual(review_rules.assignments(["op:app-flow/pay"], FLOWS), [("goldfish-reviewer", ["op:app-flow/pay"])])
 
     def test_the_section_of_a_finding(self):
-        for place, section in (("app-flow/pay", "app-flow/pay"), ("dev:setup", "setup"), ("facts:flow_details.pay.errors[1]", "app-flow/pay"),
-                               ("facts:config[2].meaning", "setup"), ("facts:data.tables[0].ops.delete", "data-guide")):
+        for place, section in (("app-flow/pay", "app-flow/pay"), ("dev:index", "index"), ("facts:flow_details.pay.errors[1]", "app-flow/pay"),
+                               ("facts:config[2].meaning", "index"), ("facts:data.tables[0].ops.delete", "data-guide")):
             self.assertEqual(review_rules.section_of({"section": place}), section)
 
     def test_opus_has_the_last_word_in_the_sections_it_got(self):
@@ -97,7 +98,7 @@ class ReviewedAgents(FakeAgents):
         self.fixes, self.checked, self.plans = [], [], []
 
     def _review(self, repo, prompt):
-        plan = json.loads((repo / prompt.split("diagram specs: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
+        plan = json.loads((repo / prompt.split("and its code: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
         sections = {s["section"].split(":", 1)[1] for s in plan["sections"]}
         self.plans.append(plan["sections"])
         found = [f for f in self.planted if review_rules.section_of(f) in sections]
@@ -133,9 +134,6 @@ class WholeRun(unittest.TestCase):
         self.assertEqual(action["action"], "done", action)
         return action["say"]
 
-    def guides(self):
-        return [(self.root / "docs/shop" / name).read_text(encoding="utf-8") for name in ("dev-guide.md", "operator-guide.md")]
-
     def app_state(self):
         return json.loads((self.root / "docs/.docgen/apps/shop.json").read_text(encoding="utf-8"))
 
@@ -151,22 +149,20 @@ class WholeRun(unittest.TestCase):
         agents = ReviewedAgents([dict(WRONG, doc="both")])
         say = self.generate(agents)
         self.assertEqual(len(agents.fixes), 2, "two rounds, never a loop")
-        dev, op = self.guides()
-        self.assertRegex(dev, r"id=.app-flow/create. -->\n### 5.1 create\n> generated at .*\n\n<!-- docgen:render .*\n> ⚠️ \*\*Known error:\*\* Step 1 is wrong\. ")
-        self.assertIn("> ⚠️ **Bagian ini belum benar:** Langkah 1 salah. ", op)
+        built = self.root / "docs/.docgen/.work/pages/shop"
+        dev, op = ((built / guide / "create.html").read_text(encoding="utf-8") for guide in ("dev", "user"))
+        self.assertIn('## Flow {#flow}\n\n@callout id=known-error-e1 level=warning title="Known error"', dev)
+        self.assertIn("Step 1 is wrong", dev)
+        self.assertIn("Langkah 1 salah", op)
         self.assertIn("E1, still wrong after 2 fixes, published with a warning in app-flow/create: Step 1 is wrong Code: `handler.go:3-9`.", say)
         self.assertIn("close-error", say)
-        docs_render.place_error_blocks(self.root, self.app_state())
-        self.assertEqual(self.guides(), [dev, op], "placing the warnings again changes nothing")
         state = str(self.root / "docs/.docgen/apps/shop.json")
         self.assertEqual(run(self.root, "close-error", "--repo", str(self.root), "--app-state", state, "E9")[0], 2)
         run(self.root, "close-error", "--repo", str(self.root), "--app-state", state, "E1", code=0)
-        for guide in self.guides():
-            self.assertNotIn("⚠️", guide)
-            self.assertNotIn("open-errors", guide)
+        self.assertEqual(self.app_state()["open_errors"], [])
 
     def test_a_serious_finding_of_sonnet_goes_to_opus_which_decides(self):
-        agents = ReviewedAgents([dict(WRONG, section="setup")], solved_after=1)
+        agents = ReviewedAgents([dict(WRONG, section="index")], solved_after=1)
         opus = []
 
         def goldfish(repo, app, prompt):
@@ -175,40 +171,19 @@ class WholeRun(unittest.TestCase):
         agents.goldfish_reviewer = goldfish
         self.generate(agents)
         sent = next(p for p in opus if "Suspected errors" in p)
-        plan = json.loads((self.root / sent.split("diagram specs: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
-        self.assertEqual([s["section"] for s in plan["sections"]], ["op:setup"])
+        plan = json.loads((self.root / sent.split("and its code: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
+        self.assertEqual([s["section"] for s in plan["sections"]], ["dev:index", "op:index"])
         self.assertEqual(agents.fixes, [], "Opus didn't confirm it")
 
-    def test_a_reviewer_gets_the_lines_the_code_and_the_spec_of_a_section(self):
-        old = self.root / "docs/.docgen/.work/specs/shop"
-
-        class Drawing(ReviewedAgents):
-            def flow_documenter(self, repo, app, prompt):
-                super().flow_documenter(repo, app, prompt)
-                brief = json.loads((repo / prompt.split("Brief: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
-                spec = repo / brief["spec_dir"] / "create.flow.json"
-                spec.parent.mkdir(parents=True, exist_ok=True)
-                spec.write_text("{}", encoding="utf-8")
-                fragment = repo / brief["flows"][0]["fragment_dir"] / "dev.md"
-                fragment.write_text(fragment.read_text(encoding="utf-8") + "\n![x](diagrams/create.flow.drawio.svg)\n", encoding="utf-8")
-        agents = Drawing([])
+    def test_a_reviewer_gets_the_lines_and_the_code_of_a_section(self):
+        agents = ReviewedAgents([])
         self.generate(agents)
-        section = next(s for plan in agents.plans for s in plan if s["section"] == "dev:app-flow/create")
-        start, end = map(int, section["lines"].split("-"))
-        lines = (self.root / section["file"]).read_text(encoding="utf-8").splitlines()[start - 1:end]
-        self.assertIn('id="app-flow/create"', lines[0])
-        self.assertEqual(section["specs"], ["docs/.docgen/specs/shop/create.flow.json"])
-        self.assertTrue(section["code"]["start"].startswith("handler.go:3-"))
-        self.assertFalse(old.exists())
-
-    def test_specs_of_an_older_version_move_to_the_committed_folder(self):
-        self.generate(FakeAgents())
-        old = self.root / "docs/.docgen/.work/specs/shop/startup.json"
-        old.parent.mkdir(parents=True)
-        old.write_text("{}", encoding="utf-8")
-        say = pipe(self.root, "start", "--unattended")["say"]
-        self.assertTrue((self.root / "docs/.docgen/specs/shop/startup.json").exists())
-        self.assertIn("1 specs", say)
+        sections = {s["section"]: s for plan in agents.plans for s in plan}
+        dev, op = sections["dev:app-flow/create"], sections["op:app-flow/create"]
+        self.assertEqual((dev["file"], op["file"]), ("docs/shop/pages/dev/create.archify.md", "docs/shop/pages/user/create.archify.md"))
+        self.assertTrue(dev["code"]["start"].startswith("handler.go:3-"))
+        self.assertNotIn("code", op, "once for both guides")
+        self.assertEqual(sections["op:data-guide"]["file"], "docs/.docgen/facts/shop.json")
 
     def test_a_review_that_finished_before_an_interruption_is_not_done_again(self):
         agents = ReviewedAgents([])

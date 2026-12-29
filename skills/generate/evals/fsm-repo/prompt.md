@@ -5,7 +5,7 @@ timeout_seconds: 5400
 allowed_tools: [Read, Glob, Grep, Skill, Write, Edit, Bash, Agent, AskUserQuestion]
 ---
 
-/app-docs:generate drawio fsm
+/app-docs:generate fsm
 
 Input files: the repository whose logic is a state machine (copied into files/ as a git repo, including .git)
 

@@ -179,7 +179,8 @@ def sync(args):
     return dict({"action": "done", "root_url": root_url}, **publisher.report, **{
         "unchanged": sum(1 for p in pages if not p["changed"]) - len(publisher.report["created"]) - len(publisher.report["updated"]),
         "links_pending": sum(len(p["links_pending"]) for p in pages), "trashed": trashed, "orphans": orphans,
-        "skipped": skipped + [{"repo": s.name, "reason": "app not finished: %s" % a} for s in sources for a in s.unfinished_apps()],
+        "skipped": skipped + [{"repo": s.name, "reason": "app not finished: %s" % a} for s in sources for a in s.unfinished_apps()]
+        + [{"repo": s.name, "reason": "%s: its guides are HTML pages now, so its Docmost pages stay as they are" % a} for s in sources for a in s.converted_apps()],
         "commit": [str(s.file) for s in sources if s.recorded and s.in_git]})
 
 

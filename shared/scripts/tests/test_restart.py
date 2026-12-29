@@ -1,9 +1,10 @@
-"""An app that starts again from zero keeps what people put into its docs, and scripts write what needs no judgement."""
+"""An app that starts again from zero keeps what people put into its docs."""
 import json
 import subprocess
 import unittest
 
-from test_docs_tool import HANDLER, WEB, documented_repo, docs_tool, rules, run
+from paged import read_page, write_pages
+from test_docs_tool import HANDLER
 from test_pipeline import FakeAgents, ShopRepo, drive, pipe
 
 KEEP = "<!-- app-docs:keep -->\n%s\n<!-- /app-docs:keep -->"
@@ -16,8 +17,6 @@ class RenamingAgents(FakeAgents):
         super().app_documenter(repo, app, prompt)
         path = repo / ("docs/.docgen/apps/%s.json" % app)
         path.write_text(path.read_text(encoding="utf-8").replace('"create"', '"pay"'), encoding="utf-8")
-        for guide in (repo / "docs" / app).glob("*.md"):
-            guide.write_text(guide.read_text(encoding="utf-8").replace('docgen:flow id="create"', 'docgen:flow id="pay"'), encoding="utf-8")
 
 
 class Restart(ShopRepo):
@@ -26,10 +25,8 @@ class Restart(ShopRepo):
     def setUp(self):
         super().setUp()
         self.assertEqual(drive(self.root, pipe(self.root, "start", "--unattended"), FakeAgents())["action"], "done")
-        self.edit("docs/shop/dev-guide.md", "Teks tentang overview.", "Teks tentang overview.\n\n" + KEEP % "Ask Budi first.")
-        self.edit("docs/shop/operator-guide.md", "Langkah 30 detik.", "Langkah 30 detik.\n\n" + KEEP % "Telepon loket dulu.")
-        self.edit("docs/shop/operator-guide.md", '<!-- docgen:section id="owners" -->',
-                  '<!-- docgen:section id="old-part" -->\n## Bagian lama\n\n%s\n\n<!-- docgen:section id="owners" -->' % (KEEP % "Nomor lama."))
+        self.edit("dev", "index", "It starts in", KEEP % "Ask Budi first." + "\n\nIt starts in")
+        self.edit("user", "create", "Data diperiksa", KEEP % "Telepon loket dulu." + "\n\nData diperiksa")
         self.save("docs/.docgen/facts/shop.json", manual={"escalation": ["@oncall"]}, logs=[{"message": "old fact", "level": "INFO"}])
         state = self.load("docs/.docgen/state.json")
         state["docmost"] = {"pages": {"shop": {"url": "https://docs.example.com/p/1"}}}
@@ -47,19 +44,14 @@ class Restart(ShopRepo):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(content), encoding="utf-8")
 
-    def edit(self, rel, old, new):
-        path = self.root / rel
-        text = path.read_text(encoding="utf-8")
+    def edit(self, guide, page, old, new):
+        text = read_page(self.root, "shop", guide, page)
         self.assertIn(old, text)
-        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+        write_pages(self.root, "shop", **{"user": {}, "dev": {}, guide: {page: text.replace(old, new, 1)}})
 
-    def check_kept(self, flow_id, say):
-        dev, op = ((self.root / "docs/shop" / name).read_text(encoding="utf-8") for name in ("dev-guide.md", "operator-guide.md"))
-        self.assertIn("Ask Budi first.", dev)
-        flow = op.split('id="app-flow/%s"' % flow_id, 1)[1].split("docgen:section", 1)[0]
-        self.assertIn("Telepon loket dulu.", flow, "the block stays with its flow")
-        self.assertIn("Catatan dari bagian lama `old-part`:\n\n<!-- app-docs:keep -->\nNomor lama.", op)
-        self.assertIn("op:old-part", say)
+    def check_kept(self, flow_id):
+        self.assertIn("Ask Budi first.", read_page(self.root, "shop", "dev"))
+        self.assertIn("Telepon loket dulu.", read_page(self.root, "shop", "user", flow_id), "the block stays with its flow")
         facts = self.load("docs/.docgen/facts/shop.json")
         self.assertEqual(facts["manual"], {"escalation": ["@oncall"]})
         self.assertNotIn("old fact", json.dumps(facts), "facts of the old docs don't come back")
@@ -78,13 +70,13 @@ class Restart(ShopRepo):
         self.assertEqual(action["action"], "done", action)
         self.assertIn('Earlier flow ids', agents.prompts[0][1])
         self.assertIn('{"create": "POST /pay"}', agents.prompts[0][1])
-        self.check_kept("create", action["say"])
+        self.check_kept("create")
         self.assertNotIn("Earlier flow ids", "".join(p for _, p in agents.prompts[1:]))
 
     def test_a_flow_with_another_id_is_followed_by_its_label(self):
         action = drive(self.root, pipe(self.root, "start", "--restart", "--unattended"), RenamingAgents())
         self.assertEqual(action["action"], "done", action)
-        self.check_kept("pay", action["say"])
+        self.check_kept("pay")
 
     def test_a_restart_that_was_cut_off_goes_on_and_still_keeps_everything(self):
         cut = drive(self.root, pipe(self.root, "start", "--restart", "--unattended"), FakeAgents(), stop_after=0)
@@ -95,7 +87,7 @@ class Restart(ShopRepo):
         pipe(self.root, "done", "--failed", cut["launch"][0]["task"], "--error", "usage limit")
         action = drive(self.root, pipe(self.root, "start", "--unattended"), FakeAgents())
         self.assertEqual(action["action"], "done", action)
-        self.check_kept("create", action["say"])
+        self.check_kept("create")
 
     def test_not_now_changes_nothing(self):
         action = drive(self.root, pipe(self.root, "start", "--restart"), FakeAgents(), answers=[("restart", "not-now")])
@@ -126,54 +118,6 @@ class Restart(ShopRepo):
         self.assertEqual(action["action"], "done", action)
         self.assertIn("doesn't have it", action["say"])
         self.assertNotIn("job", self.load("docs/.docgen/state.json")["apps"]["shop"])
-
-
-class Recorded(unittest.TestCase):
-    """What scripts write about a section."""
-
-    def setUp(self):
-        self.repo, self.old = documented_repo(template_version=5)
-        self.state_file = self.repo.path / "docs/.docgen/apps/pay.json"
-        self.repo.write("pay/handler.go", "// a new line\n// and another\n" + HANDLER)
-        self.now = self.repo.commit("moved")
-
-    def tearDown(self):
-        self.repo.cleanup()
-
-    def record(self, *keys):
-        state = json.loads(self.state_file.read_text(encoding="utf-8"))
-        docs_tool.record_sections(self.repo.path, state, set(keys))
-        self.state_file.write_text(json.dumps(state), encoding="utf-8")
-        return state["sections"]
-
-    def dev_guide(self):
-        return (self.repo.path / "docs/pay/dev-guide.md").read_text(encoding="utf-8")
-
-    def test_a_checked_section_gets_the_new_commit_and_links_to_where_the_code_is_now(self):
-        before = self.dev_guide()
-        self.assertIn("[`pay/handler.go:3-9`](%s/-/blob/%s/" % (WEB, self.old), before)
-        section = self.record("dev:overview")["dev:overview"]
-        self.assertEqual((section["sha"], section["branch"], section["run_by"], section["files"]), (self.now, "main", "Jane Doe", ["pay/handler.go"]))
-        run(self.repo.path, "stamp", "--repo", str(self.repo.path), "--app-state", str(self.state_file), code=0)
-        after = self.dev_guide()
-        self.assertIn("[`pay/handler.go:5-11`](%s/-/blob/%s/pay/handler.go#L5-11)" % (WEB, self.now), after)
-        self.assertEqual(after.count("> generated at `%s` on `main`" % self.now[:7]), 1, "other sections keep their own commit")
-        self.assertEqual(after.count("> generated at"), before.count("> generated at"))
-
-    def test_a_link_to_a_commit_that_is_gone_stays_as_it_is(self):
-        guide = self.repo.path / "docs/pay/dev-guide.md"
-        guide.write_text(self.dev_guide().replace("/-/blob/%s" % self.old, "/-/blob/%s" % ("d" * 40)), encoding="utf-8")
-        self.record("dev:overview")
-        self.assertIn("[`pay/handler.go:3-9`](%s/-/blob/%s/" % (WEB, "d" * 40), self.dev_guide())
-
-    def test_a_draft_is_checked_without_what_comes_later(self):
-        guide = self.repo.path / "docs/pay/dev-guide.md"
-        text = self.dev_guide().split("[`pay/handler.go:3-9`]")
-        guide.write_text(text[0] + "`pay/handler.go:3-900`" + text[1].split(")", 1)[1], encoding="utf-8")
-        out = lambda *more: rules(run(self.repo.path, "validate", "--repo", str(self.repo.path), "--app-state", str(self.state_file), *more)[1])
-        self.assertIn("code-ref-not-linked", out())
-        self.assertNotIn("code-ref-not-linked", out("--draft"))
-        self.assertIn("code-ref-lines", out("--draft"), "a real mistake is still found")
 
 
 if __name__ == "__main__":

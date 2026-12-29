@@ -1,6 +1,5 @@
 """code_index.py on the two example apps in fixtures/, and what the pipeline does with the index."""
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -12,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paged import COMPUTER  # noqa: E402
 from test_docs_tool import Repo, documented_repo  # noqa: E402
 from test_pipeline import PIPELINE, FakeAgents, drive, pipe, service_repo  # noqa: E402
 import code_index  # noqa: E402
@@ -119,8 +119,7 @@ class Pipeline(unittest.TestCase):
         shutil.rmtree(self.folder, ignore_errors=True)
 
     def without_parser(self, script, *args):
-        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-        env.update(HOME=str(self.folder), USERPROFILE=str(self.folder))
+        env = {k: v for k, v in COMPUTER.items() if k != "PYTHONPATH"}
         return subprocess.run([sys.executable, str(script), *args], capture_output=True, encoding="utf-8", env=env)
 
     def test_an_ant_app_is_found(self):
@@ -148,7 +147,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(drive(repo.path, pipe(repo.path, "start", "--unattended"), agents)["action"], "done")
             self.assertIn("## Entry points", seen["app-documenter", "Code index"])
             self.assertIn("## Entry points", seen["data-documenter", "Code index"])
-            self.assertIn('"code": {', seen["flow-documenter", "Brief"])
+            self.assertIn('"code": {', seen["page-writer", "Brief"])
         finally:
             repo.cleanup()
 

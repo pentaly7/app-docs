@@ -1,6 +1,5 @@
 """pipeline.py: a whole run with fake agents, resume after an interruption, failures, budgets and workspaces."""
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paged import COMPUTER, flow_page, read_page, start_page, write_json, write_pages  # noqa: E402
 from test_docs_tool import HANDLER, Repo  # noqa: E402
 import pipeline  # noqa: E402
 
@@ -18,7 +18,7 @@ PIPELINE = Path(__file__).resolve().parents[1] / "pipeline.py"
 
 def pipe(root, *args):
     proc = subprocess.run([sys.executable, str(PIPELINE), *args, "--root", str(root)], capture_output=True, encoding="utf-8",
-                          env=dict(os.environ, HOME=str(root)))    # no humanizer or draw.io skill from the real home
+                          env=COMPUTER)
     try:
         return json.loads(proc.stdout)
     except ValueError:
@@ -68,41 +68,33 @@ class FakeAgents:
         flows = [{"id": "create", "label": "POST /pay", "effects": ["money"], "group": "core", "entry": "handler.go:3"}]
         flows += [{"id": "iso-%02d" % n, "label": "0200/0110%02d" % n, "effects": ["external"] if n < 10 else [], "group": "core" if n < 6 else "batch",
                    "entry": "handler.go:%d" % (3 + n)} for n in range(1, self.flows)]
+        page = lambda guide: start_page(guide, app, "It starts in `cmd/main.go:3`." if guide == "dev" else "Aplikasi ini menerima pembayaran dari loket.")
         if "Mode: update" in prompt and state_file.exists():
             state = json.loads(state_file.read_text(encoding="utf-8"))
             known = {f["id"] for f in state["flows"]}
             state["flows"] += [f for f in flows if f["id"] not in known]
-            state_file.write_text(json.dumps(state), encoding="utf-8")
+            write_json(state_file, state)
+            if "Start page: missing" in prompt:
+                write_pages(repo, app, {"index": page("user")}, {"index": page("dev")})
             return
-
-        def doc(title, ids):
-            out = ["# %s: %s" % (app, title), ""]
-            for sid in ids:
-                out += ['<!-- docgen:section id="%s" -->' % sid, "## %s" % sid, "", "Teks tentang %s." % sid, ""]
-                if sid == "overview":
-                    out += ["Starts in `cmd/main.go:3`.", ""]
-                if sid == "app-flow":
-                    out += ['<!-- docgen:flow id="create" -->', ""]
-            return "\n".join(out) + "\n"
-        (repo / "docs" / app).mkdir(parents=True, exist_ok=True)
-        (repo / "docs" / app / "dev-guide.md").write_text(doc("Dev Guide", ["overview", "app-flow", "glossary"]), encoding="utf-8")
-        (repo / "docs" / app / "operator-guide.md").write_text(doc("User Guide", ["setup", "app-flow", "owners", "glossary"]), encoding="utf-8")
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps({"flows": flows, "sections": {"op:setup": {"files": ["handler.go"]}}}), encoding="utf-8")
+        write_pages(repo, app, {"index": page("user")}, {"index": page("dev")})
+        write_json(state_file, {"flows": flows, "sections": {"op:index": {"files": ["handler.go"]}}})
         facts = repo / ("docs/.docgen/facts/%s.json" % app)
-        facts.parent.mkdir(parents=True, exist_ok=True)
         if not facts.exists():
-            facts.write_text("{}", encoding="utf-8")
+            write_json(facts, {})
 
-    def flow_documenter(self, repo, app, prompt):
+    def page_writer(self, repo, app, prompt):
         brief = json.loads((repo / prompt.split("Brief: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))
         for f in brief["flows"]:
-            frag = repo / f["fragment_dir"]
-            frag.mkdir(parents=True, exist_ok=True)
-            flow_id = f["flow"]["id"]
-            for kind in ("dev", "op"):
-                (frag / ("%s.md" % kind)).write_text('<!-- docgen:section id="app-flow/%s" -->\n### %s %s\n\nLangkah 30 detik.\n' % (flow_id, f["numbers"][kind], flow_id), encoding="utf-8")
-            (frag / "state.json").write_text(json.dumps({"files": []}), encoding="utf-8")
+            flow_id, frag = f["flow"]["id"], repo / f["fragment_dir"]
+            user, dev = "Data diperiksa dalam 30 detik oleh aplikasi.", "The body is checked in 30 seconds (`handler.go:3-9`)."
+            if f["level"] == "full":
+                write_pages(repo, app, {flow_id: flow_page(flow_id, user)}, {flow_id: flow_page(flow_id, dev)})
+            else:
+                frag.mkdir(parents=True, exist_ok=True)
+                for name, text in (("user", user), ("dev", dev)):
+                    (frag / (name + ".md")).write_text("## %s {#%s}\n\n1. %s\n" % (flow_id, flow_id, text), encoding="utf-8")
+            write_json(frag / "state.json", {"files": []})
 
     def data_documenter(self, repo, app, prompt):
         if "Mode: tables" in prompt:
@@ -121,7 +113,7 @@ class FakeAgents:
 
     def goldfish_reviewer(self, repo, app, prompt):
         out = repo / prompt.split("Write findings to: ", 1)[1].splitlines()[0]
-        out.write_text(json.dumps({"findings": [{"severity": "low", "target": "doc", "section": "overview"}]}), encoding="utf-8")
+        out.write_text(json.dumps({"findings": [{"severity": "low", "target": "doc", "section": "index"}]}), encoding="utf-8")
 
     section_reviewer = goldfish_reviewer
 
@@ -132,15 +124,13 @@ class FakeAgents:
         (repo / prompt.split("Write results to: ", 1)[1].splitlines()[0]).write_text(json.dumps({"results": results}), encoding="utf-8")
 
     def doc_fixer(self, repo, app, prompt):
-        pass
+        for path in (repo / "docs" / app / "pages").glob("*/*.md"):
+            path.write_text(path.read_text(encoding="utf-8").replace("BROKEN", "checked"), encoding="utf-8")
 
     def operator_humanizer(self, repo, app, prompt):
-        if self.humanizer_breaks_facts and "Facts to restore" not in prompt:
-            guide = repo / "docs" / app / "operator-guide.md"
-            guide.write_text(guide.read_text(encoding="utf-8").replace("30 detik", "45 detik"), encoding="utf-8")
-        elif "Facts to restore" in prompt:
-            guide = repo / "docs" / app / "operator-guide.md"
-            guide.write_text(guide.read_text(encoding="utf-8").replace("45 detik", "30 detik"), encoding="utf-8")
+        change = ("45 detik", "30 detik") if "Facts to restore" in prompt else ("30 detik", "45 detik") if self.humanizer_breaks_facts else ("", "")
+        for path in (repo / "docs" / app / "pages/user").glob("*.md"):
+            path.write_text(path.read_text(encoding="utf-8").replace(*change), encoding="utf-8")
 
 
 def drive(root, action, agents, stop_after=None, answers=None, asked=None):
@@ -193,22 +183,21 @@ class WholeRun(unittest.TestCase):
         agents = FakeAgents()
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
         self.assertEqual(action["action"], "done", action)
-        self.assertEqual([k for k, _ in agents.calls], ["app-documenter", "flow-documenter", "goldfish-reviewer", "section-reviewer", "doc-fixer",
+        self.assertEqual([k for k, _ in agents.calls], ["app-documenter", "page-writer", "goldfish-reviewer", "section-reviewer", "doc-fixer",
                                                        "data-documenter", "data-documenter", "goldfish-reviewer", "doc-fixer", "operator-humanizer"])
         app = self.state()["apps"]["shop"]
         self.assertEqual(app["stage"], "done")
         self.assertNotIn("job", app)
-        guide = (self.root / "docs/shop/operator-guide.md").read_text(encoding="utf-8")
-        self.assertIn("app-flow/create", guide, "assembled")
-        self.assertIn('id="data-guide"', guide, "the data chunk ran")
+        built = self.root / "docs/.docgen/.work/pages/shop/user"
+        self.assertEqual(sorted(p.name for p in built.glob("*")), ["create.html", "data-product.html", "data.html", "index.html"], "the data chunk ran too")
+        self.assertIn("  Open: %s" % (built / "index.html").resolve().as_posix(), action["say"])
         self.assertIn("411111******1111", (self.root / "docs/.docgen/facts/shop.json").read_text(encoding="utf-8"), "sample card numbers are masked")
         self.assertIn("shop  ✅ fresh", action["say"])
-        self.assertIn("/app-docs:sync", action["say"])
         self.assertIn(".work/", (self.root / "docs/.docgen/.gitignore").read_text(encoding="utf-8"))
         # nothing changed since: a second run has nothing to do
         again = pipe(self.root, "start", "--unattended")
         self.assertEqual(again["action"], "done")
-        self.assertNotIn("/app-docs:sync", again["say"])
+        self.assertNotIn("shop  ✅", again["say"])
 
     def test_code_change_runs_an_update_scoped_to_changed_sections(self):
         agents = FakeAgents()
@@ -224,10 +213,10 @@ class WholeRun(unittest.TestCase):
         agents.run = lambda task: (prompts.append(task["prompt"]), original(task))
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
         self.assertEqual(action["action"], "done", action)
-        self.assertEqual([k for k, _ in agents.calls][:3], ["change-checker", "app-documenter", "flow-documenter"])
+        self.assertEqual([k for k, _ in agents.calls][:3], ["change-checker", "app-documenter", "page-writer"])
         self.assertIn("Mode: update", prompts[1])
         self.assertIn('"stale_sections"', prompts[1])
-        plan = next(p for p in prompts if "Sections to review" in p).split("diagram specs: ", 1)[1].splitlines()[0]
+        plan = next(p for p in prompts if "Sections to review" in p).split("and its code: ", 1)[1].splitlines()[0]
         self.assertEqual([s["section"] for s in json.loads((self.root / plan).read_text(encoding="utf-8"))["sections"]], ["op:data-guide"], "only what changed")
         self.assertIn("shop  ✅ update", action["say"])
 
@@ -237,29 +226,41 @@ class WholeRun(unittest.TestCase):
             action = pipe(self.root, "apps", "--json", json.dumps({str(self.root): [{"path": ".", "id": "shop", "kind": "backend"}]}))
         prompt = action["launch"][0]["prompt"]
         self.assertIn("Mode: app", prompt)
-        self.assertIn("diagrams-style.md", prompt, "Mermaid mode reads the style rules")
-        self.assertNotIn("diagrams-spec.md", prompt)
+        self.assertIn("page-examples/dev/index.archify.md", prompt)
         self.assertNotIn("state-machines.md", prompt, "FSM is off")
-        self.assertNotIn("Diagram command", prompt)
 
-    def test_agents_of_both_drawing_programs_get_the_spec_rules_and_their_command(self):
-        for mode in ("drawio", "archify"):
-            run = {"env": {"diagram_mode": mode}, "repos": {str(self.root): {"meta": {}}}}
-            for agent in ("app-documenter", "flow-documenter"):
-                self.assertIn("diagrams-spec.md", pipeline.reading_list(agent, run, fsm=False))
-            self.assertIn("docs_tool.py diagrams --repo %s --mode %s" % (self.root.as_posix(), mode), pipeline.header(self.root, run))
+    def test_what_stops_the_build_is_corrected_once(self):
+        agents = FakeAgents()
+        written = agents.page_writer
+        agents.page_writer = lambda repo, app, prompt: (written(repo, app, prompt), write_pages(repo, app, {}, {"create": flow_page("create", "BROKEN (`handler.go:3`)")}))
+        fixed, agents.doc_fixer = agents.doc_fixer, lambda repo, app, prompt: fixed(repo, app, prompt) if "Build problems: " in prompt else None
+        action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
+        problems = next(p for k, p in agents.prompts if "Build problems: " in p).split("Build problems: ", 1)[1].splitlines()[0]
+        self.assertEqual([(p["doc"], p["message"]) for p in json.loads((self.root / problems).read_text(encoding="utf-8"))["problems"]], [("dev/create", "line 1: BROKEN")])
+        self.assertNotIn("page: ", action["say"])
+        self.assertIn("pages/shop/dev/index.html", action["say"])
+
+    def test_a_page_that_stays_wrong_is_in_the_report(self):
+        agents = FakeAgents()
+        written, agents.doc_fixer = agents.page_writer, lambda *a: None
+        agents.page_writer = lambda repo, app, prompt: (written(repo, app, prompt), write_pages(repo, app, {}, {"create": flow_page("create", "BROKEN (`handler.go:3`)")}))
+        action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
+        self.assertEqual(sum("Build problems: " in p for _, p in agents.prompts), 1)
+        self.assertIn("page: dev/create: line 1: BROKEN", action["say"])
+        self.assertIn("/app-docs:build shop", action["say"])
+        self.assertNotIn("pages/shop/dev/index.html", action["say"])
 
     def test_humanizer_gets_one_retry_when_it_changes_a_fact(self):
         agents = FakeAgents(humanizer_breaks_facts=True)
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents)
         self.assertEqual(action["action"], "done", action)
         self.assertEqual([k for k, _ in agents.calls].count("operator-humanizer"), 2)
-        self.assertIn("30 detik", (self.root / "docs/shop/operator-guide.md").read_text(encoding="utf-8"))
+        self.assertIn("30 detik", read_page(self.root, "shop", "user", "create"))
 
     def test_interrupted_flow_agent_is_recovered_from_its_fragment(self):
         agents = FakeAgents()
         action = drive(self.root, pipe(self.root, "start", "--unattended"), agents, stop_after=1)
-        self.assertEqual(action["launch"][0]["subagent_type"], "flow-documenter")
+        self.assertEqual(action["launch"][0]["subagent_type"], "page-writer")
         agents.run(action["launch"][0])            # it finished, but the session ended before `done`
         resumed = pipe(self.root, "start", "--unattended")
         self.assertEqual(resumed["launch"][0]["subagent_type"], "goldfish-reviewer", "the flow isn't redone")
@@ -342,12 +343,12 @@ class WithTheDev(ShopRepo):
         saved = json.loads((self.root / "docs/.docgen/state.json").read_text(encoding="utf-8"))["apps"]["shop"]["flow_pick"]
         self.assertEqual((saved["rule"], len(saved["known"])), ("0200/*", 12))
         kinds = [k for k, _ in agents.calls]
-        self.assertEqual(kinds.count("flow-documenter"), 2, "one chunk per flow group")
+        self.assertEqual(kinds.count("page-writer"), 2, "one chunk per flow group")
         self.assertEqual(kinds.count("goldfish-reviewer"), 3, "Opus per chunk, the data chunk included")
         devfix = [p for k, p in agents.prompts if k == "doc-fixer" and "Dev review:" in p]
         self.assertEqual(len(devfix), 1, "the notes are applied before the next chunk")
         self.assertLess(agents.prompts.index(("doc-fixer", devfix[0])),
-                        [i for i, (k, _) in enumerate(agents.prompts) if k == "flow-documenter"][1])
+                        [i for i, (k, _) in enumerate(agents.prompts) if k == "page-writer"][1])
         write = next(p for k, p in agents.prompts if k == "data-documenter" and "Mode: write" in p)
         self.assertIn("Tables (confirmed by the dev): PRODUCT", write)
         self.assertIn("Procedures without a source: PKG_PRODUCT.SYNC", write)
@@ -378,26 +379,7 @@ class WithTheDev(ShopRepo):
         self.assertEqual(saved[0]["answer"], "Export is in docs/routing.csv")
         self.assertIn("docs/.docgen/answers/shop.json", app_runs[1], "later agents are pointed at the answers")
         self.assertNotIn("data-documenter", [k for k, p in agents.prompts if "Mode: write" in p], "no tables: no writer")
-        self.assertIn("Tidak ada tabel master atau config", (self.root / "docs/shop/operator-guide.md").read_text(encoding="utf-8"))
-
-    def test_a_documented_app_gets_the_data_section_without_an_upgrade_question(self):
-        self.assertEqual(drive(self.root, pipe(self.root, "start", "--unattended"), FakeAgents())["action"], "done")
-        app_file = self.root / "docs/.docgen/apps/shop.json"
-        app = self.app_state()
-        app["template_version"] = 4
-        app["sections"].pop("op:data-guide")
-        app_file.write_text(json.dumps(app), encoding="utf-8")
-        state_file = self.root / "docs/.docgen/state.json"
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-        state["template_version"] = 4
-        state_file.write_text(json.dumps(state), encoding="utf-8")
-        action = pipe(self.root, "start")
-        self.assertEqual(action["action"], "agents", action)
-        self.assertIn("Mode: tables", action["launch"][0]["prompt"])
-        action = drive(self.root, action, FakeAgents(), answers=[("tables:", "use"), ("review:", "approve")])
-        self.assertEqual(action["action"], "done", action)
-        self.assertEqual(self.app_state()["template_version"], 5)
-        self.assertEqual(json.loads(state_file.read_text(encoding="utf-8"))["template_version"], 5)
+        self.assertFalse((self.root / "docs/.docgen/.work/pages/shop/user/data.html").exists())
 
 
 class Workspace(unittest.TestCase):
@@ -456,15 +438,13 @@ class Workspace(unittest.TestCase):
         for service in ("db-service", "wallet", "shop"):
             self.assertIn("Setelah diubah (`%s`)" % service, guide)
         self.assertIn("Data Guide for the whole workspace", action["say"])
-        shop_guide = (self.root / "shop/docs/shop/operator-guide.md").read_text(encoding="utf-8")
-        self.assertIn("**Data Guide**", shop_guide, "a service's own section points at the shared page")
 
-    def test_other_repos_are_given_as_gitlab_links(self):
+    def test_agents_get_the_names_of_the_other_apps(self):
         action = pipe(self.root, "start", "--unattended")
         chosen = {r["repo"]: [{"path": c["path"], "id": c["suggested_id"], "kind": "backend"} for c in r["candidates"]] for r in action["repos"]}
         action = pipe(self.root, "apps", "--json", json.dumps(chosen))
         prompt = action["launch"][0]["prompt"]
-        self.assertIn("wallet/wallet (another repo): Dev Guide https://gitlab.example.com/team/wallet/-/blob/HEAD/docs/wallet/dev-guide.md", prompt)
+        self.assertIn("Other apps (conventions §12): wallet/wallet, shop/shop", prompt)
 
 
 if __name__ == "__main__":

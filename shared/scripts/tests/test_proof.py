@@ -87,8 +87,8 @@ class Proof(unittest.TestCase):
         text = task.read_text(encoding="utf-8")
         self.assertIn("Contradiction for the README", text)
         self.assertNotIn(pipeline.SHARED.as_posix(), text, "the reviewer reads the rules of the version that is measured")
-        plan = json.loads((repo / text.split("diagram specs: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))["sections"]
-        self.assertTrue({"dev:overview", "op:setup", "dev:app-flow/create", "op:data-guide"} <= {s["section"] for s in plan}, "both guides are read in full")
+        plan = json.loads((repo / text.split("and its code: ", 1)[1].splitlines()[0]).read_text(encoding="utf-8"))["sections"]
+        self.assertTrue({"dev:index", "op:index", "dev:app-flow/create", "op:data-guide"} <= {s["section"] for s in plan}, "both guides are read in full")
 
         self.write_review("low", "medium")
         out = self.run_it(proof.compare, self.folder)

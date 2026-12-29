@@ -76,7 +76,6 @@ def prepare(folder, old):
         print('%s version (%s)\n  cd "%s"\n  claude --plugin-dir "%s"\n  /app-docs:generate\n  /usage   → copy the lines below "Usage by model" to %s\n'
               % (side.capitalize(), version(folder, side), folder / side / APP, folder / ("plugin-%s" % side), folder / side / "usage.txt"))
     print("Give the same answers in both runs: take the first option, approve each review, and answer agents' questions with \"Don't know\".\n"
-          "If you use draw.io or archify, add `drawio` or `archify` to the command in both runs.\n"
           "Type /usage only when the run is finished, and before you close the session or type /clear.\n\nThen: proof.py review \"%s\"" % folder)
 
 
@@ -108,7 +107,7 @@ def review(folder):
     repo, out = folder / "review" / APP, folder / REVIEW
     shutil.rmtree(repo, ignore_errors=True)
     shutil.copytree(folder / "new" / APP, repo)         # its own copy: the reviewer must not change what was measured
-    keys = [k for k in dt.load_json(pipeline.app_file(repo, APP))["sections"] if k not in review_rules.NOT_REVIEWED]
+    keys = list(pipeline.app_snapshot(repo, APP))
     plugin = folder / "plugin-new"
     prompt = pipeline.review_prompt(repo, APP, keys, out).replace(pipeline.SHARED.as_posix(), (plugin / "shared").as_posix())
     known = [(ROOT / CASE / "graders" / (name + ".md")).read_text(encoding="utf-8").split("---", 2)[2].strip() for name in KNOWN]

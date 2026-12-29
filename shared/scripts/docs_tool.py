@@ -6,71 +6,47 @@ Subcommands (all print JSON to stdout):
   detect      candidate app roots in a repo, with language and hints
   author      original author of a line range (oldest commit touching it)
   drift       which documented sections are stale since their commit
-  validate    non-LLM checks of one app's docs against conventions.md
-  svg-theme   apply the light/dark diagram palette to every .drawio.svg
-  migrate     bring existing docs up to the current conventions (idempotent)
+  validate    build one app's pages and check the facts that they show
+  migrate     Docmost page keys of older versions (idempotent)
   readme-plan what /app-docs:readme needs per app: guides, verified commit vs HEAD, owners, links
   facts-snapshot / facts-diff   facts a rewrite must keep (numbers, names) before vs after
   keep-snapshot / keep-restore  hand-written <!-- app-docs:keep --> blocks survive every rewrite
   humanize-plan  every User Guide paragraph and table string in scope for the humanizer, with hints
   facts-set   apply the humanizer's edits to the facts file's Indonesian text in one call
   briefs      one brief per group of flows for the flow agents
-  flow-pick   give every flow its level (full, short, list), with placeholders and sections to match
-  data-assemble  merge the data agent's tables into the facts and the User Guide's data-guide section
+  flow-pick   give every flow its level (full, short, list), and delete the pages of flows that lost theirs
+  data-assemble  merge the data agent's tables into the facts
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
-  diagrams    lay out, export and check an app's diagrams in one call; PNGs only for flagged ones
   pages       build an app's guides as HTML pages from their drafts (docs/<app>/pages), or try one page
-  redraw      switch documented apps from draw.io to archify, from their specs (no model)
-  assemble    merge flow agents' fragments into the guides, facts and app state, then render
-  readme      rewrite the READMEs from the Dev Guides and facts (no model)
-  check-fragment  a flow agent's self-check of its fragment before it finishes
+  assemble    merge what the flow agents found into the pages, facts and app state
+  readme      rewrite the READMEs from the Dev Guides' start pages and the facts (no model)
   usage-spend input tokens of a run, from Claude Code's transcripts
-  stamp       per-section dirty flag and subtitle, and file contents so drift survives squash merges
-  close-error take an open error out of the guides, after a person corrected it
-  render      fill the tables and lists in both guides from docs/.docgen/facts/<app>.json
+  stamp       per-section dirty flag, and file contents so drift survives squash merges
+  close-error take an open error off the pages, after a person corrected it
   owners      owners and escalation target for one app (CODEOWNERS, else git history)
-  skill-pin   record the version of an outside skill (humanizer, draw.io) and report changes
+  skill-pin   record the version of an outside skill (humanizer) and report changes
 
 Exit codes: 0 ok, 1 validation failures found, 2 usage/environment error.
 """
 import argparse
-import base64
 import datetime
 import fnmatch
 import hashlib
-import html
 import json
 import os
 import re
 import shutil
 import sys
 import urllib.parse
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flow_levels  # noqa: E402
 import host  # noqa: E402
+import page_files  # noqa: E402
 
-TEMPLATE_VERSION = 5
-# Light colors used by diagrams-style.md §8 → their dark-palette counterparts (same section, dark column).
-DARK_FILL = {
-    "#333333": "#B0B0B0", "#DAE8FC": "#1F3A5F", "#E1D5E7": "#3B2A4F", "#FFF2CC": "#4A3F12",
-    "#D5E8D4": "#1E4024", "#FFE6CC": "#4A3215", "#B0E3E6": "#0F3D40", "#F5F5F5": "#2B2B2B",
-    "#A9DFBF": "#1B4D2E", "#F8CECC": "#5C2323", "#FFF9DB": "#3D3820", "#E8F5E9": "#1B3A24",
-    "#FDECEA": "#4A2020", "#FFFFFF": "#1E1E1E", "#1E8449": "#4CAF6E", "#B85450": "#E57373",
-    "#000000": "#B0B0B0",
-    "#2F2F2F": "#5A5A5A", "#F0E2C8": "#3D3220", "#F2D7E9": "#4A2440", "#E2EFDA": "#263A1C", "#EEF3EE": "#2B332B",
-}
-DARK_STROKE = {
-    "#333333": "#B0B0B0", "#6C8EBF": "#6C9BD2", "#9673A6": "#B39DDB", "#D6B656": "#E0C35A",
-    "#82B366": "#7BC47F", "#D79B00": "#F0A040", "#0E8088": "#4FC3C9", "#666666": "#9E9E9E",
-    "#1E8449": "#4CAF6E", "#B85450": "#E57373", "#000000": "#B0B0B0",
-    "#2F2F2F": "#8A8A8A", "#A0844F": "#C9A86A", "#A65C8C": "#D58BBF", "#548235": "#8FC26A", "#7A8C7A": "#A3B5A3",
-}
-DARK_TEXT = {"#1A1A1A": "#E8E8E8", "#000000": "#E8E8E8", "#FFFFFF": "#F0F0F0"}
-DARK_BACKGROUND = "#1E1E1E"
+TEMPLATE_VERSION = 6    # 6: the guides are page drafts; before, they were Markdown files
 DOCS_DIR = "docs"
 
 PRUNE_DIRS = {
@@ -115,25 +91,11 @@ UNIT_ALIASES = {"sec": "s", "second": "s", "seconds": "s", "detik": "s",
                 "kb": "kb", "mb": "mb", "gb": "gb"}
 SYMBOL_RE = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\(.*\))?$")
 IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+\.(?:drawio|archify)\.svg)\)")
-# a long flow drawn by archify has several files: pay.flow.1.archify.svg, pay.flow.2.archify.svg
-IMAGE_NAME_RE = re.compile(r"(?P<id>.*?)(?:(?:\.(?P<part>\d+))?\.archify|\.drawio)\.svg$")
-MERMAID_BLOCK_RE = re.compile(r"^```mermaid[ \t]*\n(.*?)^```", re.M | re.S)
 PRONOUN_RE = re.compile(r"\b(Anda|kamu)\b", re.I)
 SLANG_RE = re.compile(r"\b(nggak|ngga|gak|enggak|udah|aja|banget|bikin|kalo|gimana|nyimpen|ngecek|nandain)\b", re.I)
 DASH_RE = re.compile(r"[\u2013\u2014]")
-# Sections that must carry diagrams, with the minimum count (diagrams.md §1).
-DIAGRAM_SECTIONS = {
-    "dev": {"structure": 1, "startup": 1, "data-flow": 1},
-    "op": {"how-it-works": 2, "data-flow": 1},
-}
-STORY_LINE_RE = re.compile(r"^\s*(\d+)\.\s")   # story items: "5. …", the number is the arrow number
-DEV_ONLY_MARKS = ("**Unverified:**", "**Contradiction:**", "**Security finding:**")
-REQUIRED_SECTIONS = {
-    "dev": ["overview", "structure", "setup", "startup", "app-flow", "data-flow", "dev-notes", "glossary"],
-    "op": ["setup", "how-it-works", "app-flow", "data-flow", "troubleshooting", "log-index", "alerts", "owners", "data-guide", "glossary"],
-}
 OLDEST_TEMPLATE = 4     # docs written with an older one can't be updated: the app starts again (restart.py)
-SECTIONS_SINCE = {"data-guide": 5}      # from template 4 to 5 a `data` job adds this section, without asking
+DATA_SINCE = 5          # docs of an older template have no data guide
 
 
 def app_template(app_state, state):
@@ -391,7 +353,7 @@ def _assign_ids(found, repo_name):
 
 def cmd_detect(args):
     apps = detect_apps(args.repo)
-    emit({"count": len(apps), "split_all": len(apps) > 10, "candidates": apps})
+    emit({"count": len(apps), "candidates": apps})
 
 
 # ---------------------------------------------------------------- author
@@ -508,9 +470,6 @@ def pin_entries(repo, app_state, working, move=()):
 
 # ---------------------------------------------------------------- what a section was written from
 
-SUBTITLE_START = "> generated at `"
-LINK_SHA_RE = re.compile(r"/-/blob/([0-9a-f]{7,40})/")
-
 
 def _provenance(repo):
     branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
@@ -518,148 +477,86 @@ def _provenance(repo):
             "date": datetime.date.today().isoformat(), "run_by": git(repo, "config", "user.name", check=False).strip() or "unknown"}
 
 
-def _subtitle(section):
-    return "> generated at `%s` on `%s`, %s, run by %s" % (section["sha"][:7], section["branch"], section["date"], section["run_by"])
-
-
-def record_sections(repo, app_state, keys, files=None):
-    """Record that these sections ("dev:setup") were just written or checked against the code as it is now: commit,
-    branch, date and author in the app state and in the section's subtitle, the diagram kind, and the files it depends
-    on: what the agent listed (`files` of the section), what the section cites, and `files` ({key: [path]}).
-    Links to older lines become plain references to where those lines are now; `link_references` links them again."""
-    repo = Path(repo).resolve()
-    now, sections = _provenance(repo), app_state.setdefault("sections", {})
-    for kind in ("dev", "op"):
-        for doc in guide_docs(repo, app_state, kind):
-            lines, changed = list(doc.lines), False
-            for index in range(len(doc.anchors) - 1, -1, -1):           # from the end: line numbers before it stay right
-                start, sid = doc.anchors[index]
-                key = "%s:%s" % (kind, sid)
-                if key not in keys:
-                    continue
-                end = doc.anchors[index + 1][0] if index + 1 < len(doc.anchors) else len(lines)
-                body = [_unlink_old(line, repo, now["sha"]) if kind == "dev" else line for line in lines[start:end]]
-                text = "\n".join(body)
-                cited = {m.group(1) for m in CODE_REF_RE.finditer(text) if (repo / m.group(1)).is_file()}
-                entry = sections.setdefault(key, {})
-                entry.update(now, status=entry.get("status", "active"),
-                             files=sorted(set(entry.get("files", [])) | cited | set((files or {}).get(key, []))),
-                             diagram=_diagram_program(text))
-                for known in ("blobs", "blobs_at", "checked"):
-                    entry.pop(known, None)
-                heading = next((i for i, line in enumerate(body[1:4], 1) if HEADING_RE.match(line)), None)
-                if heading is not None:
-                    has = heading + 1 < len(body) and body[heading + 1].startswith(SUBTITLE_START)
-                    body[heading + 1:heading + (2 if has else 1)] = [_subtitle(entry)] + ([] if has or not "".join(body[heading + 1:heading + 2]).strip() else [""])
-                lines[start:end] = body
-                changed = True
-            if changed:
-                host.write_text(doc.path, "\n".join(lines) + "\n")
-
-
-def _diagram_program(text):
-    return "archify" if ".archify.svg)" in text else "drawio" if ".drawio.svg)" in text else "mermaid" if "```mermaid" in text else "none"
-
-
-def _unlink_old(line, repo, sha):
-    """A link pinned to another commit, as a plain reference to where its lines are now."""
-    import code_change
-
-    def plain(match):
-        path, start, end, target = match.groups()
-        pinned = LINK_SHA_RE.search(target)
-        if not pinned or sha.startswith(pinned.group(1)):
-            return match.group(0)
-        blob = blob_at(repo, pinned.group(1), path)
-        old, new = file_text(repo, path, blob) if blob else None, file_text(repo, path, None)
-        if old is None or new is None:
-            return match.group(0)           # the old link may still work; a new one could show the wrong lines
-        if old != new:
-            start = code_change.moved_line(old, new, int(start))
-            end = max(start, code_change.moved_line(old, new, int(end))) if end else None
-        return "`%s:%s%s`" % (path, start, "-%s" % end if end else "")
-    return LINKED_REF_RE.sub(plain, line)
-
-
-def link_references(repo, app_state):
-    """Turn every plain code reference in the Dev Guide into a GitLab link to the section's commit."""
-    base = web_url(repo)
-    if base is None:
-        return
-    for doc in guide_docs(repo, app_state, "dev"):
-        lines = list(doc.lines)
-        for i, line in enumerate(lines):
-            sha = app_state.get("sections", {}).get("dev:%s" % doc.section_at(i), {}).get("sha") if CODE_REF_RE.search(line) else None
-            if sha:
-                lines[i] = _link_refs(line, base, sha, Path(repo))
-        if lines != doc.lines:
-            host.write_text(doc.path, "\n".join(lines) + "\n")
-
-
-def complete_app_state(repo, app_state, app_id, app, template=None):
-    """Fill in what needs no judgement after the app agent: which app this is (`app`: its entry in state.json) and where
-    its guides are."""
-    folder = Path(repo) / DOCS_DIR / app_id
-    app_state.update(app_id=app_id, root=app.get("root", "."), kind=app.get("kind"), fsm=bool(app.get("fsm")))
-    app_state["template_version"] = template or app_state.get("template_version") or TEMPLATE_VERSION
-    app_state["split"] = (folder / "dev").is_dir()
-    app_state["docs"] = {kind: "%s/%s/%s" % (DOCS_DIR, app_id, kind if app_state["split"] else file)
-                         for kind, file in (("dev", "dev-guide.md"), ("operator", "operator-guide.md"))}
-
-
-DIRTY_MARK = " + uncommitted changes"
-
-
-def _stamp(repo, app_state):
-    """Per section: dirty only when one of its own files has uncommitted changes (not when anything in
-    the tree does), the subtitle to match, and the blob ids of its files for drift."""
-    working = set(changed_paths_outside_docs(repo))
-    stamped, subtitle_fixes = 0, {}
-    for key, section in app_state.get("sections", {}).items():
-        dirty = any(p in working for p in section.get("files", []))
-        subtitle_fixes[key] = dirty
-        section["dirty"] = dirty
-        sha = section.get("sha")
-        if not sha or dirty or section.get("blobs_at") == sha:
-            continue
-        if not git(repo, "cat-file", "-t", sha, check=False).strip():
-            continue
-        section["blobs"] = _blob_ids(repo, sha, section.get("files", []))
-        section["blobs_at"] = sha
-        section.pop("checked", None)            # it was about the version before this one
-        stamped += 1
-    pin_entries(repo, app_state, working)
-    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
-        for path in _doc_files(Path(repo), app_state.get("docs", {}).get(doc_key, "")):
-            doc = Doc(path, Path(repo))
-            changed = False
-            for line_index, sid in doc.anchors:
-                want = subtitle_fixes.get("%s:%s" % (kind, sid))
-                if want is None:
-                    continue
-                for j in range(line_index + 1, min(line_index + 4, len(doc.lines))):
-                    line = doc.lines[j]
-                    if line.startswith("> generated at `"):
-                        new = line.replace(DIRTY_MARK, "") if not want else (
-                            line if DIRTY_MARK in line else re.sub(r"(^> generated at `[0-9a-f]+`)", r"\1" + DIRTY_MARK, line))
-                        if new != line:
-                            doc.lines[j] = new
-                            changed = True
-                        break
-            if changed:
-                host.write_text(path, "\n".join(doc.lines) + "\n")
-    return stamped
-
-
 def cmd_stamp(args):
-    """The last step of a job: link the code references, mark sections whose files have uncommitted changes, and record
+    """The last step of a job: mark sections whose files have uncommitted changes, and record
     each section's file contents (git blob ids) at its commit. Drift compares these with HEAD, so a squash merge or
     rebase that drops the commit doesn't make every section look stale."""
     app_state = load_json(args.app_state)
     stamped = _stamp(args.repo, app_state)
-    link_references(args.repo, app_state)
     save_json(args.app_state, app_state)
     emit({"stamped": stamped})
+
+
+def record_sections(repo, app_state, keys, files=None):
+    """Record that these sections ("dev:index") were just written or checked against the code as it is now: commit,
+    branch, date and author, and the files each depends on: what the agent listed (`files` of the section), what the
+    section cites, and `files` ({key: [path]})."""
+    repo = Path(repo).resolve()
+    now, sections, texts = _provenance(repo), app_state.setdefault("sections", {}), _app_sections(repo, app_state)
+    for key in keys:
+        kind, sid = key.split(":", 1)
+        cited = {m.group(1) for m in CODE_REF_RE.finditer(texts[kind].get(sid, "")) if (repo / m.group(1)).is_file()}
+        entry = sections.setdefault(key, {})
+        for known in ("blobs", "blobs_at", "checked", "refs_at"):
+            entry.pop(known, None)
+        entry.update(now, status=entry.get("status", "active"), files=sorted(set(entry.get("files", [])) | cited | set((files or {}).get(key, []))))
+
+
+def refs_commit(section):
+    """The commit that the line numbers in a section's code references are about, or None: the files on disk."""
+    return None if not section or section.get("dirty") else section.get("refs_at") or section.get("sha")
+
+
+def move_references(repo, app_state, section_ids):
+    """Before these sections are written again: change the code references in their pages and facts to the lines where
+    that code is now, so an agent that keeps a sentence keeps a right reference. Doing it twice changes nothing."""
+    import code_change
+    import docs_render
+    repo = Path(repo).resolve()
+    head = git(repo, "rev-parse", "HEAD").strip()
+    facts_file = docs_render.facts_path(repo, app_state["app_id"])
+    facts = docs_render.load_facts(repo, app_state["app_id"])
+    for sid in section_ids:
+        section = app_state.get("sections", {}).get("dev:%s" % sid)
+        written = refs_commit(section)
+        if written in (None, head):
+            continue
+
+        def moved(match, blobs=section.get("blobs") or {}, written=written, own=not section.get("refs_at")):
+            path, start, end = match.group("path"), int(match.group("start")), match.group("end")
+            blob = blobs.get(path) if own and path in blobs else blob_at(repo, written, path)
+            old, new = file_text(repo, path, blob) if blob else None, file_text(repo, path, None)
+            if old is None or new is None or old == new:
+                return match.group(0)
+            start = code_change.moved_line(old, new, start)
+            return "%s:%d%s" % (path, start, "-%d" % max(start, code_change.moved_line(old, new, int(end))) if end else "")
+        for doc in guide_docs(repo, app_state, "dev"):
+            lines = [MOVING_REF_RE.sub(moved, line) if doc.section_at(i) == sid else line for i, line in enumerate(doc.lines)]
+            if lines != doc.lines:
+                host.write_text(doc.path, "\n".join(lines) + "\n")
+        docs_render.change_refs(facts, sid, lambda ref: MOVING_REF_RE.sub(moved, ref))
+        section["refs_at"] = head
+    if facts:
+        save_json(facts_file, facts)
+
+
+MOVING_REF_RE = re.compile(r"(?P<path>[A-Za-z0-9_.@+/-]+\.[A-Za-z0-9]+):(?P<start>\d+)(?:-(?P<end>\d+))?(?=`|$)")
+
+
+def _stamp(repo, app_state):
+    """Per section: dirty when one of its own files has uncommitted changes (not when anything in the tree does), and the
+    blob ids of its files for drift."""
+    working, stamped = set(changed_paths_outside_docs(repo)), 0
+    for section in app_state.get("sections", {}).values():
+        section["dirty"] = any(p in working for p in section.get("files", []))
+        sha = section.get("sha")
+        if not sha or section["dirty"] or section.get("blobs_at") == sha or not git(repo, "cat-file", "-t", sha, check=False).strip():
+            continue
+        section.update(blobs=_blob_ids(repo, sha, section.get("files", [])), blobs_at=sha)
+        section.pop("checked", None)            # it was about the version before this one
+        stamped += 1
+    pin_entries(repo, app_state, working)
+    return stamped
 
 
 def _changes_to_check(repo, app_state, stale, direct, modified, file_reasons, added):
@@ -845,16 +742,6 @@ def section_facts(text):
     return facts
 
 
-def _sections_of(docs):
-    out = {}
-    for doc in docs:
-        for _, sid in doc.anchors:
-            text = doc.section_text(sid)
-            if text is not None:
-                out[sid] = text
-    return out
-
-
 CODE_SKIP_DIRS = {".git", "node_modules", "vendor", "docs", "dist", "build", "target", ".idea", ".venv", "__pycache__"}
 
 
@@ -871,19 +758,6 @@ def _code_corpus(root):
             except OSError:
                 pass
     return "\n".join(chunks)
-
-
-def _first_column_spans(text):
-    """The backtick text in the first cell of each markdown table row (header and rule rows skipped)."""
-    spans = []
-    for line in text.splitlines():
-        cells = line.strip().strip("|").split("|")
-        if not line.lstrip().startswith("|") or set(cells[0].strip()) <= set("-: "):
-            continue
-        found = re.match(r"^\s*`([^`]+)`", cells[0])
-        if found:
-            spans.append(found.group(1))
-    return spans
 
 
 def _doc_files(repo, target):
@@ -930,101 +804,6 @@ def voice_problems(line):
 
 def _is_code_ref(path, ext, repo):
     return "/" in path or ext.lower() in CODE_EXTS or (Path(repo) / path).exists()
-
-
-def _diagrams_in(text):
-    """(kind, source) for every diagram in a markdown fragment; kind is flowchart, sequence, state or other.
-    The parts of a split flow are one diagram."""
-    found = []
-    for image in IMAGE_RE.findall(text):
-        name = Path(image).name
-        if IMAGE_NAME_RE.match(name).group("part") not in (None, "1"):
-            continue
-        kind = "sequence" if ".seq." in name else "flowchart" if ".flow." in name else "state" if ".state." in name else "other"
-        found.append((kind, image))
-    for body in MERMAID_BLOCK_RE.findall(text):
-        first = next((l.strip() for l in body.splitlines() if l.strip()), "")
-        kind = ("sequence" if first.startswith("sequenceDiagram") else "flowchart" if first.startswith(("flowchart", "graph"))
-                else "state" if first.startswith("stateDiagram") else "other")
-        found.append((kind, body))
-    return found
-
-
-def _drawio_xml(svg_text):
-    """Diagram XML embedded in a .drawio.svg (pages joined), and the page count; (None, 0) if not editable."""
-    match = re.search(r'\scontent="([^"]*)"', svg_text)
-    if not match:
-        return None, 0
-    pages = re.findall(r"<diagram\b[^>]*>(.*?)</diagram>", html.unescape(match.group(1)), re.S)
-    xml = []
-    for inner in (p.strip() for p in pages):
-        if inner.startswith("<"):
-            xml.append(inner)
-            continue
-        try:  # draw.io's compressed form: base64 of raw deflate of URL-encoded XML
-            xml.append(urllib.parse.unquote(zlib.decompress(base64.b64decode(inner), -15).decode("utf-8")))
-        except (ValueError, zlib.error, UnicodeDecodeError):
-            xml.append("")
-    return "\n".join(xml), len(pages)
-
-
-def _drawio_problems(path):
-    """(failures, warnings) for one .drawio.svg against diagrams.md §2, §8, §9."""
-    xml, pages = _drawio_xml(_read(path, 20_000_000))
-    if xml is None:
-        return [("diagram-not-editable", "no embedded draw.io XML (export with -e)")], []
-    failures, warnings = [], []
-    if pages > 1:
-        failures.append(("diagram-multi-page", "%d pages; only the first renders — split into files" % pages))
-    fills = {c.upper() for c in re.findall(r"fillColor=(#[0-9A-Fa-f]{6})", xml)} - {"#FFFFFF"}
-    if len(fills) < 2:
-        failures.append(("diagram-no-color", "fewer than 2 fill colors"))
-    if not re.search(r'value="[^"]*legend', xml, re.I):
-        failures.append(("diagram-no-legend", "no Legend box"))
-    if 'id="docgen-theme"' not in _read(path, 20_000_000):
-        warnings.append("diagram theme not applied yet (docs_tool.py svg-theme)")
-    return failures, warnings
-
-
-
-def _searchable_text(path):
-    """Everything a diagram file says, for the card number check."""
-    text = _read(path, 20_000_000)
-    if path.name.endswith(".archify.svg"):
-        return re.sub(r"(?<=\d)\.\d+", "", text)       # coordinates such as 311.6666666666667 look like card numbers
-    return text + "\n" + (_drawio_xml(text)[0] or "") if path.name.endswith(".drawio.svg") else text
-
-
-def missing_parts(text, diagrams_dir):
-    """Files of a split flow that the text doesn't show, although it shows another part of the same flow."""
-    shown = {Path(image).name for image in IMAGE_RE.findall(text)}
-    split = {m.group("id") for m in map(IMAGE_NAME_RE.match, shown) if m.group("part")}
-    drawn = [(path.name, IMAGE_NAME_RE.match(path.name)) for path in sorted(Path(diagrams_dir).glob("*.archify.svg"))]
-    return [name for name, m in drawn if m.group("part") and m.group("id") in split and name not in shown]
-
-
-def flow_section_problems(text, prefix, flow):
-    """Diagram and story rules for one flow's section (diagrams-flow.md §4–5). A sequence diagram and its
-    story are required only for full flows that call another system. A short section has no diagram."""
-    sid = "app-flow/%s" % flow["id"]
-    if flow_levels.level(flow) == "short":
-        return [] if prefix != "dev" or CODE_REF_RE.search(text) else [("flow-code-missing", "section '%s' has no file:line reference" % sid)]
-    kinds = {kind for kind, _ in _diagrams_in(text)}
-    needed = {"flowchart", "sequence"} if flow_levels.calls_another_system(flow) else {"flowchart"}
-    missing = needed - kinds
-    if missing:
-        return [("diagram-missing", "section '%s' has no %s" % (sid, " or ".join(sorted(missing))))]
-    if prefix != "dev" or "sequence" not in kinds:
-        return []
-    # every arrow line of the story carries its code reference inline (diagrams-flow.md §5)
-    seq_at = max(text.rfind(".seq."), text.rfind("sequenceDiagram"))
-    arrow_lines = [l for l in text[seq_at:].splitlines() if STORY_LINE_RE.match(l)]
-    bare = [STORY_LINE_RE.match(l).group(1) for l in arrow_lines if not CODE_REF_RE.search(l)]
-    if not arrow_lines:
-        return [("story-missing", "section '%s': no numbered arrow items under the sequence diagram" % sid)]
-    if bare:
-        return [("story-code-missing", "section '%s': arrow lines without an inline file:line reference: %s" % (sid, " ".join(bare)))]
-    return []
 
 
 DATA_OPS = ("insert", "modify", "delete", "deactivate")
@@ -1118,308 +897,183 @@ def data_problems(repo, app_state, facts):
 
 
 def cmd_pan_check(args):
-    """Unmasked card numbers in the given files, diagrams included."""
+    """Unmasked card numbers in the given files."""
     found = []
     for name in args.paths:
         path = Path(name)
         for file in (sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]):
-            for i, line in enumerate(_searchable_text(file).splitlines(), start=1):
+            for i, line in enumerate(_read(file, 20_000_000).splitlines(), start=1):
                 found += [{"file": str(file), "line": i, "pan": pan[:6] + "…"} for pan in find_pans(line)]
     emit({"ok": not found, "found": found}, 1 if found else 0)
 
 
-def cmd_check_fragment(args):
-    """A flow agent's self-check before it finishes: its fragment against the rules validate will apply
-    after assembly (diagrams, stories, code references in range, no code in the User Guide)."""
-    repo = Path(args.repo).resolve()
-    frag = Path(args.fragment_dir)
-    if not frag.is_absolute():
-        frag = repo / frag
-    app_state = load_json(args.app_state)
-    flow = next((f for f in app_state.get("flows", []) if f["id"] == frag.name), {"id": frag.name})
-    part = load_json(frag / "state.json") if (frag / "state.json").exists() else {}
-    flow = dict(flow, **part.get("flow", {}))
-    files = FileAtCommit(repo)
+def _guide_pages(repo, app_id, only=None, out=None):
+    """Build the pages of both guides: {"open": [start pages], "problems": {"user/<page>": [what to correct]},
+    "flows_without_page": {guide: [flow id]}}."""
+    import archify
+    import guide_pages
+    guides = [guide for guide in guide_pages.GUIDES if page_files.folder(repo, app_id, guide).is_dir()]
+    if not guides:
+        raise ValueError("%s has no page drafts: %s doesn't exist" % (app_id, page_files.folder(repo, app_id, "user").parent.as_posix()))
+    out = Path(out).resolve() if out else _work(repo, "pages", app_id, *(["preview"] if only else []))
+    try:
+        problems = {guide: guide_pages.build(repo, app_id, guide, out / guide, only) for guide in guides}
+    except archify.ArchifyMissing as error:
+        raise RuntimeError("%s: run setup_check.py" % error)
+    without = {} if only else {guide: guide_pages.flows_without_page(repo, app_id, guide) for guide in guides}
+    return {"open": [(out / guide / ("%s.html" % (only or page_files.START_PAGE))).as_posix() for guide, pages in problems.items() if not any(pages.values())],
+            "problems": {"%s/%s" % (guide, page): found for guide, pages in problems.items() for page, found in pages.items() if found},
+            "flows_without_page": {guide: flows for guide, flows in without.items() if flows}}
+
+
+def cmd_pages(args):
+    result = _guide_pages(Path(args.repo).resolve(), args.app, args.only, args.out)
+    emit(result, 1 if result["problems"] else 0)
+
+
+def _facts_problems(repo, app_state, facts_file):
+    """(rule, message) for what the pages show from the facts file and the app state."""
     problems = []
-    similar = flow_levels.similar(flow, app_state.get("flows", []))
-    details = load_json(frag / "facts.json").get("flow_details", {}).get(frag.name, {}) if (frag / "facts.json").exists() else {}
-    told = {s.get("flow") for s in details.get("similar", []) if all((s.get("difference") or {}).get(lang) for lang in ("en", "id"))}
-    if (frag / "dev.md").exists():
-        for other in (s for s in similar if s["id"] not in told):
-            problems.append({"file": "facts.json", "rule": "similar-missing", "message": "flow_details.%s.similar has no difference (en, id) for `%s`" % (frag.name, other["id"])})
-    for kind in ("dev", "op"):
-        path = frag / ("%s.md" % kind)
-        if not path.exists():
-            problems.append({"file": path.name, "rule": "fragment-missing", "message": "no %s.md" % kind})
-            continue
-        text = path.read_text(encoding="utf-8")
-        for rule, message in flow_section_problems(text, kind, flow):
-            problems.append({"file": path.name, "rule": rule, "message": message})
-        for i, line in enumerate(text.splitlines(), start=1):
-            for m in CODE_REF_RE.finditer(line):
-                if not _is_code_ref(m.group(1), m.group(2), repo):
-                    continue
-                if kind == "op":
-                    problems.append({"file": path.name, "line": i, "rule": "code-ref-in-user-guide", "message": m.group(0)})
-                    continue
-                start = int(m.group(3)); end = int(m.group(4) or start)
-                count = files.line_count(None, m.group(1))
-                if count is None:
-                    problems.append({"file": path.name, "line": i, "rule": "code-ref-file", "message": "%s not found" % m.group(1)})
-                elif end > count or end < start:
-                    problems.append({"file": path.name, "line": i, "rule": "code-ref-lines", "message": "%s: file has %d lines" % (m.group(0), count)})
-        for image in IMAGE_RE.findall(text):
-            target = repo / DOCS_DIR / app_state.get("app_id", "") / image
-            if not image.startswith("http") and not target.exists():
-                problems.append({"file": path.name, "rule": "image-missing", "message": image})
-        for name in missing_parts(text, repo / DOCS_DIR / app_state.get("app_id", "") / "diagrams"):
-            problems.append({"file": path.name, "rule": "diagram-part-missing", "message": "%s isn't shown: a split flow needs all its parts" % name})
-    emit({"ok": not problems, "problems": problems}, 1 if problems else 0)
+    for i, line in enumerate(_read(facts_file, 20_000_000).splitlines(), start=1):
+        problems += [("pan-unmasked", "line %d: card number %s… not masked (first 6 and last 4 only)" % (i, pan[:6])) for pan in find_pans(line)]
+    facts = load_json(facts_file)
+    problems += data_problems(repo, app_state, facts)
+    if facts.get("logs"):               # an operator greps for them
+        corpus = _code_corpus(repo / app_state.get("root", "."))
+        for log in facts["logs"]:
+            missing = [part.strip() for part in re.split(r"<[^>]*>", log.get("message") or "") if len(part.strip()) >= 4 and part.strip() not in corpus]
+            if missing:
+                problems.append(("log-message-unknown", "the log message `%s` isn't in the app's code (`%s`)" % (log["message"], missing[0])))
+    for machine in app_state.get("state_machines", []) if app_state.get("fsm") else []:
+        values, transitions = {str(st.get("value")) for st in machine.get("states", [])}, machine.get("transitions", [])
+        if len(values) < 3 or len(transitions) < 3:
+            problems.append(("fsm-threshold", "state machine %s has %d states and %d transitions (needs 3 and 3)" % (machine.get("id"), len(values), len(transitions))))
+        problems += [("fsm-transition", "state machine %s: %s → %s uses an unknown state" % (machine.get("id"), t.get("from"), t.get("to")))
+                     for t in transitions if str(t.get("from")) not in values or str(t.get("to")) not in values]
+    return problems
 
 
-# what a script or another agent adds after the app agent (validate --draft)
-LATER = {"subtitle", "code-ref-not-linked", "flow-not-assembled", "flow-section-missing"}
+def _only_in_user_guide(repo, app_state, facts_file):
+    """One warning per section of the User Guide with numbers, config keys or status codes that neither the Dev Guide nor
+    the facts file has: one of them is wrong."""
+    sections = _app_sections(repo, app_state)
+    raw = facts_file.read_text(encoding="utf-8")
+    known = section_facts(raw) | set(re.findall(r'"(?:key|name|message|symptom)":\s*"([^"]+)"', raw)) | section_facts("\n".join(sections["dev"].values()))
+    warnings = []
+    for sid, text in sorted(sections["op"].items()):
+        odd = sorted(f for f in section_facts(text) - known if FACT_UNIT_RE.fullmatch(f) or FACT_KEY_RE.match(f) or STATUS_RE.match(f.lstrip("#"))) if sid != DATA_SECTION else []
+        if odd:
+            warnings.append("fact-mismatch %s: only in the User Guide: %s" % (sid, ", ".join(f.lstrip("#") for f in odd[:6])))
+    return warnings
 
 
 def cmd_validate(args):
+    """Build an app's guides and check the facts that they show. --draft: only the start page, for the app agent, whose
+    app has no flow pages yet."""
+    import docs_render
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
-    sections = app_state.get("sections", {})
-    files = FileAtCommit(repo)
-    failures, warnings = [], []
-    checked_images = set()
-
-    def fail(doc, line, rule, message):
-        if not (args.draft and (rule in LATER or DATA_SECTION in message)):
-            failures.append({"doc": doc, "line": line, "rule": rule, "message": message})
-
-    docs = {kind: [Doc(p, repo) for p in _doc_files(repo, app_state.get("docs", {}).get(kind, ""))]
-            for kind in ("dev", "operator")}
-    env_secrets = _secret_values_from_env_files(repo)
-    state_file = repo / DOCS_DIR / ".docgen" / "state.json"
-    repo_template = app_template(app_state, load_json(state_file) if state_file.exists() else {})
-    base_url = web_url(repo)
-    if base_url is None:
-        warnings.append("no 'origin' remote: code references can't be checked as GitLab permalinks")
-
-    for kind, doc_list in docs.items():
-        prefix = "dev" if kind == "dev" else "op"
-        if not doc_list:
-            fail(app_state.get("docs", {}).get(kind, "?"), 0, "doc-missing", "%s doc not found" % kind)
-            continue
-        all_ids = {sid for d in doc_list for _, sid in d.anchors}
-        anchor_list = [sid for d in doc_list for _, sid in d.anchors]
-        for dup in sorted({x for x in anchor_list if anchor_list.count(x) > 1}):
-            fail(doc_list[0].rel, 0, "anchor-duplicate", "section '%s' appears %d times" % (dup, anchor_list.count(dup)))
-        required_ids = [sid for sid in REQUIRED_SECTIONS[prefix] if SECTIONS_SINCE.get(sid, 0) <= repo_template]
-        required_ids += ["state-machine"] if app_state.get("fsm") and app_state.get("state_machines") else []
-        for required in required_ids:
-            if required not in all_ids:
-                fail(doc_list[0].rel, 0, "section-missing", "required section '%s' has no anchor" % required)
-        full_text = "\n".join("\n".join(d.lines) for d in doc_list)
-        for leftover in re.findall(r'<!--\s*docgen:flow id="([^"]+)"', full_text):
-            fail(doc_list[0].rel, 0, "flow-not-assembled", "flow '%s' placeholder left: its fragment was never assembled" % leftover)
-
-        for flow in app_state.get("flows", []):
-            if flow.get("label") and flow["label"] not in full_text:
-                fail(doc_list[0].rel, 0, "flow-missing", "flow '%s' (%s) not mentioned" % (flow["id"], flow["label"]))
-            if flow_levels.has_section(flow) and flow.get("status", "active") == "active":
-                sid = "app-flow/%s" % flow["id"]
-                text = next((d.section_text(sid) for d in doc_list if d.section_text(sid) is not None), None)
-                if text is None:
-                    fail(doc_list[0].rel, 0, "flow-section-missing", "%s flow '%s' has no section" % (flow_levels.level(flow), flow["id"]))
-                    continue
-                for rule, message in flow_section_problems(text, prefix, flow):
-                    fail(doc_list[0].rel, 0, rule, message)
-
-        for machine in app_state.get("state_machines", []) if app_state.get("fsm") else []:
-            sid = "state-machine/%s" % machine.get("id")
-            text = next((d.section_text(sid) for d in doc_list if d.section_text(sid) is not None), None)
-            if text is None:
-                fail(doc_list[0].rel, 0, "fsm-section-missing", "state machine '%s' has no section" % machine.get("id"))
-                continue
-            if "state" not in {kind for kind, _ in _diagrams_in(text)}:
-                fail(doc_list[0].rel, 0, "diagram-missing", "section '%s' has no state diagram" % sid)
-            if prefix == "dev" and any(st.get("inferred") for st in machine.get("states", [])) and "**Unverified:**" not in text:
-                fail(doc_list[0].rel, 0, "fsm-unverified", "'%s' has inferred state names but no Unverified mark" % sid)
-
-        for sid, minimum in DIAGRAM_SECTIONS[prefix].items():
-            text = next((d.section_text(sid) for d in doc_list if d.section_text(sid) is not None), None)
-            if text is not None and len(_diagrams_in(text)) < minimum:
-                fail(doc_list[0].rel, 0, "diagram-missing", "section '%s' needs %d diagram(s)" % (sid, minimum))
-
-        for doc in doc_list:
-            text = "\n".join(doc.lines)
-            for name in missing_parts(text, repo / DOCS_DIR / app_state.get("app_id", "") / "diagrams"):
-                fail(doc.rel, 0, "diagram-part-missing", "%s isn't shown: a split flow needs all its parts" % name)
-            for block in MERMAID_BLOCK_RE.finditer(text):
-                first = block.group(1).lstrip().split("\n", 1)[0]
-                if first.startswith(("flowchart", "graph")) and "classDef" not in block.group(1):
-                    fail(doc.rel, text.count("\n", 0, block.start()) + 1, "diagram-no-color", "Mermaid flowchart without classDef colors")
-            for line_index, sid in doc.anchors:
-                rest = [l for l in doc.lines[line_index + 1:line_index + 4] if l.strip()]
-                if not rest or not HEADING_RE.match(rest[0]):
-                    fail(doc.rel, line_index + 1, "anchor-heading", "anchor '%s' not followed by a ## heading" % sid)
-                elif len(rest) < 2 or not SUBTITLE_RE.match(rest[1].strip()):
-                    fail(doc.rel, line_index + 1, "subtitle", "section '%s' has no valid provenance subtitle" % sid)
-            for i, line in enumerate(doc.lines, start=1):
-                ranges = []
-                for image in IMAGE_RE.findall(line):
-                    target = (doc.path.parent / image).resolve()
-                    if not target.is_file():
-                        fail(doc.rel, i, "diagram-file", "diagram file not found: %s" % image)
-                    elif target not in checked_images:
-                        checked_images.add(target)
-                        problems, notes = _drawio_problems(target) if image.endswith(".drawio.svg") else ([], [])  # archify checks its own
-                        for rule, message in problems:
-                            fail(doc.rel, i, rule, "%s: %s" % (image, message))
-                        for pan in find_pans(_searchable_text(target)):
-                            fail(doc.rel, i, "pan-unmasked", "%s: card number %s… not masked (first 6 and last 4 only)" % (image, pan[:6]))
-                        warnings.extend("%s: %s" % (image, note) for note in notes)
-                if kind == "operator" and not ANCHOR_RE.match(line.strip()) and not line.startswith(">"):
-                    warnings += ["%s:%d %s" % (doc.rel, i, problem) for problem in voice_problems(line)]
-                for match in CODE_REF_RE.finditer(line):
-                    path, ext, start, end = match.group(1), match.group(2), int(match.group(3)), match.group(4)
-                    if not _is_code_ref(path, ext, repo):
-                        continue
-                    if kind == "operator":
-                        fail(doc.rel, i, "operator-code-ref", "operator guide must not cite file:line (%s)" % match.group(0))
-                        continue
-                    end = int(end) if end else start
-                    section = sections.get("dev:%s" % doc.section_at(i - 1), {})
-                    sha = None if section.get("dirty") else (section.get("sha") or "HEAD")
-                    linked = next((m for m in LINKED_REF_RE.finditer(line) if m.start() <= match.start() < m.end()), None)
-                    if base_url and linked is None:
-                        fail(doc.rel, i, "code-ref-not-linked", "%s is not a GitLab permalink (conventions §5)" % match.group(0))
-                    elif linked is not None and section.get("sha"):
-                        expected = permalink(base_url or "", section["sha"], path, start, end if match.group(4) else None)
-                        if base_url and linked.group(4) != expected:
-                            warnings.append("%s:%d link for %s doesn't point at the section's commit (%s)" % (doc.rel, i, match.group(0), section["sha"][:7]))
-                    count = files.line_count(sha, path)
-                    where = "working tree" if sha is None else sha[:7]
-                    if count is None:
-                        fail(doc.rel, i, "code-ref-file", "%s not found at %s" % (path, where))
-                    elif start < 1 or end < start or end > count:
-                        fail(doc.rel, i, "code-ref-lines", "%s:%d-%d outside file (%d lines at %s)" % (path, start, end, count, where))
-                    else:
-                        ranges.append("\n".join((files.lines(sha, path) or [])[start - 1:end]))
-                if kind == "dev" and ranges:
-                    # a sentence that names functions should cite lines that contain at least one of them
-                    symbols = []
-                    for span in re.findall(r"`([^`\n]+)`", LINKED_REF_RE.sub("", line)):
-                        m = SYMBOL_RE.match(span.strip())
-                        if m and ("." in m.group(1) or "(" in span or re.search(r"[a-z][A-Z]", m.group(1))):
-                            symbols.append(m.group(1).split(".")[-1])
-                    if symbols and not any(sym in rng for sym in symbols for rng in ranges):
-                        warnings.append("%s:%d none of %s appears in the cited lines" % (doc.rel, i, ", ".join("`%s`" % x for x in symbols[:3])))
-                if kind == "operator" and any(mark in line for mark in DEV_ONLY_MARKS):
-                    fail(doc.rel, i, "operator-mark", "dev-only mark in operator guide")
-                for rule, message in leaks(line, env_secrets):
-                    fail(doc.rel, i, rule, message)
-
-    for machine in app_state.get("state_machines", []) if app_state.get("fsm") else []:
-        values = {str(st.get("value")) for st in machine.get("states", [])}
-        transitions = machine.get("transitions", [])
-        if len(values) < 3 or len(transitions) < 3:
-            fail(args.app_state, 0, "fsm-threshold", "'%s' has %d states / %d transitions (needs 3 / 3)" % (machine.get("id"), len(values), len(transitions)))
-        for t in transitions:
-            if str(t.get("from")) not in values or str(t.get("to")) not in values:
-                fail(args.app_state, 0, "fsm-transition", "'%s' transition %s → %s uses an unknown state" % (machine.get("id"), t.get("from"), t.get("to")))
-
-    # rendered tables and lists (template 4): present, and identical to what the facts file renders
-    if repo_template >= 4:
-        import docs_render
-        rendered = docs_render.render_app(repo, app_state, check=True)
-        for item in rendered["changed"]:
-            fail(item.split(":")[0], 0, "render-stale", "%s differs from the facts file: run docs_tool.py render (don't edit rendered blocks by hand)" % item)
-        for item in rendered["missing_blocks"]:
-            fail(args.app_state, 0, "render-missing", "rendered block missing: %s" % item)
-        warnings.extend("unknown rendered block %s" % b for b in rendered["unknown_blocks"])
-
-    facts_file = repo / DOCS_DIR / ".docgen" / "facts" / ("%s.json" % app_state.get("app_id", ""))
+    app_id = app_state["app_id"]
+    built = _guide_pages(repo, app_id, page_files.START_PAGE if args.draft else None)
+    failures = [{"rule": "page", "doc": page, "message": message} for page, found in built["problems"].items() for message in found]
+    failures += [{"rule": "flow-without-page", "doc": guide, "message": "no page and no section for: %s" % ", ".join(flows)} for guide, flows in built["flows_without_page"].items()]
+    facts_file, warnings = docs_render.facts_path(repo, app_id), []
     if facts_file.exists():
-        facts_rel = facts_file.relative_to(repo).as_posix()
-        for i, line in enumerate(_read(facts_file, 20_000_000).splitlines(), start=1):
-            for pan in find_pans(line):
-                fail(facts_rel, i, "pan-unmasked", "card number %s… not masked (first 6 and last 4 only)" % pan[:6])
-        for rule, message in data_problems(repo, app_state, load_json(facts_file)):
-            fail(facts_rel, 0, rule, message)
+        failures += [{"rule": rule, "doc": "facts", "message": message} for rule, message in _facts_problems(repo, app_state, facts_file)]
+        warnings = _only_in_user_guide(repo, app_state, facts_file)
+    emit({"ok": not failures, "failures": failures, "warnings": warnings, "open": built["open"]}, 1 if failures else 0)
 
-    # log messages and metric names in the User Guide must exist in the app's code (an operator greps for them)
-    op_secs = _sections_of(docs["operator"])
-    corpus = None
-    for sid, rule, fatal in (("log-index", "log-message-unknown", True), ("alerts", "metric-unknown", False)):
-        if sid not in op_secs:
-            continue
-        if corpus is None:
-            corpus = _code_corpus(repo / app_state.get("root", "."))
-        for cell in _first_column_spans(op_secs[sid]):
-            fragments = [f.strip() for f in re.split(r"<[^>]*>", cell) if len(f.strip()) >= 4]
-            missing = [f for f in fragments if f not in corpus]
-            if fragments and missing:
-                message = "'%s' lists `%s`, but `%s` isn't in the app's code" % (sid, cell, missing[0])
-                if fatal:
-                    fail(docs["operator"][0].rel, 0, rule, message)
-                else:
-                    warnings.append(message + " (fine if the name is built at runtime)")
 
-    if base_url:
-        unpushed = sorted({sec["sha"] for key, sec in sections.items() if key.startswith("dev:") and sec.get("sha")
-                           and not is_pushed(repo, sec["sha"])})
-        for sha in unpushed:
-            warnings.append("commit %s isn't on any remote branch: its code links 404 until it is pushed" % sha[:7])
+# ---------------------------------------------------------------- the sections of the guides
 
-    # the same section in both guides must not disagree on numbers, keys or status codes
-    # A User Guide fact must exist somewhere in the Dev Guide or the facts file, not necessarily in the
-    # same section (the guides arrange things differently). One warning per section, with a count.
-    dev_sections, op_sections = _sections_of(docs["dev"]), _sections_of(docs["operator"])
-    op_sections.pop("data-guide", None)    # operator-only by design: SQL and table facts have no Dev Guide twin
-    known = set()
-    for text in dev_sections.values():
-        known |= section_facts(text)
-    if facts_file.exists():
-        raw = facts_file.read_text(encoding="utf-8")
-        known |= section_facts(raw)
-        known |= set(re.findall(r'"(?:key|name|message|symptom)":\s*"([^"]+)"', raw))
-    for sid in sorted(op_sections):
-        odd = sorted(f for f in section_facts(op_sections[sid])
-                     if (FACT_UNIT_RE.fullmatch(f) or FACT_KEY_RE.match(f) or STATUS_RE.match(f.lstrip("#")))
-                     and f not in known and f.lstrip("#") not in {k.lstrip("#") for k in known})
-        if odd:
-            warnings.append("fact-mismatch in '%s': %d fact(s) only in the User Guide: %s" % (sid, len(odd), ", ".join("`%s`" % f for f in odd[:5])))
+class PageDoc(Doc):
+    """A page draft; its sections are those of page_files.sections."""
 
-    ids = [f["id"] for f in app_state.get("flows", [])]
-    duplicates = sorted({i for i in ids if ids.count(i) > 1})
-    if duplicates:
-        fail(args.app_state, 0, "flow-id-duplicate", "duplicate flow ids: %s" % ", ".join(duplicates))
-    if not app_state.get("flows"):
-        warnings.append("no flows recorded in app state")
+    def __init__(self, path, repo, flow_ids):
+        super().__init__(path, repo)
+        self.anchors = page_files.sections(self.path.name[:-len(page_files.ENDING)], self.lines, flow_ids)
 
-    payload = {"ok": not failures, "failures": failures, "warnings": warnings,
-               "stats": {"flows": len(ids), "levels": flow_levels.counts(app_state.get("flows", [])),
-                         "sections": len(sections)}}
-    emit(payload, 0 if not failures else 1)
+
+def has_pages(app_state):
+    return (app_state.get("template_version") or 0) >= 6
+
+
+def flow_ids(app_state):
+    return [f["id"] for f in app_state.get("flows", [])]
+
+
+def markdown_docs(repo, app_state, kind):
+    """The Markdown files of the "dev" or "op" guide that a version before 5.0 wrote, if they are still there."""
+    repo = Path(repo).resolve()
+    target = (app_state.get("markdown") or app_state.get("docs") or {}).get("dev" if kind == "dev" else "operator")
+    return [Doc(path, repo) for path in _doc_files(repo, target)] if target else []
+
+
+def guide_docs(repo, app_state, kind):
+    """The files of the "dev" or "op" guide: its page drafts, or its Markdown files while the app isn't converted."""
+    if not has_pages(app_state):
+        return markdown_docs(repo, app_state, kind)
+    repo = Path(repo).resolve()
+    return [PageDoc(path, repo, flow_ids(app_state)) for path in page_files.drafts(repo, app_state["app_id"], page_files.GUIDE[kind]).values()]
+
+
+def _sections_of(docs):
+    out = {}
+    for doc in docs:
+        for _, sid in doc.anchors:          # a very large flow is one section on several pages
+            out[sid] = "\n".join(filter(None, [out.get(sid), doc.section_text(sid)]))
+    return out
+
+
+def _app_sections(repo, app_state):
+    """{"dev" or "op": {section id: text}}, as people and agents wrote it; the data guide's text is its facts."""
+    import docs_render
+    out = {kind: _sections_of(guide_docs(repo, app_state, kind)) for kind in ("dev", "op")}
+    data = docs_render.load_facts(repo, app_state["app_id"]).get("data")
+    if data and has_pages(app_state):
+        out["op"][DATA_SECTION] = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return out
+
+
+def section_place(docs, sid):
+    """{"file", "lines"} of a section in these guide files, with `more_files` when it goes on there, or None."""
+    found = [(doc, start) for doc in docs for start, known in doc.anchors if known == sid]
+    if not found:
+        return None
+    doc, start = found[0]
+    place = {"file": doc.rel, "lines": "%d-%d" % (start + 1, start + 1 + doc.section_text(sid).count("\n"))}
+    return dict(place, more_files=[d.rel for d, _ in found[1:]]) if len(found) > 1 else place
+
+
+def missing_sections(repo, app_state):
+    """The sections that an app should have and that aren't written yet in both guides."""
+    there = _app_sections(repo, app_state)
+    wanted = [page_files.START_PAGE] + ["app-flow/%s" % f["id"] for f in flow_levels.active(app_state.get("flows", [])) if flow_levels.has_section(f)]
+    return [sid for sid in wanted if not (sid in there["dev"] and sid in there["op"])]
 
 
 # ---------------------------------------------------------------- facts
+# ---------------------------------------------------------------- facts
 
-def _app_sections(repo, app_state):
-    return {kind: _sections_of(guide_docs(repo, app_state, kind)) for kind in ("dev", "op")}
+
+def _filled_pages(repo, app_state):
+    """{"dev" or "op": {page name: its text}}, with the tables from the facts, as a reader sees them."""
+    import guide_pages
+    return {kind: guide_pages.texts(repo, app_state["app_id"], guide) for kind, guide in page_files.GUIDE.items()}
 
 
 def cmd_facts_snapshot(args):
-    repo = Path(args.repo).resolve()
-    sections = _app_sections(repo, load_json(args.app_state))
-    snap = {kind: {sid: sorted(section_facts(text)) for sid, text in secs.items()} for kind, secs in sections.items()}
+    pages = _filled_pages(Path(args.repo).resolve(), load_json(args.app_state))
+    snap = {kind: {page: sorted(section_facts(text)) for page, text in texts.items()} for kind, texts in pages.items()}
     save_json(args.out, snap)
-    emit({"ok": True, "sections": sum(len(v) for v in snap.values())})
+    emit({"ok": True, "pages": sum(len(v) for v in snap.values())})
 
 
 def cmd_facts_diff(args):
     """Facts lost or introduced since a snapshot. With --strict (after the humanizer) any change fails."""
     repo = Path(args.repo).resolve()
     before = load_json(args.before)
-    now = _app_sections(repo, load_json(args.app_state))
+    now = _filled_pages(repo, load_json(args.app_state))
     changes = []
     for kind in ("dev", "op"):
         if args.only and kind != args.only:
@@ -1428,7 +1082,7 @@ def cmd_facts_diff(args):
             new = section_facts(now[kind].get(sid, ""))
             lost, added = sorted(set(old) - new), sorted(new - set(old))
             if lost or added:
-                changes.append({"doc": kind, "section": sid, "lost": lost, "added": added})
+                changes.append({"doc": kind, "page": sid, "lost": lost, "added": added})
     emit({"ok": not changes, "changes": changes}, 1 if (changes and args.strict) else 0)
 
 
@@ -1450,13 +1104,27 @@ def _keep_blocks(lines):
     return out
 
 
+def _as_page_text(block):
+    """A block from a Markdown guide, without the two forms that a page doesn't have: small headings and quotes."""
+    out, in_code = [], False
+    for line in block:
+        in_code ^= line.startswith("```")
+        out.append(line if in_code else re.sub(r"^#{1,6} +(.+)$", r"**\1**", re.sub(r"^> ?", "", line)))
+    return out
+
+
+def _is_in(block, text):
+    """An agent can have copied a hand-written block without its two marker lines."""
+    return "\n".join(block.split("\n")[1:-1]) in text
+
+
 def keep_blocks(repo, app_state):
-    """Every hand-written block of an app's guides: {"dev" or "op": {section id: [text]}}."""
+    """Every hand-written block of an app's guides, as it can stand on a page: {"dev" or "op": {section id: [text]}}."""
     found = {}
     for kind in ("dev", "op"):
         for doc in guide_docs(repo, app_state, kind):
             for start, end in _keep_blocks(doc.lines):
-                found.setdefault(kind, {}).setdefault(doc.section_at(start) or "", []).append("\n".join(doc.lines[start:end + 1]))
+                found.setdefault(kind, {}).setdefault(doc.section_at(start) or "", []).append("\n".join(_as_page_text(doc.lines[start:end + 1])))
     return found
 
 
@@ -1480,7 +1148,7 @@ def cmd_keep_restore(args):
                 text = doc.section_text(sid) if sid else "\n".join(doc.lines)
                 if text is None:
                     continue
-                missing = [b for b in blocks if b not in text]
+                missing = [b for b in blocks if not _is_in(b, text)]
                 if missing:
                     pos = next((i for i, (line_index, s_id) in enumerate(doc.anchors) if s_id == sid), None)
                     end = doc.anchors[pos + 1][0] if pos is not None and pos + 1 < len(doc.anchors) else len(doc.lines)
@@ -1492,27 +1160,24 @@ def cmd_keep_restore(args):
     emit({"restored": restored, "moved": homeless})
 
 
-HOMELESS = {"dev": ("dev-notes", "From the earlier section `%s`:"), "op": ("troubleshooting", "Catatan dari bagian lama `%s`:")}
+HOMELESS = {"dev": ("## Notes from earlier docs {#kept-notes}", "From the earlier section `%s`:"),
+            "op": ("## Catatan dari dokumen lama {#kept-notes}", "Catatan dari bagian lama `%s`:")}
 
 
 def _place_homeless(repo, app_state, snap):
-    """Keep blocks whose section doesn't exist any more: at the end of the section around it, else of the notes
-    (Dev Guide) or troubleshooting (User Guide), with the old section's name above. Returns those section keys."""
+    """Keep blocks whose section doesn't exist any more: in a section of their own at the end of the start page, with the
+    old section's name above. Returns those section keys."""
     moved = []
     for kind, blocks_of in snap.items():
-        notes, lead = HOMELESS[kind]
+        heading, lead = HOMELESS[kind]
         for sid, blocks in blocks_of.items():
-            docs = guide_docs(repo, app_state, kind)
-            text = "\n".join("\n".join(d.lines) for d in docs)
-            lost = [b for b in blocks if b not in text]
-            if not lost or not docs:
-                continue
-            place = next(((d, i) for want in (sid.rsplit("/", 1)[0], notes) for d in docs for i, (_, s) in enumerate(d.anchors) if s == want), None)
-            doc, at = place or (docs[-1], len(docs[-1].anchors) - 1)
-            end = doc.anchors[at + 1][0] if at + 1 < len(doc.anchors) else len(doc.lines)
-            lines = doc.lines[:end] + ["", lead % sid, ""] + "\n\n".join(lost).split("\n") + [""] + doc.lines[end:]
-            host.write_text(doc.path, "\n".join(lines) + "\n")
-            moved.append("%s:%s" % (kind, sid))
+            text = "\n".join("\n".join(doc.lines) for doc in guide_docs(repo, app_state, kind))
+            lost = [b for b in blocks if not _is_in(b, text)]
+            start = page_files.draft(repo, app_state["app_id"], page_files.GUIDE[kind], page_files.START_PAGE)
+            if lost and start.exists():
+                before = start.read_text(encoding="utf-8").rstrip("\n")
+                host.write_text(start, "\n\n".join([before] + ([] if heading in before else [heading]) + [lead % sid] + lost) + "\n")
+                moved.append("%s:%s" % (kind, sid))
     return moved
 
 
@@ -1530,50 +1195,29 @@ TELL_RES = [
     ("not only … but also", re.compile(r"\bTidak hanya\b.*\btetapi juga\b", re.I)),
     ("empty closing", re.compile(r"\bSemoga (bermanfaat|membantu)\b", re.I)),
 ]
-PROSE_SKIP_RE = re.compile(r"^(#|>|<!--|!\[|\||```)")
 
 
-def _prose_paragraphs(doc, section_ids):
-    """Prose paragraphs (list items count as one each) in the given sections, skipping headings,
-    subtitles, marks, tables, code, images and rendered blocks: those must not change."""
-    out, current, in_fence, in_render = [], [], False, False
-    section_ids = set(section_ids) if section_ids else None
+ROW_TEXT = {"@steps": 2, "@details": 1, "@callout": 0}      # which cell of a row holds prose
 
-    def close(end):
-        if current:
-            # text is the paragraph exactly as in the file, so the humanizer can Edit it in place
-            start, text = current[0][0], "\n".join(t for _, t in current)
-            sid = doc.section_at(start)
-            if section_ids is None or sid in section_ids:
-                out.append({"doc": doc.rel, "section": sid, "start": start + 1, "end": end, "text": text})
-            current.clear()
 
-    for i, line in enumerate(doc.lines):
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            close(i)
+def _prose(doc):
+    """The Indonesian prose of a page draft: [{"doc", "section", "line", "text"}], each text exactly as in the file. Leaves
+    out what must not change: headings, diagrams, code, short table cells and hand-written blocks."""
+    out, block, in_code, in_keep = [], None, False, False
+    for number, line in enumerate(doc.lines, start=1):
+        in_code ^= line.startswith("```")
+        in_keep = bool(KEEP_START_RE.match(line.strip())) or in_keep and not KEEP_END_RE.match(line.strip())
+        if not line.startswith("|"):
+            block = line.split(" ", 1)[0] if line.startswith("@") else None
+        if in_code or in_keep or not line.strip() or line.startswith(("#", "@", "```", "<!--")):
             continue
-        if docs_render_marker(stripped) == "start" or KEEP_START_RE.match(stripped):
-            in_render = True
-        if in_fence or in_render or not stripped or PROSE_SKIP_RE.match(stripped):
-            close(i)
-            if docs_render_marker(stripped) == "end" or KEEP_END_RE.match(stripped):
-                in_render = False
-            continue
-        if re.match(r"^(\d+\.|[-*])\s", stripped) or re.match(r"^\*\*[A-Z]\.", stripped):
-            close(i)
-        current.append((i, line))
-    close(len(doc.lines))
+        texts = [re.sub(r"^\s*(?:\d+\.|[-*](?: \[[ x]\])?)\s+", "", line)]
+        if line.startswith("|"):
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
+            texts = cells if block is None else cells[ROW_TEXT[block]:ROW_TEXT[block] + 1] if block in ROW_TEXT else []
+            texts = [text for text in texts if len(text.split()) >= 4]
+        out += [{"doc": doc.rel, "section": doc.section_at(number - 1), "line": number, "text": text} for text in texts]
     return out
-
-
-def docs_render_marker(stripped):
-    if re.match(r'^<!--\s*docgen:render\s', stripped):
-        return "start"
-    if re.match(r"^<!--\s*/docgen:render\s*-->", stripped):
-        return "end"
-    return None
 
 
 # Which facts fields each User Guide block shows (Indonesian `id` text only; `manual` is people's text).
@@ -1662,48 +1306,34 @@ def cmd_facts_set(args):
 
 
 def cmd_humanize_plan(args):
-    """Everything the humanizer should polish in the User Guide sections in scope (default: all):
-    every prose paragraph, and the Indonesian facts text its tables and lists are rendered from.
-    Each paragraph lists the AI tells found in it, as hints. Keep blocks and `manual` facts are
-    people's text and never included."""
+    """Everything the humanizer should polish in the User Guide sections in scope (default: all): the prose of the pages,
+    and the Indonesian facts text of the tables that these sections bring. Each text lists the AI tells found in it, as
+    hints. Keep blocks and `manual` facts are people's text and never included."""
     import docs_render
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
-    target = app_state.get("docs", {}).get("operator", "")
-    scope = [s.split(":", 1)[1] for s in args.scope.split(",")] if args.scope else None
-    facts = docs_render.load_facts(repo, app_state.get("app_id", ""))
-    paragraphs, strings, seen = [], [], set()
-    for path in _doc_files(repo, target):
-        doc = Doc(path, repo)
-        for para in _prose_paragraphs(doc, scope):
-            prose = re.sub(r"`[^`]*`", "", " ".join(para["text"].split()))
-            hints = [name for name, rx in TELL_RES if rx.search(prose)]
-            hints += ["pronoun"] if PRONOUN_RE.search(prose) else []
-            hints += ["slang"] if SLANG_RE.search(prose) else []
-            hints += ["dash"] if DASH_RE.search(prose) else []
-            paragraphs.append(dict(para, hints=hints))
-        for i, line in enumerate(doc.lines):
-            m = re.match(r'^<!--\s*docgen:render\s+id="([^"]+)"', line.strip())
-            if m and (scope is None or doc.section_at(i) in scope):
-                for fpath, text in _table_strings(facts, m.group(1)):
-                    if fpath not in seen:
-                        seen.add(fpath)
-                        strings.append({"facts_path": fpath, "text": text, "block": m.group(1)})
-    guide_notes = []
-    metrik = Path(args.skill).expanduser() / "scripts" / "metrik.py" if args.skill and args.skill != "none" else None
-    if metrik is not None and metrik.is_file():
-        # sentence-length statistics only mean something for a whole guide: one note each, for the report
-        for path in _doc_files(repo, target):
-            proc = host.run([sys.executable, str(metrik), str(path), "--preset", "semiformal"], timeout=120)
-            guide_notes += ["%s: %s" % (Path(path).name, l.strip()) for l in proc.stdout.splitlines()
-                            if proc.returncode == 0 and "PERIKSA" in l]
-    plan = _work(repo, "humanize-%s-plan.json" % app_state.get("app_id", "app"))
-    save_json(plan, {"paragraphs": paragraphs, "facts_strings": strings, "guide_notes": guide_notes})
-    emit({"plan": plan.relative_to(repo).as_posix(), "paragraphs": len(paragraphs), "facts_strings": len(strings),
-          "with_hints": sum(1 for p in paragraphs if p["hints"]), "guide_notes": guide_notes})
+    facts = docs_render.load_facts(repo, app_state["app_id"])
+    docs = guide_docs(repo, app_state, "op")
+    scope = [s.split(":", 1)[1] for s in args.scope.split(",")] if args.scope else [DATA_SECTION] + [sid for doc in docs for _, sid in doc.anchors]
+    texts = [text for doc in docs for text in _prose(doc) if text["section"] in scope]
+    for text in texts:
+        prose = re.sub(r"`[^`]*`", "", text["text"])
+        text["hints"] = [name for name, rx in TELL_RES + [("pronoun", PRONOUN_RE), ("slang", SLANG_RE), ("dash", DASH_RE)] if rx.search(prose)]
+    flows = {sid[9:] for sid in scope if sid.startswith("app-flow/")}
+    blocks = [DATA_SECTION] * (DATA_SECTION in scope) + ["%s:%s" % (name, flow) for flow in sorted(flows) for name in ("if-failed", "similar")]
+    if page_files.START_PAGE in scope:
+        blocks += [block for block in docs_render.REQUIRED["op"] if block != "log-index"]
+    strings = {path: text for block in blocks for path, text in _table_strings(facts, block)}
+    for path, text in _table_strings(facts, "log-index"):
+        owners = facts["logs"][int(re.search(r"\d+", path).group(0))].get("_by")
+        if flows & set(owners) if owners else page_files.START_PAGE in scope:
+            strings[path] = text
+    plan = _work(repo, "humanize-%s-plan.json" % app_state["app_id"])
+    save_json(plan, {"paragraphs": texts, "facts_strings": [{"facts_path": path, "text": text} for path, text in strings.items()]})
+    emit({"plan": plan.relative_to(repo).as_posix(), "paragraphs": len(texts), "facts_strings": len(strings), "with_hints": sum(1 for t in texts if t["hints"])})
 
 
-# ---------------------------------------------------------------- per-flow work: briefs, diagrams, assemble
+# ---------------------------------------------------------------- per-flow work: briefs, assemble
 
 def _work(repo, *parts):
     return Path(repo) / DOCS_DIR / ".docgen" / ".work" / Path(*parts)
@@ -1712,18 +1342,6 @@ def _work(repo, *parts):
 def _specs(repo, app_id):
     """The specs that an app's diagrams are drawn from: committed, so any computer can change one box of a diagram."""
     return Path(repo) / DOCS_DIR / ".docgen" / "specs" / app_id
-
-
-def _flow_numbering(app_state):
-    """Heading numbers and split-mode file names for the flows that have a section, in index order."""
-    out, n = {}, 0
-    for flow in app_state.get("flows", []):
-        # removed flows keep their section (with a Removed mark), so they keep their number too
-        if flow_levels.has_section(flow):
-            n += 1
-            out[flow["id"]] = {"dev": "5.%d" % n, "op": "3.%d" % n,
-                               "file": "05-app-flow/%02d-%s.md" % (n, flow["id"]), "op_file": "03-app-flow/%02d-%s.md" % (n, flow["id"])}
-    return out
 
 
 def _code_index(repo):
@@ -1755,6 +1373,9 @@ def code_of(repo, index, app_state, flow):
     return _code_behind(index, next(iter(entries_now(repo, app_state, flow)), None))
 
 
+GUIDES = tuple(page_files.GUIDE.values())
+
+
 def cmd_briefs(args):
     """One brief per flow group (the app agent groups flows that share most of their code), so one agent
     reads a shared core once. A flow's brief also holds the similar flows its section covers. Derived from the app state and facts; the orchestrator never writes them."""
@@ -1762,8 +1383,9 @@ def cmd_briefs(args):
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
     app_id = app_state["app_id"]
-    numbering = _flow_numbering(app_state)
-    wanted = set(args.flows.split(",")) if args.flows else set(numbering)
+    written_before = markdown_docs if not has_pages(app_state) or app_state.get("markdown") else None
+    known = [f["id"] for f in app_state.get("flows", []) if flow_levels.has_section(f)]
+    wanted = set(args.flows.split(",")) if args.flows else set(known)
     facts = docs_render.load_facts(repo, app_id)
     terms = sorted(g.get("term", "") for g in facts.get("glossary", []))
     owned = {sub: f["id"] for f in app_state.get("flows", []) for sub in f.get("subflows_owned", [])}
@@ -1772,22 +1394,23 @@ def cmd_briefs(args):
     out_dir.mkdir(parents=True, exist_ok=True)
     groups = {}
     for flow in app_state.get("flows", []):
-        if flow["id"] in wanted and flow["id"] in numbering and flow.get("status", "active") == "active":
+        if flow["id"] in wanted and flow["id"] in known and flow.get("status", "active") == "active":
             groups.setdefault(flow.get("group") or "all", []).append(flow)
     index = _code_index(repo)
     written = []
     for group, flows in groups.items():
-        brief = {"app_id": app_id, "group": group, "split": bool(app_state.get("split")), "terms": terms,
+        brief = {"app_id": app_id, "group": group, "terms": terms,
                  "spec_dir": _specs(repo, app_id).relative_to(repo).as_posix(),
-                 "flows": [{"flow": f, "level": flow_levels.level(f), "numbers": numbering[f["id"]],
-                            "written": {kind: section_place(guide_docs(repo, app_state, kind), "app-flow/%s" % f["id"])[0] for kind in ("dev", "op")},
+                 "flows": [{"flow": f, "level": flow_levels.level(f),
+                            "pages": {guide: page_files.draft(repo, app_id, guide, f["id"]).relative_to(repo).as_posix() for guide in GUIDES} if flow_levels.level(f) == "full" else None,
+                            "written": {kind: section_place(guide_docs(repo, app_state, kind), "app-flow/%s" % f["id"])
+                                        or (section_place(written_before(repo, app_state, kind), "app-flow/%s" % f["id"]) if written_before else None) for kind in ("dev", "op")},
                             "code": code_of(repo, index, app_state, f),
                             "similar": [{"flow": s["id"], "label": s.get("label"), "code": code_of(repo, index, app_state, s)}
                                         for s in flow_levels.similar(f, app_state["flows"])],
                             "subflows_owned": f.get("subflows_owned", []),
                             "subflows_used": {sub: owned.get(sub) for sub in f.get("subflows_used", [])},
-                            "fragment_dir": _work(repo, "fragments", app_id, f["id"]).relative_to(repo).as_posix(),
-                            "existing": {kind: "%s:app-flow/%s" % (kind, f["id"]) in app_state.get("sections", {}) for kind in ("dev", "op")}}
+                            "fragment_dir": _work(repo, "fragments", app_id, f["id"]).relative_to(repo).as_posix()}
                            for f in flows]}
         path = out_dir / ("%s.json" % group)
         save_json(path, brief)
@@ -1796,226 +1419,24 @@ def cmd_briefs(args):
     emit({"briefs": written})
 
 
-def _draw_with_archify(repo, app_id, names):
-    """One result per diagram, like the draw.io results of cmd_diagrams, with `images`: the SVG files to show, in order."""
-    import archify
-    specs, results = {}, []
-    for path in sorted(_specs(repo, app_id).glob("*.json")):
-        try:
-            specs[path.stem] = load_json(path)
-        except ValueError as error:
-            if path.stem in names:
-                results.append({"name": path.stem, "ok": False, "problems": ["not valid JSON: %s" % error]})
-    names = [name for name in names if name in specs]
-    try:
-        drawn = archify.draw(names, specs, repo / DOCS_DIR / app_id / "diagrams", _work(repo, "archify", app_id))
-    except archify.ArchifyMissing as error:
-        return results + [{"name": name, "ok": False, "problems": ["%s: run setup_check.py archify" % error]} for name in names]
-    return results + [{"name": name, "ok": not diagram["problems"], "problems": diagram["problems"],
-                       "images": [image.relative_to(repo).as_posix() for image in diagram["images"]]} for name, diagram in drawn.items()]
-
-
-def cmd_pages(args):
-    import archify
-    import guide_pages
-    repo = Path(args.repo).resolve()
-    guides = [guide for guide in guide_pages.GUIDES if guide_pages.folder(repo, args.app, guide).is_dir()]
-    if not guides:
-        raise ValueError("%s has no page drafts: %s doesn't exist" % (args.app, guide_pages.folder(repo, args.app, "user").parent.as_posix()))
-    out = Path(args.out).resolve() if args.out else _work(repo, "pages", args.app, *(["preview"] if args.only else []))
-    try:
-        problems = {guide: guide_pages.build(repo, args.app, guide, out / guide, args.only) for guide in guides}
-    except archify.ArchifyMissing as error:
-        raise RuntimeError("%s: run setup_check.py archify" % error)
-    wrong = {"%s/%s" % (guide, page): found for guide, pages in problems.items() for page, found in pages.items() if found}
-    built = [out / guide / ("%s.html" % (args.only or "index")) for guide, pages in problems.items() if not any(pages.values())]
-    without = {} if args.only else {guide: guide_pages.flows_without_page(repo, args.app, guide) for guide in guides}
-    emit({"open": [page.as_posix() for page in built], "problems": wrong,
-          "flows_without_page": {guide: flows for guide, flows in without.items() if flows}}, 1 if wrong else 0)
-
-
-def cmd_diagrams(args):
-    """Lay out, export and check every diagram spec of an app (or those starting with --only) in one call.
-    Exports a PNG only for flagged draw.io diagrams, so an agent looks at those and nothing else."""
-    repo = Path(args.repo).resolve()
-    specs = sorted(_specs(repo, args.app).glob("*.json"))
-    if args.only:
-        prefixes = tuple(args.only.split(","))
-        specs = [p for p in specs if p.stem.startswith(prefixes)]
-    if args.mode == "archify":
-        results = _draw_with_archify(repo, args.app, [p.stem for p in specs])
-        emit({"diagrams": len(results), "flagged": [r for r in results if not r["ok"]],
-              "exported": sum(1 for r in results if r.get("images")),
-              "split": {r["name"]: r["images"] for r in results if len(r.get("images", [])) > 1},
-              "interactive": _work(repo, "archify", args.app).relative_to(repo).as_posix()})
-        return
-    layout = Path(__file__).resolve().parent / "diagram_layout.py"
-    drawio = args.drawio or host.find_drawio()
-    if drawio and not (shutil.which(drawio) or Path(drawio).is_file()):
-        drawio = None
-    out_dir = repo / DOCS_DIR / args.app / "diagrams"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    results = []
-    for spec in specs:
-        name = spec.stem                       # create-payment.flow → create-payment.flow.drawio.svg
-        source = _work(repo, "drawio", args.app, name + ".drawio")
-        source.parent.mkdir(parents=True, exist_ok=True)
-        preview = source.with_suffix(".preview.svg")
-        proc = host.run([sys.executable, str(layout), str(spec), "-o", str(source), "--preview", str(preview)])
-        entry = {"name": name}
-        try:
-            report = json.loads(proc.stdout)
-        except ValueError:
-            report = {"ok": False}
-        if proc.returncode != 0 or not report.get("ok"):
-            entry.update(ok=False, error=(proc.stderr or proc.stdout).strip()[-400:])
-            results.append(entry)
-            continue
-        entry.update(label_overlaps=report.get("label_overlaps", 0), long_labels=report.get("long_labels", []))
-        flagged = bool(entry["label_overlaps"] or entry["long_labels"])
-        if drawio:
-            svg = out_dir / (name + ".drawio.svg")
-            error = host.export_diagram(drawio, source, svg, "svg")
-            entry["svg"] = None if error else svg.relative_to(repo).as_posix()
-            if error:
-                entry["error"] = "draw.io export failed: %s" % error
-                flagged = True
-            if flagged:
-                png = _work(repo, "png", args.app, name + ".png")
-                png.parent.mkdir(parents=True, exist_ok=True)
-                host.export_diagram(drawio, source, png, "png")
-                entry["png"] = png.relative_to(repo).as_posix() if png.exists() else None
-        else:
-            entry["error"] = "draw.io CLI not found"
-            flagged = True
-        entry["ok"] = not flagged
-        if flagged and not entry.get("png") and preview.exists():
-            entry["preview"] = preview.relative_to(repo).as_posix()   # rough layout picture when no PNG could be made
-        results.append(entry)
-    emit({"diagrams": len(results), "flagged": [r for r in results if not r["ok"]],
-          "exported": sum(1 for r in results if r.get("svg"))})
-
-
-FLOW_PLACEHOLDER_RE = re.compile(r'^<!--\s*docgen:flow id="([^"]+)"')
-
-
-def _cut_section(lines, section_id):
-    """lines without the section and its sub-sections (`<id>/…` anchors), or None if it isn't there."""
-    anchors = [(i, m.group(1)) for i, l in enumerate(lines) for m in [ANCHOR_RE.match(l.strip())] if m]
-    start = next((i for i, sid in anchors if sid == section_id), None)
-    if start is None:
-        return None
-    end = next((i for i, sid in anchors if i > start and not sid.startswith(section_id + "/")), len(lines))
-    return lines[:start] + lines[end:]
-
-
 def cmd_flow_pick(args):
-    """Give every active flow its level: full for the given ids, short or list for the others by the rule
-    (flow_levels.py). The guides follow, so the assembler and the validator see one consistent picture:
-    in single mode one placeholder per flow that needs a section and has none, in index order, where the
-    first placeholder was (else at the end of app-flow); a section of a flow that is now only a row of the
-    index is removed from both guides and the app state (split mode: its file)."""
+    """Give every active flow its level: full for the given ids, short or list for the others by the rule (flow_levels.py).
+    Pages and sections of flows that are now only a row of the index, or that the code doesn't have any more, are deleted;
+    a flow that changes between full and short keeps its text until the new one is written."""
     repo = Path(args.repo).resolve()
-    app_state_path = Path(args.app_state)
-    app_state = load_json(app_state_path)
-    flow_levels.set_levels(app_state.get("flows", []), {f for f in args.flows.split(",") if f})
-    active = flow_levels.active(app_state.get("flows", []))
-    dropped = [f["id"] for f in active if not flow_levels.has_section(f)]
-    sections = app_state.get("sections", {})
-    removed = []
-    for kind, doc_key in (("dev", "dev"), ("op", "operator")):
-        target = repo / app_state["docs"][doc_key]
-        for flow_id in dropped:
-            if sections.pop("%s:app-flow/%s" % (kind, flow_id), None) is not None:
-                removed.append("%s:app-flow/%s" % (kind, flow_id))
-            if target.is_dir():
-                for old in target.rglob("[0-9][0-9]-%s.md" % flow_id):
-                    old.unlink()
-        if not target.is_file():
+    app_state = load_json(args.app_state)
+    flows, sections, removed = app_state.get("flows", []), app_state.get("sections", {}), []
+    flow_levels.set_levels(flows, {f for f in args.flows.split(",") if f})
+    active = flow_levels.active(flows)
+    for flow in flows:
+        if flow in active and flow_levels.has_section(flow):
             continue
-        lines = target.read_text(encoding="utf-8").split("\n")
-        for flow_id in dropped:
-            lines = _cut_section(lines, "app-flow/%s" % flow_id) or lines
-        first = next((i for i, l in enumerate(lines) if FLOW_PLACEHOLDER_RE.match(l.strip())), None)
-        lines = [l for l in lines if not FLOW_PLACEHOLDER_RE.match(l.strip())]
-        if first is None:
-            anchors = [(i, m.group(1)) for i, l in enumerate(lines) for m in [ANCHOR_RE.match(l.strip())] if m]
-            flow_area = [i for i, sid in anchors if sid == "app-flow" or sid.startswith("app-flow/")]
-            first = next((i for i, _ in anchors if flow_area and i > max(flow_area) and i not in flow_area), len(lines))
-        present = {m.group(1) for l in lines for m in [ANCHOR_RE.match(l.strip())] if m}
-        wanted = ['<!-- docgen:flow id="%s" -->' % f["id"] for f in active if flow_levels.has_section(f) and "app-flow/%s" % f["id"] not in present]
-        lines[first:first] = wanted + ([""] if wanted else [])
-        host.write_text(target, "\n".join(lines))
-    save_json(app_state_path, app_state)
+        for guide in GUIDES:
+            page_files.delete_flow_pages(repo, app_state["app_id"], guide, flow["id"], flow_ids(app_state))
+            page_files.place_short_flow(repo, app_state["app_id"], guide, flow["id"], None, flow_ids(app_state))
+        removed += [key for key in ("dev:app-flow/%s" % flow["id"], "op:app-flow/%s" % flow["id"]) if sections.pop(key, None) is not None]
+    save_json(args.app_state, app_state)
     emit({"levels": flow_levels.counts(active), "removed_sections": removed})
-
-
-def _rewrite_image_paths(text, target_file, app_dir):
-    """Fragments embed diagrams as `diagrams/<file>` (single-mode paths); fix them for the file they land in."""
-    rel = os.path.relpath(app_dir / "diagrams", target_file.parent).replace(os.sep, "/")
-    return text.replace("](diagrams/", "](%s/" % rel) if rel != "diagrams" else text
-
-
-def _place_section(doc_path, section_id, fragment):
-    """Put a flow section into a single-mode guide: replace it if its anchor exists, else fill its
-    docgen:flow placeholder, else append it after the last app-flow section."""
-    lines = doc_path.read_text(encoding="utf-8").split("\n")
-    frag = fragment.rstrip("\n").split("\n")
-    anchors = [(i, m.group(1)) for i, l in enumerate(lines) for m in [ANCHOR_RE.match(l.strip())] if m]
-    for pos, (i, sid) in enumerate(anchors):
-        if sid == section_id:
-            end = anchors[pos + 1][0] if pos + 1 < len(anchors) else len(lines)
-            new = lines[:i] + frag + [""] + lines[end:]
-            break
-    else:
-        placeholder = next((i for i, l in enumerate(lines) if l.strip().startswith('<!-- docgen:flow id="%s"' % section_id.split("/", 1)[1])), None)
-        if placeholder is not None:
-            new = lines[:placeholder] + frag + lines[placeholder + 1:]
-        else:
-            after = [i for i, sid in anchors if sid == "app-flow" or sid.startswith("app-flow/")]
-            if not after:
-                raise ValueError("no app-flow section in %s" % doc_path)
-            last = max(after)
-            nxt = next((i for i, _ in anchors if i > last), len(lines))
-            new = lines[:nxt] + frag + [""] + lines[nxt:]
-    host.write_text(doc_path, "\n".join(new))
-
-
-FLOW_HEADING_RE = re.compile(r"^(###\s+)\d+\.\d+(\s)")
-
-
-def _renumber_flows(repo, app_state):
-    """Give every flow section the heading number (and in split mode the file name) of its place in
-    the index. Inserting or removing a flow shifts the others; this fixes them without a model."""
-    numbering = _flow_numbering(app_state)
-    changed = []
-    for kind, doc_key, file_key in (("dev", "dev", "file"), ("op", "operator", "op_file")):
-        target = Path(repo) / app_state["docs"][doc_key]
-        for flow_id, num in numbering.items():
-            if target.is_dir():
-                want = target / num[file_key]
-                found = [p for p in want.parent.glob("[0-9][0-9]-%s.md" % flow_id)] if want.parent.exists() else []
-                if not found:
-                    continue
-                if found[0] != want:
-                    found[0].rename(want)
-                    changed.append(want.relative_to(repo).as_posix())
-                paths = [want]
-            else:
-                paths = [target] if target.is_file() else []
-            for path in paths:
-                lines = path.read_text(encoding="utf-8").split("\n")
-                for i, line in enumerate(lines):
-                    if line.strip() == '<!-- docgen:section id="app-flow/%s" -->' % flow_id:
-                        j = next((k for k in range(i + 1, min(i + 4, len(lines))) if lines[k].startswith("###")), None)
-                        if j is not None:
-                            new = FLOW_HEADING_RE.sub(lambda m: "%s%s%s" % (m.group(1), num[kind], m.group(2)), lines[j])
-                            if new != lines[j]:
-                                lines[j] = new
-                                host.write_text(path, "\n".join(lines))
-                                changed.append("%s:%s" % (kind, flow_id))
-                        break
-    return changed
 
 
 def _record_flows(repo, app_state, index, flow_ids, files):
@@ -2036,85 +1457,61 @@ def _record_flows(repo, app_state, index, flow_ids, files):
 
 
 def cmd_assemble(args):
-    """Merge finished flow fragments into the guides, the facts file and the app state, then render.
-    The orchestrator runs this once after an app's flow agents are done; fragments are removed after."""
+    """After the flow agents: put the sections of short flows on their page, merge what the agents found into the facts
+    and the app state, and record what each section was written from. An agent wrote the page of a full flow itself.
+    Work of an agent that isn't complete is reported and stays out."""
     import docs_render
     repo = Path(args.repo).resolve()
-    app_state_path = Path(args.app_state)
-    app_state = load_json(app_state_path)
-    app_id = app_state["app_id"]
-    app_dir = repo / DOCS_DIR / app_id
-    numbering = _flow_numbering(app_state)
+    app_state = load_json(args.app_state)
+    app_id, ids = app_state["app_id"], flow_ids(app_state)
+    flows = {f["id"]: f for f in app_state.get("flows", [])}
     facts = docs_render.load_facts(repo, app_id)
     done, problems, files = [], [], {}
-    index = _code_index(repo)
-    for frag_dir in sorted(_work(repo, "fragments", app_id).glob("*")) if _work(repo, "fragments", app_id).exists() else []:
-        flow_id = frag_dir.name
+    fragments = _work(repo, "fragments", app_id)
+    for fragment in sorted(fragments.glob("*")) if fragments.exists() else []:
+        flow_id = fragment.name
         try:
-            for kind, doc_key, file_key in (("dev", "dev", "file"), ("op", "operator", "op_file")):
-                text = (frag_dir / ("%s.md" % kind)).read_text(encoding="utf-8")
-                if not text.lstrip().startswith('<!-- docgen:section id="app-flow/%s" -->' % flow_id):
-                    raise ValueError("%s.md doesn't start with the app-flow/%s anchor" % (kind, flow_id))
-                target = repo / app_state["docs"][doc_key]
-                if target.is_dir():
-                    dest = target / numbering.get(flow_id, {}).get(file_key, "05-app-flow/99-%s.md" % flow_id)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    for old in dest.parent.glob("[0-9][0-9]-%s.md" % flow_id):
-                        if old != dest:
-                            old.unlink()   # its number changed: one file per flow, or Docmost gets the stale copy
-                    host.write_text(dest, _rewrite_image_paths(text, dest, app_dir).rstrip("\n") + "\n")
-                else:
-                    _place_section(target, "app-flow/%s" % flow_id, _rewrite_image_paths(text, target, app_dir))
-            if (frag_dir / "facts.json").exists():
-                facts = docs_render.merge_facts(facts, load_json(frag_dir / "facts.json"), flow_id)
-            if (frag_dir / "state.json").exists():
-                part = load_json(frag_dir / "state.json")
-                flow = next((f for f in app_state.get("flows", []) if f["id"] == flow_id), {"id": flow_id})
-                flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
-                files.update({"%s:app-flow/%s" % (kind, flow_id): part.get("files", []) for kind in ("dev", "op")})
+            part = load_json(fragment / "state.json")
+            flow = flows[flow_id]
+            if flow_levels.level(flow) == "short":
+                texts = {guide: (fragment / ("%s.md" % guide)).read_text(encoding="utf-8").strip() for guide in GUIDES}
+                for guide, text in texts.items():
+                    heading = page_files.HEADING_RE.match(text.split("\n", 1)[0])
+                    if not heading or heading.group(1) != flow_id:
+                        raise ValueError("%s.md doesn't start with a heading `## … {#%s}`" % (guide, flow_id))
+                for guide, text in texts.items():
+                    page_files.place_short_flow(repo, app_id, guide, flow_id, text, ids)
+                    page_files.delete_flow_pages(repo, app_id, guide, flow_id, ids)
+            else:
+                missing = [guide for guide in GUIDES if not page_files.draft(repo, app_id, guide, flow_id).exists()]
+                if missing:
+                    raise ValueError("no page in the guide: %s" % ", ".join(missing))
+                for guide in GUIDES:
+                    page_files.place_short_flow(repo, app_id, guide, flow_id, None, ids)
+            if (fragment / "facts.json").exists():
+                facts = docs_render.merge_facts(facts, load_json(fragment / "facts.json"), flow_id)
+            flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
+            files.update({"%s:app-flow/%s" % (kind, flow_id): part.get("files", []) for kind in ("dev", "op")})
             done.append(flow_id)
-            shutil.rmtree(frag_dir)
+            shutil.rmtree(fragment)
         except (OSError, ValueError, KeyError) as error:
             problems.append({"flow": flow_id, "error": str(error)})
-    renumbered = _renumber_flows(repo, app_state)
-    _record_flows(repo, app_state, index, done, files)
+    if args.refresh_owners:
+        facts["owners_snapshot"] = docs_render.Context(repo, app_state, "op").live_owners()
+    _record_flows(repo, app_state, _code_index(repo), done, files)
     _stamp(repo, app_state)
-    facts_file = docs_render.facts_path(repo, app_id)
-    facts_file.parent.mkdir(parents=True, exist_ok=True)
-    save_json(facts_file, facts)
-    save_json(app_state_path, app_state)
-    rendered = docs_render.render_app(repo, app_state)
-    emit({"assembled": done, "problems": problems, "renumbered": renumbered, "rendered": len(rendered["changed"]),
-          "missing_blocks": rendered["missing_blocks"]}, 1 if problems else 0)
+    save_json(docs_render.facts_path(repo, app_id), facts)
+    save_json(args.app_state, app_state)
+    emit({"assembled": done, "problems": problems}, 1 if problems else 0)
 
 
 DATA_SECTION = "data-guide"
-DATA_HEADING = "## Panduan Ubah Data Manual"
-DATA_SPLIT_FILE = "05d-data-guide.md"   # after 05c-owners, before 06-glossary: Docmost keeps file order
-
-
-def _place_data_section(guide):
-    """The data-guide section in a User Guide: added before the glossary the first time (as its own file in split mode).
-    Its body is one rendered block, so it doesn't change after that."""
-    body = ['<!-- docgen:section id="%s" -->' % DATA_SECTION, DATA_HEADING, "",
-            '<!-- docgen:render id="%s" -->' % DATA_SECTION, "<!-- /docgen:render -->", ""]
-    path = guide / DATA_SPLIT_FILE if guide.is_dir() else guide
-    if guide.is_dir() and not path.exists():
-        host.write_text(path, "\n".join(body))
-        return
-    lines = path.read_text(encoding="utf-8").split("\n")
-    at = next((i for i, l in enumerate(lines) if l.strip() == body[0]), None)
-    if at is None:
-        glossary = next((i for i, l in enumerate(lines) if l.strip() == '<!-- docgen:section id="glossary" -->'), len(lines))
-        lines[glossary:glossary] = body
-        host.write_text(path, "\n".join(lines))
 
 
 def cmd_data_assemble(args):
     """Merge the data agent's output (docs/.docgen/.work/data/<app>/data.json and state.json) into the
-    facts file (`data`, card numbers masked first) and the app state, place the User Guide's
-    data-guide section, raise the app's template to 5, and render. The work folder is removed after,
-    procedure sources given for this run included: they are never kept."""
+    facts file (`data`, card numbers masked first) and the app state: page_facts.py makes the User Guide's data pages
+    from them. The work folder is removed after, procedure sources given for this run included: they are never kept."""
     import docs_render
     repo = Path(args.repo).resolve()
     app_state_path = Path(args.app_state)
@@ -2128,8 +1525,6 @@ def cmd_data_assemble(args):
     facts_file = docs_render.facts_path(repo, app_id)
     facts_file.parent.mkdir(parents=True, exist_ok=True)
     save_json(facts_file, facts)
-    app_state["template_version"] = max(app_state.get("template_version") or 0, SECTIONS_SINCE[DATA_SECTION])
-    _place_data_section(repo / app_state["docs"]["operator"])
     key = "op:%s" % DATA_SECTION
     app_state.setdefault("sections", {})[key] = {"files": []}
     record_sections(repo, app_state, {key}, {key: files})
@@ -2137,8 +1532,7 @@ def cmd_data_assemble(args):
     save_json(app_state_path, app_state)
     shutil.rmtree(work, ignore_errors=True)
     shutil.rmtree(_work(repo, "procedures", app_id), ignore_errors=True)
-    rendered = docs_render.render_app(repo, app_state)
-    emit({"tables": len(data.get("tables", [])), "rendered": len(rendered["changed"])})
+    emit({"tables": len(data.get("tables", []))})
 
 
 def cmd_data_guide(args):
@@ -2168,8 +1562,6 @@ def cmd_data_guide(args):
 
 def cmd_close_error(args):
     """A person corrected the text or the facts: take the warning, and the hidden SQL, of these open errors away."""
-    import docs_render
-    repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
     known = app_state.get("open_errors", [])
     unknown = set(args.ids) - {e["id"] for e in known}
@@ -2177,37 +1569,13 @@ def cmd_close_error(args):
         emit({"error": "no open error %s; open: %s" % (", ".join(sorted(unknown)), ", ".join(e["id"] for e in known) or "none")}, 2)
     app_state["open_errors"] = [e for e in known if e["id"] not in args.ids]
     save_json(args.app_state, app_state)
-    docs_render.place_error_blocks(repo, app_state)
-    docs_render.render_app(repo, app_state)
     emit({"closed": args.ids, "open": [e["id"] for e in app_state["open_errors"]]})
 
 
-def guide_docs(repo, app_state, kind):
-    """The files of the "dev" or "op" guide of an app."""
-    target = app_state.get("docs", {}).get("dev" if kind == "dev" else "operator")
-    return [Doc(p, Path(repo).resolve()) for p in _doc_files(Path(repo).resolve(), target)] if target else []
-
-
-def section_place(docs, sid):
-    """{"file", "lines"} and the text of a section in these guide files, or (None, None)."""
-    for doc in docs:
-        text = doc.section_text(sid)
-        if text is not None:
-            start = next(i for i, s in doc.anchors if s == sid) + 1
-            return {"file": doc.rel, "lines": "%d-%d" % (start, start + text.count("\n"))}, text
-    return None, None
-
-
-def _shown_diagram(repo, app_state, sid):
-    """The first diagram file of a Dev Guide section, or None."""
-    images = IMAGE_RE.findall(section_place(guide_docs(repo, app_state, "dev"), sid)[1] or "")
-    path = repo / DOCS_DIR / app_state["app_id"] / "diagrams" / Path(images[0]).name if images else None
-    return path if path and path.exists() else None
-
-
 def review_sections(repo, app_state, keys):
-    """What a reviewer needs to find these sections and their code without searching: [{section, file, lines, files,
-    specs}], and for a flow its level, its similar flows and the code behind its entry."""
+    """What a reviewer needs to find these sections and their code without searching: [{section, file, lines, files}], and
+    for a flow its level, its similar flows and the code behind its entry."""
+    import docs_render
     repo = Path(repo).resolve()
     index = _code_index(repo)
     flows = {f["id"]: f for f in app_state.get("flows", [])}
@@ -2215,33 +1583,18 @@ def review_sections(repo, app_state, keys):
     out = []
     for key in keys:
         kind, sid = key.split(":", 1)
-        place, text = section_place(docs[kind], sid)
+        place = section_place(docs[kind], sid)
+        if sid == DATA_SECTION:
+            place = {"file": docs_render.facts_path(repo, app_state["app_id"]).relative_to(repo).as_posix(), "facts": "data"}
         if place is None:
             continue
         item = dict(place, section=key, files=app_state.get("sections", {}).get(key, {}).get("files", []))
-        images = [Path(image).name for image in IMAGE_RE.findall(text)]
-        if images:
-            app_id, sources = app_state["app_id"], {}
-            for name in images:
-                spec = _specs(repo, app_id) / (IMAGE_NAME_RE.match(name).group("id") + ".json")
-                source = spec if spec.exists() else repo / DOCS_DIR / app_id / "diagrams" / name
-                sources[source.relative_to(repo).as_posix()] = None
-            item["specs"] = list(sources)
         flow = flows.get(sid.split("/", 1)[1]) if sid.startswith("app-flow/") else None
-        if flow:
+        if flow and not any(other["section"].split(":", 1)[1] == sid for other in out):     # once for both guides
             item.update(level=flow_levels.level(flow), effects=flow.get("effects"), code=code_of(repo, index, app_state, flow),
                         similar=[{"flow": s["id"], "code": code_of(repo, index, app_state, s)} for s in flow_levels.similar(flow, app_state["flows"])])
         out.append(item)
     return out
-
-
-def cmd_render(args):
-    """Fill every docgen:render block in both guides from docs/.docgen/facts/<app>.json."""
-    import docs_render
-    repo = Path(args.repo).resolve()
-    report = docs_render.render_app(repo, load_json(args.app_state), check=args.check, refresh_owners=args.refresh_owners)
-    emit(dict(report, ok=not report["missing_blocks"] and not (args.check and report["changed"])),
-         1 if args.check and (report["changed"] or report["missing_blocks"]) else 0)
 
 
 # ---------------------------------------------------------------- usage
@@ -2333,152 +1686,7 @@ def cmd_skill_pin(args):
     emit({"name": args.name, "pin": pin, "previous": previous, "changed": previous is not None and previous != pin})
 
 
-# ---------------------------------------------------------------- svg-theme
-
-LIGHT_DARK_RE = re.compile(r"light-dark\(\s*((?:[^(),]|\([^()]*\))+?)\s*,\s*((?:[^(),]|\([^()]*\))+?)\s*\)")
-THEME_STYLE_RE = re.compile(r'<style id="docgen-theme"[^>]*>.*?</style>', re.S)
-SVG_OPEN_RE = re.compile(r"<svg\b[^>]*>")
-
-
-def _rgb(hex_color):
-    value = hex_color.lstrip("#")
-    return "rgb(%d, %d, %d)" % tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def _theme_css(mode):
-    """CSS appended to each diagram: light card always; dark palette only in adaptive mode."""
-    css = [":root { background-color: #FFFFFF; color-scheme: light; }",
-           # "Helvetica" alone falls back to a serif font where it isn't installed (Windows)
-           "foreignObject div, text { font-family: Helvetica, Arial, 'Liberation Sans', sans-serif !important; }"]
-    if mode != "adaptive":
-        return "\n".join(css)
-    rules = [":root { background-color: %s !important; }" % DARK_BACKGROUND,
-             # every label light by default, including labels whose color draw.io left unset
-             "foreignObject div { color: %s !important; }" % DARK_TEXT["#1A1A1A"],
-             "text { fill: %s !important; }" % DARK_TEXT["#1A1A1A"]]
-    for light, dark in DARK_FILL.items():
-        rules.append('[fill="%s" i], [fill="%s"] { fill: %s !important; }' % (light, _rgb(light), dark))
-        rules.append('[style*="background-color: %s" i], [style*="background-color: %s"] { background-color: %s !important; }'
-                     % (light, _rgb(light), dark if light != "#FFFFFF" else DARK_BACKGROUND))
-    for light, dark in DARK_STROKE.items():
-        rules.append('[stroke="%s" i], [stroke="%s"] { stroke: %s !important; }' % (light, _rgb(light), dark))
-    for light, dark in DARK_TEXT.items():
-        # "; color:" / leading "color:" so background-color never matches
-        rules.append('[style^="color: %s" i], [style*="; color: %s" i], [style^="color: %s"], [style*="; color: %s"] { color: %s !important; }'
-                     % (light, light, _rgb(light), _rgb(light), dark))
-    return "\n".join(css + ["@media (prefers-color-scheme: dark) {"] + ["  " + r for r in rules] + ["}"])
-
-
-def apply_theme(svg_text, mode):
-    """Return svg_text with draw.io's own light-dark() adaptation removed and the docgen theme style set."""
-    text = LIGHT_DARK_RE.sub(lambda m: m.group(1), svg_text)
-    text = text.replace("color-scheme: light dark", "color-scheme: light")
-    text = THEME_STYLE_RE.sub("", text)
-    opening = SVG_OPEN_RE.search(text)
-    if not opening:
-        raise ValueError("not an SVG")
-    style = '<style id="docgen-theme" data-mode="%s">\n%s\n</style>' % (mode, _theme_css(mode))
-    return text[:opening.end()] + style + text[opening.end():]
-
-
-def cmd_svg_theme(args):
-    repo = Path(args.repo).resolve()
-    state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    state = load_json(state_path) if state_path.exists() else {}
-    mode = args.mode or "adaptive"
-    apps = [args.app] if args.app else sorted(state.get("apps", {}))
-    done = []
-    for app_id in apps:
-        for svg in sorted((repo / DOCS_DIR / app_id / "diagrams").glob("*.drawio.svg")):
-            host.write_text(svg, apply_theme(svg.read_text(encoding="utf-8"), mode))
-            done.append(svg.relative_to(repo).as_posix())
-    emit({"mode": mode, "themed": len(done), "files": done})
-
-
-def cmd_redraw(args):
-    """Switch documented apps from draw.io to archify: draw every draw.io diagram of the guides again from its spec, and
-    show the new files in the guides and the app's README. No model, and no other text changes. A diagram that can't be
-    drawn well keeps its draw.io file. A replaced file is deleted when git has the same version of it."""
-    import setup_check
-    repo = Path(args.repo).resolve()
-    state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    if not state_path.exists():
-        emit({"error": "no docs/.docgen/state.json: run /app-docs:generate first"}, 2)
-    apps = load_json(state_path).get("apps", {})
-    if args.app and args.app not in apps:
-        emit({"error": "no app %s. Documented: %s" % (args.app, ", ".join(sorted(apps)))}, 2)
-    found = setup_check.archify_problems()
-    if found:
-        emit({"error": "archify isn't ready on this computer. Nothing was changed.\n%s" % setup_check.explain(found)}, 2)
-    report = {app_id: _redraw_app(repo, app_id) for app_id in ([args.app] if args.app else sorted(apps))
-              if (repo / DOCS_DIR / ".docgen" / "apps" / (app_id + ".json")).exists()}
-    emit({"redrawn": sum(len(app["redrawn"]) for app in report.values()), "kept_drawio": sum(len(app["kept_drawio"]) for app in report.values()), "apps": report})
-
-
-def _redraw_app(repo, app_id):
-    state_path = repo / DOCS_DIR / ".docgen" / "apps" / (app_id + ".json")
-    app_state, folder = load_json(state_path), repo / DOCS_DIR / app_id / "diagrams"
-    pages = [doc.path for kind in ("dev", "op") for doc in guide_docs(repo, app_state, kind)]
-    pages += [readme for readme in [repo / app_state.get("root", ".") / "README.md"] if readme.is_file()]
-
-    def shown():
-        """The diagram files of this app that a page shows."""
-        targets = {(page.parent / image).resolve() for page in pages for image in IMAGE_RE.findall(page.read_text(encoding="utf-8"))}
-        return {path for path in targets if path.parent == folder.resolve()}
-
-    before = shown()
-    old = {IMAGE_NAME_RE.match(path.name).group("id"): path for path in sorted(before) if path.name.endswith(".drawio.svg")}
-    drawn = {result["name"]: result for result in _draw_with_archify(repo, app_id, list(old))}
-    kept, new = {}, {}
-    for name, path in old.items():
-        result = drawn.get(name, {"problems": ["no spec in docs/.docgen/specs/%s/" % app_id]})
-        images = [repo / image for image in result.get("images", [])]
-        if not result["problems"]:
-            new[path] = images
-            continue
-        kept[name] = result["problems"]
-        for image in images:
-            if image.resolve() not in before:
-                image.unlink()
-    for page in pages:
-        text = page.read_text(encoding="utf-8")
-        changed = _show_instead(text, page.parent, new)
-        if changed != text:
-            host.write_text(page, changed)
-    for kind in ("dev", "op"):
-        for doc in guide_docs(repo, app_state, kind):
-            for _, sid in doc.anchors:
-                entry = app_state.get("sections", {}).get("%s:%s" % (kind, sid))
-                if entry and "diagram" in entry:
-                    entry["diagram"] = _diagram_program(doc.section_text(sid))
-    save_json(state_path, app_state)
-    unused = [path for path in new if path not in shown()]
-    deleted = [path for path in unused if _is_committed(repo, path)]
-    for path in deleted:
-        path.unlink()
-    return {"redrawn": sorted(name for name in old if name not in kept), "kept_drawio": kept,
-            "deleted": len(deleted), "not_deleted": [path.relative_to(repo).as_posix() for path in unused if path not in deleted]}
-
-
-def _show_instead(text, folder, new):
-    """The text with other images: new = {diagram file: [files that replace it]}. Links are relative to `folder`."""
-    def swap(match):
-        indent, alt, link = match.groups()
-        target = (folder / link).resolve()
-        images = ["%s%s" % (link[:-len(target.name)], image.name) for image in new.get(target, [])]
-        if len(images) < 2:
-            return "%s![%s](%s)" % (indent, alt, images[0] if images else link)
-        part = "%s**Part {0} of {1}**\n\n%s![{2}, part {0} of {1}]({3})" % (indent, indent)
-        return "\n\n".join(part.format(i, len(images), alt, image) for i, image in enumerate(images, start=1))
-    return re.sub(r"(?m)^([ \t]*)!\[([^\]]*)\]\(([^)\s]+\.drawio\.svg)\)", swap, text)
-
-
-def _is_committed(repo, path):
-    return bool(git(repo, "ls-files", "--", str(path), check=False).strip()) and not git(repo, "status", "--porcelain", "--", str(path), check=False).strip()
-
-
 # ---------------------------------------------------------------- migrate
-
 
 
 def _link_refs(line, base, sha, repo):
@@ -2511,19 +1719,14 @@ def page_key(app_id, kind, md=None, single=True):
 
 def cmd_migrate(args):
     """Bring the state files of older plugin versions up to date, so Docmost pages keep their addresses. Idempotent, no
-    LLM: page keys based on doc structure instead of file paths, and the committed place of the diagram specs."""
+    LLM: page keys based on doc structure instead of file paths."""
     repo = Path(args.repo).resolve()
     state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    report = {"page_keys": {}, "specs": []}
+    report = {"page_keys": {}}
     if not state_path.exists():
         emit(report)
     state = load_json(state_path)
     for app_id in sorted(state.get("apps", {})):
-        old_specs = _work(repo, "specs", app_id)        # where they were before 3.6.0, not committed
-        if old_specs.is_dir() and not _specs(repo, app_id).exists():
-            _specs(repo, app_id).parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(old_specs), str(_specs(repo, app_id)))
-            report["specs"].append(_specs(repo, app_id).relative_to(repo).as_posix())
         app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
         if not app_file.exists():
             continue
@@ -2537,7 +1740,7 @@ def cmd_migrate(args):
             elif old.endswith(".md") and (repo / DOCS_DIR / old).is_file():
                 md = repo / DOCS_DIR / old
                 for kind in ("dev", "operator"):
-                    target = repo / app_state["docs"][kind]
+                    target = repo / _markdown_paths(app_state).get(kind, "-")
                     if md == target or (target.is_dir() and target in md.parents):
                         new = page_key(app_id, kind, md, single=target.is_file())
             if new and new != old and new not in pages:
@@ -2632,7 +1835,7 @@ def cmd_readme(args):
     repo = Path(args.repo).resolve()
     plan = _readme_plan(repo)
     if plan["missing_dev_guide"]:
-        emit({"error": "no finished Dev Guide for: %s" % ", ".join(plan["missing_dev_guide"])}, 2)
+        emit({"error": "no finished pages for: %s. Run /app-docs:generate" % ", ".join(plan["missing_dev_guide"])}, 2)
     written, corrected, infos = [], {}, {}
     for entry in plan["apps"]:
         app_state = load_json(repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % entry["app_id"]))
@@ -2659,8 +1862,8 @@ def _readme_plan(repo):
     for app_id, app in sorted(state.get("apps", {}).items()):
         app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
         app_state = load_json(app_file) if app_file.exists() else {}
-        dev = repo / app_state.get("docs", {}).get("dev", "__none__")
-        if app.get("stage") != "done" or not (dev.is_file() or dev.is_dir()):
+        guides = {guide: page_files.draft(repo, app_id, guide, page_files.START_PAGE) for guide in GUIDES}
+        if app.get("stage") != "done" or not has_pages(app_state) or not guides["dev"].exists():
             missing.append(app_id)
             continue
         sections = [sec for sec in app_state.get("sections", {}).values() if sec.get("status") != "removed"]
@@ -2673,11 +1876,9 @@ def _readme_plan(repo):
 
         def rel(target):
             return os.path.relpath(repo / target, readme.parent).replace(os.sep, "/")
-        structure = _shown_diagram(repo, app_state, "structure")
         apps.append({
             "app_id": app_id, "root": root, "readme": readme.relative_to(repo).as_posix(),
-            "dev_guide": rel(app_state["docs"]["dev"]), "user_guide": rel(app_state["docs"]["operator"]),
-            "structure_diagram": rel(structure.relative_to(repo).as_posix()) if structure else None,
+            "dev_guide": rel(guides["dev"].relative_to(repo)), "user_guide": rel(guides["user"].relative_to(repo)),
             "docmost_url": pages.get(app_id, {}).get("url"),
             "verified_sha": verified, "verified_date": latest.get("date"), "verified_branch": latest.get("branch"),
             "head_sha": head, "commits_since_verified": int(behind) if behind.isdigit() else None,
@@ -2767,6 +1968,11 @@ def _prepare_markdown(path, links):
     return "\n".join(out).strip() + "\n", diagrams, missing, pending
 
 
+def _markdown_paths(app_state):
+    """{"dev", "operator"}: where the Markdown guides of an app are or were, or {} when it never had them."""
+    return app_state.get("markdown") or app_state.get("docs") or {}
+
+
 def _title(path, fallback):
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         if line.startswith("# "):
@@ -2779,7 +1985,7 @@ TITLE_SEPARATORS = (": ", " — ", " – ", " - ")
 
 def _app_name(repo, app_state, app_id):
     """Display name from the dev doc's H1 ("Payment API — Dev Guide" → "Payment API"), else the app id."""
-    target = repo / app_state["docs"]["dev"]
+    target = repo / _markdown_paths(app_state)["dev"]
     first = target if target.is_file() else next(iter(sorted(target.rglob("*.md"))), None) if target.is_dir() else None
     heading = _title(first, "") if first else ""
     for sep in TITLE_SEPARATORS:
@@ -2822,8 +2028,10 @@ def _op_pages(repo, state):
         if app.get("stage") != "done":
             continue
         app_state = load_json(repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id))
+        if not (repo / _markdown_paths(app_state).get("operator", "-")).exists():
+            continue
         app_name = _app_name(repo, app_state, app_id)
-        target = repo / app_state["docs"]["operator"]
+        target = repo / _markdown_paths(app_state)["operator"]
         if target.is_file():
             out.append((app_id, None, app_name, target))
             continue
@@ -2936,7 +2144,9 @@ class SyncSource:
     def orphans(self):
         """{key: URL} of published pages that have no document any more."""
         planned = {key for key, _, _, _ in self._guides()}
-        return {k: v["url"] for k, v in sorted(self._docmost().get("pages", {}).items()) if k not in planned and v.get("url")}
+        converted = self.converted_apps()
+        return {k: v["url"] for k, v in sorted(self._docmost().get("pages", {}).items())
+                if k not in planned and v.get("url") and k.split("/", 1)[0] not in converted}
 
     def record(self, page, url, uploads, published=True):
         """Remember a page's URL and its uploaded diagrams ({hash: address}); `published` also marks its text as sent."""
@@ -2958,9 +2168,15 @@ class SyncSource:
         """Apps whose docs aren't done: their pages aren't published."""
         return sorted(a for a, v in load_json(self.file).get("apps", {}).items() if v.get("stage") != "done")
 
+    def converted_apps(self):
+        """Apps whose guides are HTML pages now: their Docmost pages stay as they were published."""
+        files = {a: self.path / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % a) for a in load_json(self.file).get("apps", {})} if self.in_git else {}
+        return sorted(a for a, file in files.items() if file.exists() and has_pages(load_json(file)))
+
     def _guides(self):
         if self.in_git:
-            return _op_pages(self.path, load_json(self.file))
+            converted = self.converted_apps()
+            return [page for page in _op_pages(self.path, load_json(self.file)) if page[0].split("/", 1)[0] not in converted]
         guide = self.path / "data-guide.md"
         return [("data-guide", None, "Data Guide", guide)] if guide.is_file() else []
 
@@ -2991,7 +2207,7 @@ def main():
     p = sub.add_parser("validate")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p.add_argument("--draft", action="store_true", help="an app agent's own check: leave out what scripts and other agents add later")
+    p.add_argument("--draft", action="store_true", help="an app agent's own check: only the start page and the facts")
     p = sub.add_parser("facts-snapshot")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
@@ -3044,30 +2260,16 @@ def main():
     p.add_argument("--app", required=True)
     p.add_argument("--only", help="try one page, e.g. a flow id, before the other pages exist: its links aren't checked")
     p.add_argument("--out", help="where the folders `user` and `dev` go (default: docs/.docgen/.work/pages/<app>, not committed)")
-    p = sub.add_parser("diagrams")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--app", required=True)
-    p.add_argument("--only", help="comma-separated spec name prefixes, e.g. a flow id")
-    p.add_argument("--mode", choices=["drawio", "archify"], default="drawio", help="the program that draws (default: drawio)")
-    p.add_argument("--drawio", help="path to the draw.io CLI (default: found on PATH)")
     p = sub.add_parser("assemble")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p = sub.add_parser("check-fragment")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--app-state", required=True)
-    p.add_argument("--fragment-dir", required=True)
+    p.add_argument("--refresh-owners", action="store_true", help="take a new owners snapshot (once per run)")
     p = sub.add_parser("usage-spend")
     p.add_argument("--repo", default=".")
     p.add_argument("--since", required=True, help="the run's start time, UTC, e.g. 2026-11-23T04:30:00Z")
     p = sub.add_parser("stamp")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
-    p = sub.add_parser("render")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--app-state", required=True)
-    p.add_argument("--check", action="store_true", help="write nothing; exit 1 if a block is stale or missing")
-    p.add_argument("--refresh-owners", action="store_true", help="take a new owners snapshot (once per run)")
     p = sub.add_parser("owners")
     p.add_argument("--repo", default=".")
     p.add_argument("--root", required=True, help="the app's folder, repo-relative ('.' for the repo root)")
@@ -3075,19 +2277,12 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--name", required=True)
     p.add_argument("--dir", required=True)
-    p = sub.add_parser("svg-theme")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--app")
-    p.add_argument("--mode", choices=["adaptive", "light"])
-    p = sub.add_parser("redraw", help="switch documented apps from draw.io to archify, from their specs, without a model")
-    p.add_argument("--repo", default=".")
-    p.add_argument("--app", help="only this app (default: all)")
     args = parser.parse_args()
-    handlers = {"redraw": cmd_redraw, "meta": cmd_meta, "detect": cmd_detect, "author": cmd_author, "drift": cmd_drift,
-                "validate": cmd_validate, "svg-theme": cmd_svg_theme, "migrate": cmd_migrate, "readme-plan": cmd_readme_plan,
+    handlers = {"meta": cmd_meta, "detect": cmd_detect, "author": cmd_author, "drift": cmd_drift,
+                "validate": cmd_validate, "migrate": cmd_migrate, "readme-plan": cmd_readme_plan,
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
-                "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
-                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
+                "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp,
+                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "assemble": cmd_assemble,
                 "skill-pin": cmd_skill_pin,
                 "flow-pick": cmd_flow_pick, "close-error": cmd_close_error, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:

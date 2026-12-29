@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paged import flow_page, read_page, write_json, write_pages  # noqa: E402
 from test_docs_tool import Repo, run  # noqa: E402
 from test_pipeline import FakeAgents, drive, pipe, service_repo  # noqa: E402
 import code_change  # noqa: E402
@@ -29,13 +30,12 @@ class Drift(unittest.TestCase):
         shutil.copytree(FIXTURE, self.repo.path, dirs_exist_ok=True)
         self.repo.write("config.yaml", "timeout: 30\n")
         self.sha = self.repo.commit("code")
-        self.repo.write("docs/shop/dev-guide.md", "# shop: Dev Guide\n\n" + "".join(
-            '<!-- docgen:section id="%s" -->\n## %s\n\nText\n\n' % (sid, sid) for sid in ("setup", "app-flow", "app-flow/create", "app-flow/get")))
+        write_pages(self.repo.path, "shop", {}, {"index": "# shop\n", "create": flow_page("create", "Text"), "other-flows": "# Other\n\n## Get {#get}\n\nText\n"})
         section = {"sha": self.sha, "files": FILES}
-        self.state = {"app_id": "shop", "root": ".", "docs": {"dev": "docs/shop/dev-guide.md"},
+        self.state = {"app_id": "shop", "root": ".", "template_version": 6,
                       "flows": [{"id": "create", "label": "POST /v1/vouchers", "entry": HANDLER + ":14", "level": "full"},
                                 {"id": "get", "label": "GET /v1/vouchers/:code", "entry": HANDLER + ":20-22", "level": "short"}],
-                      "sections": {"dev:setup": dict(section, files=["config.yaml"]), "dev:app-flow": dict(section, files=[MAIN]),
+                      "sections": {"dev:index": dict(section, files=["config.yaml"]), "dev:app-flow": dict(section, files=[MAIN]),
                                    "dev:app-flow/create": section, "op:app-flow/create": section, "dev:app-flow/get": section}}
         docs_tool.pin_entries(self.repo.path, self.state, set())
         self.save()
@@ -101,8 +101,7 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.touched(), {"app-flow": ["Voucher.Reload"]})
 
     def test_a_cited_function_counts_even_when_the_index_does_not_reach_it(self):
-        self.repo.write("docs/shop/dev-guide.md", (self.repo.path / "docs/shop/dev-guide.md").read_text(encoding="utf-8").replace(
-            "## app-flow/get\n\nText", "## app-flow/get\n\nReload does this too (`%s:25`)." % HANDLER))
+        write_pages(self.repo.path, "shop", {}, {"other-flows": read_page(self.repo.path, "shop", "dev", "other-flows") + "\nReload does this too (`%s:25`).\n" % HANDLER})
         self.edit(HANDLER, "h.vouchers.Expire()", "h.vouchers.Expire()\n\th.vouchers.Expire()")
         self.assertEqual(self.touched(), {"app-flow/get": ["Voucher.Reload"]})
 
@@ -110,7 +109,7 @@ class Drift(unittest.TestCase):
         self.repo.write("config.yaml", "timeout: 30\n\n")
         self.assertTrue(self.drift()["up_to_date"], "only an empty line")
         self.repo.write("config.yaml", "timeout: 10\n")
-        self.assertEqual(self.touched(), {sid: ["the file"] for sid in ("setup", "app-flow/create", "app-flow/get")})
+        self.assertEqual(self.touched(), {sid: ["the file"] for sid in ("index", "app-flow/create", "app-flow/get")})
 
     def test_the_entry_is_followed_when_the_code_moves(self):
         self.edit(HANDLER, "type Voucher struct {", "type Extra struct {\n\ta, b, c string\n}\n\n// more\n// lines\n\ntype Voucher struct {")
@@ -238,18 +237,21 @@ class Update(unittest.TestCase):
         for args in (("add", "-A"), ("commit", "-q", "-m", "change")):
             subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
 
+    def drafts(self):
+        return {p.relative_to(self.root / "docs/shop/pages").as_posix(): p.read_text(encoding="utf-8") for p in (self.root / "docs/shop/pages").glob("*/*.md")}
+
     def kinds(self, agents):
         return [k for k, _ in agents.calls]
 
     def test_a_change_that_does_not_matter_rewrites_nothing_and_is_not_checked_again(self):
-        guide = (self.root / "docs/shop/dev-guide.md").read_text(encoding="utf-8")
+        before = self.drafts()
         verdicts = collections.defaultdict(bool)
         agents = CheckedAgents(verdicts)
         action = self.go(agents)
         self.assertEqual((action["action"], self.kinds(agents)), ("done", ["change-checker"]), action)
         self.assertIn("app-flow/create", agents.checked)
         self.assertIn("`app-flow/create` stays: because of app-flow/create", action["say"])
-        self.assertEqual((self.root / "docs/shop/dev-guide.md").read_text(encoding="utf-8"), guide)
+        self.assertEqual(self.drafts(), before)
         second = CheckedAgents(verdicts)
         self.go(second)
         self.assertEqual(second.checked, [])
@@ -263,18 +265,43 @@ class Update(unittest.TestCase):
         action = self.go(agents)
         self.assertEqual(action["action"], "done", action)
         self.assertNotIn("app-documenter", self.kinds(agents))
-        self.assertIn("flow-documenter", self.kinds(agents))
-        prompt = next(p for k, p in agents.prompts if k == "flow-documenter")
+        self.assertIn("page-writer", self.kinds(agents))
+        prompt = next(p for k, p in agents.prompts if k == "page-writer")
         plan = prompt.split("(`changes` per section): ", 1)[1].splitlines()[0]
         self.assertIn("payment made", (self.root / plan).read_text(encoding="utf-8"))
         flow = json.loads((self.root / "docs/.docgen/apps/shop.json").read_text(encoding="utf-8"))["flows"][0]
         self.assertEqual(flow["entry_at"]["entry"], flow["entry"])
 
+    def test_a_small_change_rewrites_only_the_pages_that_it_touches(self):
+        state_file = self.root / "docs/.docgen/apps/shop.json"
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        refund = {"id": "refund", "label": "POST /refund", "effects": ["money"], "level": "full", "group": "core", "entry": "handler.go:11"}
+        record = dict(state["sections"]["dev:app-flow/create"], files=["handler.go"])
+        write_json(state_file, dict(state, flows=state["flows"] + [refund], sections=dict(state["sections"], **{"dev:app-flow/refund": record, "op:app-flow/refund": record})))
+        page = flow_page("refund", "Pays back (`handler.go:11`).")
+        write_pages(self.root, "shop", {"refund": page}, {"refund": page})
+        self.change("payment made", "payment was made")
+        before = self.drafts()
+        agents = CheckedAgents(collections.defaultdict(bool, {"app-flow/create": True}))
+        written = agents.page_writer
+
+        def page_writer(repo, app, prompt):
+            written(repo, app, prompt)
+            write_pages(repo, app, {"create": flow_page("create", "Teks yang baru.")}, {"create": flow_page("create", "The new text (`handler.go:3`).")})
+        agents.page_writer = page_writer
+        action = self.go(agents)
+        self.assertEqual(action["action"], "done", action)
+        self.assertNotIn("app-flow/refund", agents.checked, "the change is in another function")
+        after = self.drafts()
+        self.assertEqual({page for page in after if after[page] != before.get(page)}, {"user/create.archify.md", "dev/create.archify.md"})
+        now = json.loads(state_file.read_text(encoding="utf-8"))["sections"]
+        self.assertEqual({key for key in now if now[key]["sha"] != record["sha"]}, {"dev:app-flow/create", "op:app-flow/create"})
+
     def test_no_answer_means_a_rewrite(self):
         agents = CheckedAgents()
         action = self.go(agents)
         self.assertEqual(action["action"], "done", action)
-        self.assertIn("flow-documenter", self.kinds(agents))
+        self.assertIn("page-writer", self.kinds(agents))
         self.assertIn("the change check wrote no results", action["say"])
 
 

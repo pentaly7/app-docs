@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-Every full flow section in both docs contains a flowchart, and a sequence diagram when the flow calls another system; the dev guide's structure, startup and data-flow sections and the operator guide's Cara Aplikasi Bekerja and data-flow sections each contain their diagrams; both docs embed the same diagram files.
+Every full flow has a page of its own in both guides, whose flow diagram has the same boxes and arrows in both, and the Dev Guide page has a sequence diagram when the flow calls another system. Both start pages have an architecture diagram and a data flow diagram, and the Dev Guide start page shows the tables with their keys when the app has a database.

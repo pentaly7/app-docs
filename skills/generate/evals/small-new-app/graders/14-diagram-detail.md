@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-Diagrams show concrete detail: HTTP method and path, status codes, table names with columns written, queue or topic names with payload fields, timeouts and retries with their config keys; flowcharts carry no step numbers.
+The steps and boxes of a flow page together show concrete detail: HTTP method and path, status codes, table names and what is stored, queue or topic names, timeouts and retries with their config keys.

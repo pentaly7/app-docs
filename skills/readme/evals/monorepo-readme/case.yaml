@@ -1,9 +1,9 @@
 schema_version: "1.1"
 name: monorepo-readme
 expected_outcome: |
-  Every app folder gets a README.md rewritten from its Dev Guide only (what it is, tech stack, quick start,
-  configuration keys with placeholders, structure diagram, flows, doc links, owners, generated-from commit),
+  Every app folder gets a README.md rewritten from its Dev Guide start page and the facts (what it is, quick start,
+  configuration keys with placeholders, flows, doc links, owners, generated-from commit),
   the repo root gets an index of all apps, contradicted claims from the old READMEs are gone (and listed in the report when the Dev Guide
-  marked them), the READMEs are written by `docs_tool.py readme` without any agent, the Docmost link appears only for apps that have been synced, and nothing is committed.
+  marked them), the READMEs are written by `docs_tool.py readme` without any agent, and nothing is committed.
 context:
   scaffold_script: place-files.sh

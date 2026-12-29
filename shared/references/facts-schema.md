@@ -1,18 +1,15 @@
-# Facts file (template version 5)
+# Facts file (template version 6)
 
-Every table and list in both guides is **rendered by script** from one JSON file per app, `docs/.docgen/facts/<app-id>.json` (committed). You write each fact once, as data, in both languages; `docs_tool.py render` writes the tables and lists into both guides. Prose stays yours: overview, steps under the flowchart, sequence stories, how-it-works, "Tanda berhasil", troubleshooting text.
-
-Why: a table written twice by hand (once per guide) costs twice the output and drifts. Rendered, both guides agree by construction, and an update changes only the entries that changed.
+Every table and list from facts in both guides comes from one JSON file per app, `docs/.docgen/facts/<app-id>.json` (committed). You write each fact once, as data, in both languages; a script puts the tables on the pages where a draft says `@from-facts <table>` (page-guide.md §7). So both guides agree, and an update changes only the entries that changed.
 
 ## Rules
 
-- **Bilingual fields** are objects: `{"en": "…", "id": "…"}`. `en` is software-engineering English, `id` is semiformal Bahasa Indonesia (operator template voice: no slang, no Anda/kamu, no dashes). Fields marked *id only* are for the User Guide alone.
-- **Code references** are plain `"path:start-end"` strings. The renderer turns them into GitLab links pinned to the section's commit. Never write URLs here.
+- **Bilingual fields** are objects: `{"en": "…", "id": "…"}`. `en` is software-engineering English, `id` is semiformal Bahasa Indonesia (voice-operator-docs.md: no slang, no Anda/kamu, no dashes). Fields marked *id only* are for the User Guide alone.
+- **Code references** are plain `"path:start-end"` strings. The build turns them into GitLab links. Never write URLs here.
 - **Names** (keys, tables, log messages, metrics) are written exactly as in the code, without backticks; the renderer adds them.
 - **On update, change only entries whose facts changed.** An unchanged entry keeps its `id` text, so nothing is translated twice.
 - The `id` text is polished by the humanizer at the end of the run, through `docs_tool.py facts-set`, like the User Guide's prose. Write it plainly; don't try to sound polished.
-- Empty list = "none found". The renderer prints `_None._` / `_Tidak ada._`, or the unknown placeholder where conventions §8 asks for one (alerts).
-- Never edit a rendered block in the markdown. The validator compares every block with the facts file (`render-stale`).
+- Empty list = "none found". The page says "None." / "Tidak ada.", or the unknown placeholder where conventions §8 asks for one (alerts).
 
 ## Shape
 
@@ -62,12 +59,12 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
 }
 ```
 
-- An error that the review couldn't get corrected isn't in this file: it's in the app state (`open_errors`), and the renderer leaves the SQL it touches out of the guides.
+- An error that the review couldn't get corrected isn't in this file: it's in the app state (`open_errors`), and the SQL it touches is left out of the data pages.
 - `flow_details[].similar`: one entry per flow in the brief's `similar` list (`flow`: its id) with everything that differs from this flow: tables, fields, checks, response. The renderer adds label and code link.
-- `storage[].kind`: `database` | `file` | `object` | `cache` | `queue` | `other` (the same kinds as the data-flow diagram).
+- `storage[].kind`: `database` | `file` | `object` | `cache` | `queue` | `other` .
 - `common_errors[].symptom`: a log text or a symptom. Plain text that isn't a log message goes in as a bilingual object instead.
 - `logs`: every WARN-or-higher message on the documented flows, plus the INFO lines that mark success. `message` is the fixed text in the code; the changing parts are written `<name>`. The validator searches the code for it.
-- `metrics`, `alerts`: only what the code registers and the repo's rule files hold (operator template §7).
+- `metrics`, `alerts`: only what the code registers and the repo's rule files hold.
 - Owners aren't written by agents: the renderer takes them from CODEOWNERS or git once per run and stores the result as `owners_snapshot`.
 - `manual` is **written by people, never by agents**: values the repo can't provide. The renderer adds `manual.alerts` to the alerts table, and `manual.owners` / `manual.escalation` override the computed ones. Rendered placeholders point here.
 
@@ -80,11 +77,11 @@ Why: a table written twice by hand (once per guide) costs twice the output and d
 
 - `manual.values`: what a code means, filled by people where the code doesn't say (`values_unknown` in `data`): `{"PRODUCT.STATUS": [{"value": "S", "meaning": {"id": "Ditangguhkan"}}]}`.
 - Entries that flow agents add to the shared lists (`logs`, `glossary`, `metrics`, `config`, `storage`) carry `_by`: the flows that mention them. The assembler drops an entry when no flow claims it anymore, so a log message removed from the code leaves the log index. Don't write `_by` or `_app` yourself.
-- The Dev Guide's Unverified, Contradiction and Security finding lists are collected from the marks in the doc, so they aren't in the facts either.
+- The Dev Guide's lists of `Unverified`, `Contradiction` and `Security finding` marks are collected from its pages, so they aren't in the facts.
 
 ## `data` (the data guide, conventions §13)
 
-Written only by the data agent, through `docs_tool.py data-assemble` (which masks card numbers first). Indonesian text only: the section is User Guide only.
+Written only by the data agent, through `docs_tool.py data-assemble` (which masks card numbers first). Indonesian text only: these pages are in the User Guide only.
 
 ```json
 "data": {
@@ -133,30 +130,3 @@ Written only by the data agent, through `docs_tool.py data-assemble` (which mask
 - `may_be_old`: why a kept part may be out of date (a procedure without source this run, while the code that calls it changed).
 - `samples`: a few rows from seed files or fixtures, card and account numbers masked (the assembler masks card numbers again anyway).
 - `ops`: four changes, each with `check`, `change`, `verify`, `rollback`. `deactivate` is `null` only with `no_deactivate` (why not, in Indonesian).
-
-## Blocks
-
-Put each marker pair where the template shows it, with nothing between them; `render` fills it.
-
-```markdown
-<!-- docgen:render id="config" -->
-<!-- /docgen:render -->
-```
-
-| Block id | Dev Guide | User Guide | From |
-|---|---|---|---|
-| `config` | setup | setup | `config`, `config_loaded_at` |
-| `config-effects` | | troubleshooting | `config[].if_changed`, `if_wrong` |
-| `flow-index` | app-flow | app-flow | app state `flows`, `facts.flows` |
-| `storage` | data-flow | data-flow | `storage` |
-| `common-errors` | | troubleshooting | `common_errors` |
-| `log-index` | | log-index | `logs` |
-| `metrics`, `alerts` | | alerts | `metrics`, `alerts` |
-| `owners` | | owners | CODEOWNERS / git |
-| `glossary` | glossary | glossary | `glossary` |
-| `notes:gotchas`, `notes:tech-debt` | dev-notes | | `notes` |
-| `notes:unverified`, `notes:contradictions`, `notes:security` | dev-notes | | marks in the Dev Guide |
-| `errors:<flow-id>`, `side-effects:<flow-id>` | each flow section | | `flow_details` |
-| `if-failed:<flow-id>` | | each flow section | `flow_details[].errors` |
-| `similar:<flow-id>` | the section of a flow with similar flows | same | `flow_details[].similar`, app state `flows` |
-| `data-guide` | | data-guide | `data`, `manual.values` (in a workspace: a pointer to the Data Guide page) |

@@ -38,16 +38,16 @@ Your prompt names the tables the dev confirmed, the procedure sources given for 
 3. **Meanings.** Each column's business meaning, and every value the code gives a meaning (constants, enums, `switch`/`case`, comments next to them). A code column the code never explains: `values_unknown: true`.
 4. **Who reads it, and what makes the app see a change.** `read_by`: the flow ids (app state `flows`) that read it. `refresh`: find the mechanism: loaded once at startup (restart), a cache with a TTL (wait, and how long, with its config key), a reload endpoint, command or scheduler (how to trigger it). Don't write "restart" before you looked for a reload.
 5. **References.** `referenced_by`: columns of other tables that hold this table's key (foreign keys in the DDL, joins in the code).
-6. **Secrets.** Columns holding keys, passwords or tokens: `secret: true`. No sample value, no literal in the SQL; the renderer tells the operator to use the key process.
+6. **Secrets.** Columns holding keys, passwords or tokens: `secret: true`. No sample value, no literal in the SQL; the page tells the operator to use the key process.
 7. **Samples.** Up to 3 rows from seed files, fixtures or test data, if the repo has them. Mask card and account numbers (`411111******1111`); never a secret column.
 8. **The four changes**, each with `check` (what to look at first: the row exists or not, rows that point at it), `change`, `verify` (the row as it should be now) and `rollback` (the exact undo, with the old values as placeholders):
    - `insert`: every required column, the key from step 2.
    - `modify`: by the key, only the columns that make sense to change.
    - `delete`: by the key; the check counts `referenced_by` rows.
    - `deactivate`: the status column set to its inactive value; no status column: `null`, with `no_deactivate` saying why.
-   Placeholders are `'<kode produk>'` (text) or `<harga>` (numbers), in Indonesian. Bare statements, `;` at the end: no `BEGIN`, `COMMIT` or `ROLLBACK` (the renderer adds the transaction for `dialect`). Write SQL for the database the app uses (`dialect`), with its syntax (Oracle sequences, `SYSDATE`; Postgres `now()`).
+   Placeholders are `'<kode produk>'` (text) or `<harga>` (numbers), in Indonesian. Bare statements, `;` at the end: no `BEGIN`, `COMMIT` or `ROLLBACK` (a script adds the transaction for `dialect`). Write SQL for the database the app uses (`dialect`), with its syntax (Oracle sequences, `SYSDATE`; Postgres `now()`).
 9. **Procedures.** Given: read it, and fold what it does to these tables into the steps (a column it fills, a row it copies elsewhere). Not given: `{"name": …, "given": false}` on each table it touches. The existing section had the procedure's effect and this run has no source: keep that text, and if the code that calls it changed since the section's commit (`git diff <sha> HEAD -- <files>`), set `may_be_old` with what changed.
-10. **Indonesian text** (`purpose`, `refresh`, meanings, `no_deactivate`) in the User Guide voice (operator-guide-template.md, Data guide): semiformal, no Anda/kamu, no dashes.
+10. **Indonesian text** (`purpose`, `refresh`, meanings, `no_deactivate`) in the User Guide voice (voice-operator-docs.md): semiformal, no Anda/kamu, no dashes. `purpose`: what the table holds and why an operator would change it, in one or two sentences ("Daftar produk yang bisa dibeli lewat channel H2H. Diubah saat ada produk baru dari biller."). `refresh`: an instruction ("Aplikasi membaca tabel ini saat start: restart `payment-svc` setelah diubah."). `meaning`: the business meaning, not the type.
 
 Write `data.json` (`{"dialect": "…", "tables": [...]}`) in the folder your prompt names, then check it before you finish:
 - `TOOL pan-check <that folder>`: nothing found.
