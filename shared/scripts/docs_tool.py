@@ -20,6 +20,7 @@ Subcommands (all print JSON to stdout):
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
   diagrams    lay out, export and check an app's diagrams in one call; PNGs only for flagged ones
+  pages       build an app's guides as HTML pages from their drafts (docs/<app>/user, docs/<app>/dev)
   redraw      switch documented apps from draw.io to archify, from their specs (no model)
   assemble    merge flow agents' fragments into the guides, facts and app state, then render
   readme      rewrite the READMEs from the Dev Guides and facts (no model)
@@ -1809,6 +1810,23 @@ def _draw_with_archify(repo, app_id, names):
                        "images": [image.relative_to(repo).as_posix() for image in diagram["images"]]} for name, diagram in drawn.items()]
 
 
+def cmd_pages(args):
+    import archify
+    import guide_pages
+    repo = Path(args.repo).resolve()
+    drafts = {guide: repo / DOCS_DIR / args.app / guide for guide in guide_pages.GUIDES}
+    drafts = {guide: folder for guide, folder in drafts.items() if folder.is_dir()}
+    if not drafts:
+        raise ValueError("%s has no page drafts: docs/%s/user and docs/%s/dev don't exist" % ((args.app,) * 3))
+    out = Path(args.out).resolve() if args.out else _work(repo, "pages", args.app)
+    try:
+        problems = {guide: guide_pages.build(folder, out / guide, guide) for guide, folder in drafts.items()}
+    except archify.ArchifyMissing as error:
+        raise RuntimeError("%s: run setup_check.py archify" % error)
+    wrong = {"%s/%s" % (guide, page): found for guide, pages in problems.items() for page, found in pages.items() if found}
+    emit({"built": [str(out / guide) for guide, pages in problems.items() if not any(pages.values())], "problems": wrong}, 1 if wrong else 0)
+
+
 def cmd_diagrams(args):
     """Lay out, export and check every diagram spec of an app (or those starting with --only) in one call.
     Exports a PNG only for flagged draw.io diagrams, so an agent looks at those and nothing else."""
@@ -3014,6 +3032,10 @@ def main():
     p.add_argument("--app-state", required=True)
     p = sub.add_parser("pan-check")
     p.add_argument("paths", nargs="+", help="files or folders")
+    p = sub.add_parser("pages")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app", required=True)
+    p.add_argument("--out", help="where the folders `user` and `dev` go (default: docs/.docgen/.work/pages/<app>, not committed)")
     p = sub.add_parser("diagrams")
     p.add_argument("--repo", default=".")
     p.add_argument("--app", required=True)
@@ -3057,7 +3079,7 @@ def main():
                 "validate": cmd_validate, "svg-theme": cmd_svg_theme, "migrate": cmd_migrate, "readme-plan": cmd_readme_plan,
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "render": cmd_render, "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp, "check-fragment": cmd_check_fragment,
-                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
+                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "diagrams": cmd_diagrams, "assemble": cmd_assemble,
                 "skill-pin": cmd_skill_pin,
                 "flow-pick": cmd_flow_pick, "close-error": cmd_close_error, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:

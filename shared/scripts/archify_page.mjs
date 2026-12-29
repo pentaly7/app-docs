@@ -1,0 +1,97 @@
+// node archify_page.mjs <archify folder> <draft> <page> [--ask-buttons]
+//
+// Writes one guide page from a draft, and prints the problems to correct as a JSON list ([] when the page was written).
+// archify.py runs this program: only archify's own functions can turn off the "Ask" buttons and fill the popups.
+//
+// A click on a box in the interactive view shows the text of the step that points at the box. A box without a step
+// needs a row in a list that the page doesn't show:
+//
+//     @details diagram=inquiry-full
+//     | e401 | The caller gets `401`. No row is written. |
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const HOUSE_STYLE = { locale: 'en', style: 'clean', feedback_links: false, allow_relative_links: true };
+const DETAILS = /^@details diagram=(\S+)[ \t]*\n((?:\|.*(?:\n|$))+)/gm;
+
+const [archify, draftArgument, page, flag] = process.argv.slice(2);
+const draftPath = path.resolve(draftArgument);
+const load = file => import(pathToFileURL(path.join(archify, file)));
+const { parseExplainer } = await load('explainer/parse.mjs');
+const { prepareExplainer } = await load('explainer/prepare.mjs');
+const { renderExplainer } = await load('explainer/render.mjs');
+const { NODE_COLLECTIONS } = await load('renderers/shared/node-collections.mjs');
+
+const plain = text => text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`|\*\*/g, '').replaceAll('\\|', '|');
+
+function finish(problems) {
+  fs.writeSync(1, JSON.stringify(problems)); // process.exit can cut off process.stdout
+  process.exit();
+}
+
+function takeDetails(draft) {
+  const details = new Map(), problems = [];
+  const lineOf = offset => draft.slice(0, offset).split('\n').length;
+  const text = draft.replace(DETAILS, (block, diagram, rows, offset) => {
+    const texts = details.get(diagram) ?? details.set(diagram, new Map()).get(diagram);
+    rows.trimEnd().split('\n').forEach((row, index) => {
+      const [, box, detail] = row.match(/^\|\s*([\w-]+)\s*\|\s*(.+?)\s*\|\s*$/) ?? [];
+      if (box) texts.set(box, detail);
+      else problems.push(`line ${lineOf(offset) + 1 + index}: write a details row as | box | text |`);
+    });
+    return block.replace(/[^\n]/g, ''); // the empty lines keep archify's line numbers right
+  });
+  for (const { index } of text.matchAll(/^@details/gm)) problems.push(`line ${lineOf(index)}: write @details diagram=<id>, with its rows on the next lines`);
+  return { text, details, problems };
+}
+
+function explainBoxes(document, details) {
+  const blocks = document.panels.flatMap(panel => panel.blocks), problems = [];
+  const steps = blocks.filter(block => block.type === 'steps').flatMap(block => block.items);
+  for (const { id, diagramType, spec } of blocks.filter(block => block.type === 'diagram')) {
+    const texts = details.get(id) ?? new Map();
+    details.delete(id);
+    if (diagramType === 'erd') continue; // archify has no popup text for tables
+    if (!spec) { problems.push(`diagram ${id}: write it as rows in the draft, not in a file of its own`); continue; }
+    for (const { target, detail } of steps) {
+      if (target?.diagram === id && target.node && detail && !texts.has(target.node)) texts.set(target.node, detail);
+    }
+    const boxes = spec[NODE_COLLECTIONS[diagramType]];
+    for (const box of boxes) {
+      if (texts.has(box.id)) box.detail = plain(texts.get(box.id));
+      else problems.push(`diagram ${id}: box ${box.id} has no text. Point a step at it, or add it to @details diagram=${id}`);
+      texts.delete(box.id);
+    }
+    for (const box of texts.keys()) problems.push(`diagram ${id}: there is no box ${box}`);
+  }
+  for (const id of details.keys()) problems.push(`@details: there is no diagram ${id}`);
+  return problems;
+}
+
+function readable(diagnostics, sourceMap) {
+  return diagnostics.filter(entry => entry.severity === 'error').map(({ message, subject, supportedFixes }) => {
+    let pointer = subject?.path ?? '';
+    while (pointer && !sourceMap[pointer]) pointer = pointer.slice(0, pointer.lastIndexOf('/'));
+    const line = sourceMap[pointer]?.line ?? subject?.line;
+    return [line && `line ${line}: `, message, supportedFixes?.[0] && ` (${supportedFixes[0]})`].filter(Boolean).join('');
+  });
+}
+
+const { text, details, problems } = takeDetails(fs.readFileSync(draftPath, 'utf8').replaceAll('\r\n', '\n'));
+if (problems.length) finish(problems);
+const { document, diagnostics, sourceMap } = parseExplainer(text, { inputPath: draftPath });
+if (!document || diagnostics.some(entry => entry.severity === 'error')) finish(readable(diagnostics, {}));
+const unexplained = explainBoxes(document, details);
+if (unexplained.length) finish(unexplained);
+document.meta = { ...document.meta, ...HOUSE_STYLE };
+try {
+  const bundle = await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
+  const features = { followUps: flag === '--ask-buttons' };
+  fs.writeFileSync(page, renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features }));
+  finish([]);
+} catch (error) {
+  const found = error.archifyDiagnostics ?? error.diagnostics;
+  if (!found?.length) throw error;
+  finish(readable(found, sourceMap));
+}

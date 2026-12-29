@@ -1,0 +1,148 @@
+"""Tests for guide_pages.py and archify_page.mjs, with the real archify: every box explains itself in the interactive view,
+a guide is only replaced by a complete one, and a problem names the line of the draft.
+
+    python3 -m unittest discover -s plugins/app-docs/shared/scripts/tests
+"""
+import html
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+import archify  # noqa: E402
+import guide_pages  # noqa: E402
+from test_docs_tool import documented_repo, run  # noqa: E402
+
+EXAMPLES = HERE.parent.parent / "references" / "page-examples"
+INSTALLED = shutil.which("node") and (archify.folder() / "bin" / "archify.mjs").is_file()
+PAGE = """# Pay {#pay}
+
+Pay works.
+
+## How? {#how}
+
+@workflow id=pay-flow title="Pay"
+| ask | Ask the bank | backend |
+| ok | Paid | backend |
+| ask > ok | |
+
+@steps id=pay-steps
+| s1 | Ask the bank | Sends the `amount`, see [start](index.html). | pay-flow | ask |
+
+@details diagram=pay-flow
+| ok | The caller gets `200`. |
+"""
+START = "# Start {#start}\n\nHello.\n\n## Which flows? {#flows}\n\nOpen [pay](pay.html#how).\n"
+
+
+def popup_texts(page):
+    boxes = re.findall(r'data-node-id="([^"]*)" data-node-detail="([^"]*)"', page.read_text(encoding="utf-8"))
+    return {box: html.unescape(text) for box, text in boxes}
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="docgen-pages-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.out = self.folder / "out/user"
+
+    def build(self, guide="user", **pages):
+        drafts = self.folder / "drafts"
+        shutil.rmtree(drafts, ignore_errors=True)
+        drafts.mkdir()
+        for name, text in dict({"index": START, "pay": PAGE}, **pages).items():
+            if text is not None:
+                (drafts / (name + ".archify.md")).write_text(text, encoding="utf-8")
+        return guide_pages.build(drafts, self.out, guide)
+
+
+@unittest.skipUnless(INSTALLED, "needs archify: setup_check.py install archify")
+class Pages(Folder):
+    def test_the_example_guides_build(self):
+        for guide in guide_pages.GUIDES:
+            out = self.folder / guide
+            problems = guide_pages.build(EXAMPLES / guide, out, guide)
+            self.assertEqual({page: [] for page in problems}, problems)
+            self.assertEqual(sorted(problems), sorted(path.name for path in out.iterdir()))
+
+    def test_a_box_shows_its_step_or_its_details(self):
+        self.assertEqual({"index.html": [], "pay.html": []}, self.build())
+        texts = popup_texts(self.out / "pay.html")
+        self.assertEqual({"ask": "Sends the amount, see start.", "ok": "The caller gets 200."}, texts)
+
+    def test_details_are_not_on_the_page_itself(self):
+        self.build()
+        self.assertNotIn("@details", (self.out / "pay.html").read_text(encoding="utf-8"))
+
+    def test_only_the_dev_guide_has_ask_buttons(self):
+        for guide, shown in (("user", False), ("dev", True)):
+            self.build(guide)
+            self.assertEqual(shown, 'class="ask-button' in (self.out / "pay.html").read_text(encoding="utf-8"), guide)
+
+    def test_a_box_without_a_text_is_a_problem(self):
+        problem, = self.build(pay=PAGE[:PAGE.index("@details")])["pay.html"]
+        self.assertIn("box ok has no text", problem)
+
+    def test_details_of_something_that_does_not_exist_are_problems(self):
+        found = self.build(pay=PAGE + "| nobody | x |\n\n@details diagram=nowhere\n| a | x |\n")["pay.html"]
+        self.assertEqual(["diagram pay-flow: there is no box nobody", "@details: there is no diagram nowhere"], found)
+
+    def test_a_problem_below_details_names_its_line_in_the_draft(self):
+        draft = PAGE + "\n## Next {#next}\n\n@nonsense id=x\n"
+        problem, = self.build(pay=draft)["pay.html"]
+        self.assertTrue(problem.startswith("line %d: " % (draft[:draft.index("@nonsense")].count("\n") + 1)), problem)
+
+    def test_a_badly_written_details_row_names_its_line(self):
+        problem, = self.build(pay=PAGE + "| only one cell |\n")["pay.html"]
+        self.assertTrue(problem.startswith("line %d: " % (PAGE.count("\n") + 1)), problem)
+
+    def test_links_to_a_page_or_section_that_does_not_exist(self):
+        found = self.build(index=START + "\nSee [a](gone.html) and [b](pay.html#gone).\n")["index.html"]
+        self.assertEqual(["a link opens gone.html, and there is no such page", "a link opens pay.html#gone, and that page has no such section"], sorted(found))
+
+    def test_a_guide_with_a_problem_leaves_the_last_good_one(self):
+        self.build()
+        good = {path.name: path.read_bytes() for path in self.out.iterdir()}
+        self.assertTrue(any(self.build(pay=PAGE + "\n@nonsense\n").values()))
+        self.assertEqual(good, {path.name: path.read_bytes() for path in self.out.iterdir()})
+        self.assertEqual(["user"], [path.name for path in self.out.parent.iterdir()])
+
+    def test_a_page_whose_draft_is_gone_is_gone(self):
+        self.build()
+        self.build(index=START.replace("[pay](pay.html#how)", "nothing"), pay=None)
+        self.assertEqual(["index.html"], [path.name for path in self.out.iterdir()])
+
+
+class WithoutArchify(Folder):
+    def test_a_guide_needs_a_start_page(self):
+        with self.assertRaisesRegex(ValueError, "start page"):
+            self.build(index=None)
+
+    def test_a_missing_archify_is_reported_before_anything_changes(self):
+        self.out.mkdir(parents=True)
+        (self.out / "old.html").write_text("x", encoding="utf-8")
+        with mock.patch.object(archify, "folder", return_value=self.folder / "nothing"), self.assertRaises(archify.ArchifyMissing):
+            self.build()
+        self.assertEqual(["old.html"], [path.name for path in self.out.iterdir()])
+
+
+@unittest.skipUnless(INSTALLED, "needs archify: setup_check.py install archify")
+class Command(unittest.TestCase):
+    def test_pages_builds_both_guides_outside_git(self):
+        repo, _ = documented_repo()
+        self.addCleanup(repo.cleanup)
+        for guide in guide_pages.GUIDES:
+            repo.write("docs/pay/%s/index.archify.md" % guide, START.replace("[pay](pay.html#how)", "nothing"))
+        code, result = run(repo.path, "pages", "--app", "pay")
+        self.assertEqual((0, {}), (code, result["problems"]), json.dumps(result))
+        self.assertTrue((repo.path / "docs/.docgen/.work/pages/pay/user/index.html").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
