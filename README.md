@@ -22,6 +22,7 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 |---|---|
 | `/app-docs:generate [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, Markdown guides of an older version converted to pages (it asks first), docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
+| `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [artifact-site](https://github.com/lexmount/artifact-site) server, by script: two sites per app, and a page above all services for a workspace. See "Publishing". |
 | `/app-docs:sync [docmost-url]` | Only for apps that still have Markdown guides: one-way sync of their User Guides to Docmost, by script. The Docmost pages of a converted app stay as they are. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
@@ -100,7 +101,8 @@ Operators who add a product or change a routing row by hand get a page per table
 Run generate, update or sync from a folder that isn't a repo, and every git repo one or two folders below it is part of the run: `parent/svc-a/`, `parent/group/svc-b/`. A repo's own nested clones and submodules aren't separate repos, and `vendor/`, `node_modules/` and similar folders are skipped. Each repo keeps its own `docs/`.
 
 - **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents callees before their callers. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
-- **Other services** are named by their app id, without a link: each app's guides are a site of their own.
+- **Links between services:** a published page links to the same guide of the other service. Until that one is published, its name is plain text.
+- **One page above all services:** publishing from the parent folder also makes a page with all services, who calls whom, the tables they share, and every response code.
 - **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
 - **One sync for all repos:** run `/app-docs:sync` from the parent folder. 
 - **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one Docmost page directly under the root URL.
@@ -169,6 +171,16 @@ Some facts aren't in the repository: how production is deployed, who is on call,
 - **In tables** (alerts, owners, escalation), fill `manual` in `docs/.docgen/facts/<app>.json`; the placeholder in the table says which field. See `shared/references/facts-schema.md`.
 - **In a README**, wrap anything of your own (licence, badges, contribution rules) in a keep block; `/app-docs:readme` copies it into every rewrite.
 
+## Publishing
+
+`/app-docs:publish` puts the guides on a self-hosted artifact-site server with company login. How to set up the server, once: `shared/references/hosting.md`.
+
+- **Two sites per app.** Everyone who is signed in reads the User Guide. Only the developers' team opens the Dev Guide, because it names security findings and weak places.
+- **Only approved text.** The script fetches `origin` and compares your text with the main branch. Text that isn't merged is published only when you agree, and every page then shows a warning. A checkout with older text than main publishes nothing.
+- **Every page says from which commit it was written**, also in a local build.
+- **Only what changed** is built and sent. Nothing about a published site is kept in git, except the server and the team (`publish` in `state.json`).
+- **Feedback** comes as comments on the page. Correct the draft in the repo, not the page.
+
 ## Customizing
 
 All writing rules live in `shared/references/`: `conventions.md` (the hard rules), `page-guide.md` with `page-examples/` (what each page holds and how a draft is written), `facts-schema.md`, `humanizer.md` and `voice-operator-docs.md`. The run itself is `shared/scripts/pipeline.py`, described in `pipeline.md`. A changed rule applies to a section when its code changes and it is rewritten; to apply it everywhere now, run `/app-docs:generate restart`. Only a change that old docs can't live with (other sections, other files) needs a new `TEMPLATE_VERSION` and `OLDEST_TEMPLATE` in `shared/scripts/docs_tool.py` (and the version in the title of `conventions.md`). The reading lists of app-documenter and page-writer are `reading_list` in `pipeline.py`; the other agents name theirs in their own files under `agents/`.
@@ -194,6 +206,10 @@ A new plugin version never rewrites your docs by itself. New rules (levels, voic
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 5.0.0 (to 5.1.0)
+
+Nothing is redone. New: `/app-docs:publish`, and each page shows the commit it was written from. Agents write links to other services as `[wallet](app:wallet)`; pages that name a service without such a link get it when they are rewritten.
 
 ### From 4.x (to 5.0.0)
 
@@ -292,7 +308,6 @@ Docs written by 2.10 keep working, see the notes above. Docs written by an older
 
 ## Known limits
 
-- **Hosting:** the pages are files on your computer. This version doesn't publish them.
 - **Docmost sync uses the web app's own endpoints.** They aren't a documented API, so a Docmost upgrade can change them. All of them are in one file, `shared/scripts/docmost.py`. Tested with v0.70.0 and v0.95.0.
 - **Docmost inline comments don't survive a sync.** Each sync replaces the page body, so comments attached to text in it are lost or detached. URLs, page history and the page tree are kept. Keep notes in separate pages, or propose changes as a merge request.
 - **Call order is a guess** from config files. A wrong guess only delays some cross-service links to the next sync; fix it in the workspace file.

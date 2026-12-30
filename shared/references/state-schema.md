@@ -50,6 +50,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
 - `docmost.pages`: the pages that sync published from Markdown guides, before an app was converted to HTML pages. A converted app's pages stay as they are. `<app-id>` is the app's page, `<app-id>/op/<section>` a page below it. `docs_tool.py migrate` converts keys from plugin versions before 2.9.
 - Inside a workspace, `docmost.root_url` is also kept in the workspace file (`pipeline.md` §8), and the workspace's value wins. Each repo keeps its own copy, so a sync from that repo alone still works.
+- `publish`: `{"server", "team"}`, written by `publish.py`: where the guides of this repo are published (`team` is the id of the developers' team). In a workspace, the workspace file has the same, and wins.
 - `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer is reported.
 
 ## `apps/<app-id>.json`

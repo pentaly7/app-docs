@@ -15,11 +15,11 @@ import page_facts  # noqa: E402
 
 # Many tests run the scripts with another home folder, where the code parser isn't installed.
 os.environ["PYTHONPATH"] = str(host.python_libraries())
-# The page is a copy of its draft, and a draft with the word BROKEN has a problem. test_guide_pages.py uses the real archify.
+# The page is a copy of its draft with the options at the end, and a draft with the word BROKEN has a problem. test_guide_pages.py uses the real archify.
 FAKE_NODE = """#!/bin/sh
 case "$1" in
 --version) echo v20.0.0 ;;
-*archify_page.mjs) cp "$3" "$4"; if grep -q BROKEN "$3"; then echo '["line 1: BROKEN"]'; else echo '[]'; fi ;;
+*archify_page.mjs) { cat "$3"; echo "$5"; } > "$4"; if grep -q BROKEN "$3"; then echo '["line 1: BROKEN"]'; else echo '[]'; fi ;;
 esac
 """
 

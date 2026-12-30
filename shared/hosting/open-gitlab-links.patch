@@ -1,0 +1,52 @@
+diff --git a/src/app/v/[token]/page.tsx b/src/app/v/[token]/page.tsx
+index bc88cd8..3417971 100644
+--- a/src/app/v/[token]/page.tsx
++++ b/src/app/v/[token]/page.tsx
+@@ -326,7 +326,7 @@ function reader(t: Translator, site: Site, assistant = false, token = "", versio
+             key={`${version.id}:${selectedFile}`}
+             src={appPath(packagePreviewPath(`/api/preview/${site.slug}?share=${encodeURIComponent(token)}&v=${encodeURIComponent(versionId)}`, selectedFile))}
+             title={site.title}
+-            sandbox={version.packageMeta ? "allow-forms allow-modals allow-scripts allow-popups" : "allow-forms allow-modals allow-scripts allow-popups allow-downloads"}
++            sandbox={version.packageMeta ? "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox" : "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads"}
+             allow="fullscreen"
+           />
+         </div>
+diff --git a/src/components/presentation-viewer.tsx b/src/components/presentation-viewer.tsx
+index 15d4713..134c6f5 100644
+--- a/src/components/presentation-viewer.tsx
++++ b/src/components/presentation-viewer.tsx
+@@ -15,7 +15,7 @@ export default function PresentationViewer({ src, title, returnTo, packageNaviga
+   const [file, setFile] = useState<string | null | undefined>(undefined);
+   return <main className={`viewer-presentation${packageNavigation ? " viewer-presentation-package" : ""}`}>
+     {packageNavigation && <PackageNavigation {...packageNavigation} frameRef={frameRef} syncLocation onLocation={setFile}/>}
+-    <iframe ref={frameRef} title={title} src={appPath(src)} sandbox={packageNavigation ? "allow-forms allow-modals allow-scripts allow-popups" : "allow-forms allow-modals allow-scripts allow-popups allow-downloads"} allow="fullscreen"/>
++    <iframe ref={frameRef} title={title} src={appPath(src)} sandbox={packageNavigation ? "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox" : "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads"} allow="fullscreen"/>
+     <PreviewNavigation frameRef={frameRef} />
+     <Link className="btn presentation-exit" href={file === undefined ? returnTo : withPackageFile(returnTo, file)}><Minimize2 size={14}/>{t("Exit presentation")}</Link>
+   </main>;
+diff --git a/src/components/site-viewer.tsx b/src/components/site-viewer.tsx
+index 776eb09..fd3219b 100644
+--- a/src/components/site-viewer.tsx
++++ b/src/components/site-viewer.tsx
+@@ -428,7 +428,7 @@ export default function SiteViewer(props: {
+             className="fs-frame"
+             src={packagePreviewPath(`/api/preview/${slug}/?v=${encodeURIComponent(viewedVersion)}&r=${frameKey}`, viewedVersion === props.versionId ? props.initialPackageFile ?? null : null)}
+             title={title}
+-            sandbox={props.packageMode ? "allow-forms allow-modals allow-scripts allow-popups" : "allow-forms allow-modals allow-scripts allow-popups allow-downloads"}
++            sandbox={props.packageMode ? "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox" : "allow-forms allow-modals allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads"}
+             allow="fullscreen"
+           />
+         </div>
+diff --git a/src/lib/preview.ts b/src/lib/preview.ts
+index 468c3b3..a01c484 100644
+--- a/src/lib/preview.ts
++++ b/src/lib/preview.ts
+@@ -20,7 +20,7 @@ import { getStorage, safeRelativePath, StorageError } from "@/lib/storage";
+ import { headInsertionIndex } from "@/lib/text-writeback";
+ 
+ /** Iframe isolation directive served with every preview response. Compose via composePreviewCsp. */
+-export const PREVIEW_SANDBOX_CSP = "sandbox allow-downloads allow-forms allow-modals allow-popups allow-scripts";
++export const PREVIEW_SANDBOX_CSP = "sandbox allow-downloads allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-scripts";
+ 
+ // KNOWN DEV-ONLY LIMITATION — a hosted Next.js artifact does not render under `npm run dev`.
+ // `next dev` blocks cross-origin reads of every path containing `_next`, and such an artifact

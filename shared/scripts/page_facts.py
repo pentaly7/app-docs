@@ -22,6 +22,8 @@ LINE_RE = re.compile(r"^@from-facts[ \t]+(\S+)[ \t]*$")
 MARK_RE = re.compile(r'^@callout\b.*\btitle="(Unverified|Contradiction|Security finding)"')
 MARKS = {"notes:unverified": "Unverified", "notes:contradictions": "Contradiction", "notes:security": "Security finding"}
 KIND = {"user": "op", "dev": "dev"}
+APP_LINK_RE = re.compile(r"\[([^\]]+)\]\(app:([\w.-]+)\)")
+WRITTEN_FROM = {"user": "Halaman ini ditulis dari kode aplikasi di commit %s (%s).", "dev": "Written from the code at commit %s (%s)."}
 # Every one of these is on some page of the guide, so no fact gets lost.
 SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes"]}
 
@@ -34,11 +36,12 @@ class Line(NamedTuple):
 
 
 class GuideFacts:
-    """The facts of one app for its "user" or "dev" guide. `drafts`: {page name: text} of the pages that people or agents wrote."""
+    """The facts of one app for its "user" or "dev" guide. `drafts`: {page name: text} of the pages that people or agents wrote.
+    `addresses`: {app id: URL} of the same guide of other apps. A link to an app without an address becomes plain text."""
 
-    def __init__(self, repo, app_id, guide, drafts):
+    def __init__(self, repo, app_id, guide, drafts, addresses=None):
         path = repo / dt.DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
-        self.guide, self.drafts = guide, drafts
+        self.guide, self.drafts, self._addresses = guide, drafts, addresses or {}
         self.app_state = dt.load_json(path) if path.exists() else {"app_id": app_id}
         self.facts = dr.load_facts(repo, app_id)
         self.ctx = _Context(repo, self.app_state, KIND[guide], self._place)
@@ -71,13 +74,24 @@ class GuideFacts:
                     problems.append("%s: there is no table %s (page-guide.md §7)" % (where, marker.group(1)))
                 continue
             if by_hand and not in_code:         # the person doesn't know archify's rules
-                text = _plain(text)
+                text = as_page_line(text)
+            text = APP_LINK_RE.sub(lambda link: "[%s](%s)" % (link.group(1), self._addresses[link.group(2)]) if link.group(2) in self._addresses else link.group(1), text)
             linked = dt._link_refs(text, self.ctx.base, commit, self.ctx.repo) if commit and self.ctx.base and not in_code else text
             lines.append(Line(linked, where, False, commit))
             if errors and page_files.HEADING_RE.match(text):
                 lines += [Line(row, where, True, None) for row in errors]
                 errors = []
         return _start_order(lines) if page == page_files.START_PAGE else lines, problems
+
+    def written_from(self, page):
+        """A line that says which commit a page was written from: the oldest one of its sections. "" when that isn't recorded."""
+        texts = self.drafts.get(page)
+        ids = {dt.DATA_SECTION} if texts is None else {section for _, section in page_files.sections(page, texts.splitlines(), dt.flow_ids(self.app_state))}
+        records = [self.app_state.get("sections", {}).get("%s:%s" % (self.ctx.kind, section), {}) for section in ids]
+        if not records or not all(record.get("sha") for record in records):
+            return ""
+        oldest = min(records, key=lambda record: record.get("date") or "")
+        return WRITTEN_FROM[self.guide] % (oldest["sha"][:8], ", ".join(filter(None, [oldest.get("branch"), oldest.get("date")])))
 
     def _errors(self, section):
         """A callout for each error of the section that two corrections didn't solve."""
@@ -109,7 +123,7 @@ class GuideFacts:
 
     def _table(self, block):
         """The Markdown lines of one table. Raises KeyError when there is no such table."""
-        return [_plain(line) for line in self._rendered(block)]
+        return [as_page_line(line) for line in self._rendered(block)]
 
     def _rendered(self, block):
         t, dev = self.ctx.text, self.guide == "dev"
@@ -192,7 +206,7 @@ class GuideFacts:
         in_sql, lines = False, []
         for line in out:
             in_sql ^= line.startswith("```")
-            lines.append(line if in_sql or line.startswith("```") else _plain(line))
+            lines.append(line if in_sql or line.startswith("```") else as_page_line(line))
         return lines
 
     def _change(self, table, change):
@@ -249,7 +263,7 @@ def _data_page(table):
     return "%s-%s" % (DATA_PAGE, dt._kebab(table["name"]))
 
 
-def _plain(line):
+def as_page_line(line):
     """A line of a table as archify's text: it has no _italics_, and it refuses a tag, a lone star and an odd backtick."""
     for text in [*dr.NONE.values(), *dr.UNKNOWN.values()]:
         line = line.replace(text, text.strip("_"))

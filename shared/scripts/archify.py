@@ -48,16 +48,18 @@ def install():
         (Path(temporary) / "archify").rename(target)
 
 
-def build_page(draft, page, ask_buttons):
+def build_page(draft, page, ask_buttons, note="", warning=""):
     """Write one guide page (HTML) from a draft in archify's one-page format. Returns what to correct in the draft, [] when
     the page is good; the page can be missing otherwise.
 
-    ask_buttons: show archify's "Ask" buttons, which collect questions for an AI tool. The draft can hold `@details`
+    ask_buttons: show archify's "Ask" buttons, which collect questions for an AI tool. note, warning: plain text for below
+    the title. The draft can hold `@details`
     lists, the popup texts of boxes that no step explains (archify_page.mjs). Raises ArchifyMissing when archify or Node
     isn't installed.
     """
     node, page = _node(), Path(page)
-    written = _run([node, str(PAGE_PROGRAM), str(folder()), str(draft), str(page)] + (["--ask-buttons"] if ask_buttons else []), page.parent)
+    written = _run([node, str(PAGE_PROGRAM), str(folder()), str(draft), str(page),
+                    json.dumps({"askButtons": ask_buttons, "note": note, "warning": warning})], page.parent)
     try:
         problems = json.loads(written.stdout)
     except ValueError:

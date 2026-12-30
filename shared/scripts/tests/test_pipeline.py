@@ -444,7 +444,7 @@ class Workspace(unittest.TestCase):
         chosen = {r["repo"]: [{"path": c["path"], "id": c["suggested_id"], "kind": "backend"} for c in r["candidates"]] for r in action["repos"]}
         action = pipe(self.root, "apps", "--json", json.dumps(chosen))
         prompt = action["launch"][0]["prompt"]
-        self.assertIn("Other apps (conventions §12): wallet/wallet, shop/shop", prompt)
+        self.assertIn("Other apps (conventions §12): wallet, shop", prompt)
 
 
 if __name__ == "__main__":

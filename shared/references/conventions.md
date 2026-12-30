@@ -163,7 +163,7 @@ The User Guide's table `owners` tells an operator who to contact. Take it from `
 
 ## 12. Other apps
 
-When a flow calls another app, write that app's id in backticks, as your prompt's "Other apps" gives it, and say what is sent and what comes back. No link: each app's guides are a site of their own.
+When a flow calls another app, write it as `[wallet](app:wallet)`, with the app id that your prompt's "Other apps" gives, and say what is sent and what comes back. On published pages this is a link to the same guide of that app; until then it's plain text.
 
 ## 13. The data guide (User Guide only)
 

@@ -606,8 +606,8 @@ def header(repo, run):
 
 
 def other_apps(repo, app_id, run):
-    """The names of the other documented apps, for text about calls between them."""
-    return ", ".join("%s%s" % ("" if key == str(repo) else Path(key).name + "/", other) for key in run["order"]
+    """The ids of the other documented apps, for text about calls between them."""
+    return ", ".join(other for key in run["order"]
                      for other in sorted((load_state(key) or {"apps": {}})["apps"]) if (key, other) != (str(repo), app_id)) or "none"
 
 
@@ -680,6 +680,7 @@ def flow_prompt(repo, made, run, fsm):
     brief = made["brief"]
     questions = Path(brief.replace("/briefs/", "/questions/")).parent / ("flows-%s" % Path(brief).name)
     return "\n".join([header(repo, run), "Brief: %s" % brief, answers_line(repo, Path(brief).parent.name),
+                      "Other apps (link: [text](app:<id>)): %s" % other_apps(repo, Path(brief).parent.name, run),
                       "Questions for the dev: %s" % questions.as_posix(),
                       "Reading list (under the Shared folder's references/; nothing else from there): %s" % "; ".join(reading_list("page-writer", fsm, made["short_only"]))]
                      + changes_line(repo, Path(brief).parent.name, load_state(repo)["apps"][Path(brief).parent.name]["job"]))
@@ -1896,7 +1897,7 @@ def report_text(run, spend):
             lines.append("Main session model: %s" % ", ".join(sorted({a.get("model") or "?" for a in main})))
     elif spend is not None:
         lines.append("Spend: no session transcripts found (%s)" % spend.get("error", "")[:120])
-    lines.append("Nothing was committed: review the diff under docs/ (and state.json) and commit.")
+    lines.append("Nothing was committed: review the diff under docs/ (and state.json) and commit. When it is merged, `/app-docs:publish` puts the guides online.")
     return "\n".join(lines)
 
 

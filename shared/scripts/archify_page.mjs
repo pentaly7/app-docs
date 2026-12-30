@@ -1,4 +1,6 @@
-// node archify_page.mjs <archify folder> <draft> <page> [--ask-buttons]
+// node archify_page.mjs <archify folder> <draft> <page> <options>
+//
+// The options are a JSON object: askButtons (boolean), note and warning (plain text below the title, "" for none).
 //
 // Writes one guide page from a draft, and prints the problems to correct as a JSON list ([] when the page was written).
 // archify.py runs this program: only archify's own functions can turn off the "Ask" buttons and fill the popups.
@@ -15,7 +17,8 @@ import { pathToFileURL } from 'node:url';
 const HOUSE_STYLE = { locale: 'en', style: 'clean', feedback_links: false, allow_relative_links: true };
 const DETAILS = /^@details diagram=(\S+)[ \t]*\n((?:\|.*(?:\n|$))+)/gm;
 
-const [archify, draftArgument, page, flag] = process.argv.slice(2);
+const [archify, draftArgument, page, options] = process.argv.slice(2);
+const { askButtons, note, warning } = JSON.parse(options);
 const draftPath = path.resolve(draftArgument);
 const load = file => import(pathToFileURL(path.join(archify, file)));
 const { parseExplainer } = await load('explainer/parse.mjs');
@@ -110,6 +113,18 @@ function withGrowingRows(html) {
   }, html);
 }
 
+const BELOW_TITLE = '</header><main id="board">';
+
+function withLines(html) {
+  if (html.split(BELOW_TITLE).length !== 2) throw new Error(`archify's page code changed: check BELOW_TITLE (${BELOW_TITLE})`);
+  const plainText = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const lines = [
+    warning && `<p role="alert" style="margin:0 0 16px;padding:12px 16px;border-radius:8px;background:#fde68a;color:#451a03;font-weight:600">${plainText(warning)}</p>`,
+    note && `<p style="margin:0 0 16px;font-size:13px;opacity:.75">${plainText(note)}</p>`,
+  ].filter(Boolean).join('');
+  return html.replace(BELOW_TITLE, () => `</header>${lines}<main id="board">`);
+}
+
 const { text, details, problems } = takeDetails(fs.readFileSync(draftPath, 'utf8').replaceAll('\r\n', '\n'));
 if (problems.length) finish(problems);
 const { document, diagnostics, sourceMap } = parseExplainer(text, { inputPath: draftPath });
@@ -119,8 +134,9 @@ if (wrong.length) finish(wrong);
 document.meta = { ...document.meta, ...HOUSE_STYLE };
 try {
   const bundle = await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
-  const features = { followUps: flag === '--ask-buttons' };
-  fs.writeFileSync(page, withGrowingRows(renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features })));
+  const features = { followUps: askButtons };
+  const html = renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features });
+  fs.writeFileSync(page, withLines(withGrowingRows(html)));
   finish([]);
 } catch (error) {
   const found = error.archifyDiagnostics ?? error.diagnostics;

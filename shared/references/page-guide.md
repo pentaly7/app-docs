@@ -17,7 +17,7 @@ How to write the draft of a guide page. A script builds the HTML page from it, w
 
 The data pages of the User Guide have no draft. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`.
 
-Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, and to a section of the same page with `[text](block:<section>)`.
+Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, to a section of the same page with `[text](block:<section>)`, and to the guide of another app with `[text](app:<app-id>)`.
 
 ## 2. The draft language
 

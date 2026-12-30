@@ -146,6 +146,7 @@ Repos run **callees first**: a service another one calls is documented before it
 
 - `repos`: in run order, rewritten on every run.
 - `calls`: guessed again on every run. To fix a wrong guess, edit it and set `"calls_source": "manual"`; the script then keeps it.
+- `publish`: `{"server", "team"}`, where `/app-docs:publish` puts the guides of all repos (state-schema.md).
 - `docmost.pages.data-guide`: the Data Guide page (§7).
 - `docmost.root_url`: the Docmost space or parent page for every repo of the workspace. Each repo's `state.json` keeps its own copy and its own page URLs.
 - The run in progress is kept beside it in `.app-docs-run.json`; for a single repo, in `docs/.docgen/.work/run.json`.

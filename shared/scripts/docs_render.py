@@ -346,7 +346,7 @@ def data_table_lines(table, dialect, users, manual_values, unknown, level=3):
     return out
 
 
-def _sql_key(ops):
+def sql_key(ops):
     return json.dumps({op: {part: " ".join((body or {}).get(part, "").split()).lower() for part in dt.DATA_OP_PARTS}
                        for op, body in (ops or {}).items()}, sort_keys=True)
 
@@ -393,7 +393,7 @@ def workspace_data_guide(services):
                     notes.append("nilai `%s` di `%s`: %s" % (value, col, ", ".join("%s: %s" % ("/".join("`%s`" % s for s in who), m) for m, who in by_meaning.items())))
         versions = {}
         for svc, tb in entries:
-            versions.setdefault(_sql_key(tb.get("ops")), []).append((svc, tb))
+            versions.setdefault(sql_key(tb.get("ops")), []).append((svc, tb))
         if len(versions) > 1:
             notes.append("SQL untuk mengubah tabel ini berbeda antar service; setiap versi ditampilkan di bawah")
         users = [(svc["service"], [{f["id"]: f.get("label", f["id"]) for f in svc["app_state"].get("flows", [])}.get(f, f) for f in tb.get("read_by", [])],
@@ -487,6 +487,14 @@ def merge_facts(base, fragment, flow_id=None):
 # ---------------------------------------------------------------- README (no model)
 
 
+def start_answer(repo, app_id, guide):
+    """(draft, name of the app, answer without links) of the start page of a guide."""
+    start = page_files.draft(repo, app_id, guide, page_files.START_PAGE).read_text(encoding="utf-8")
+    title = re.sub(r"\s*\{#[\w-]+\}\s*$", "", start.split("\n", 1)[0].lstrip("# ")).split(":")[0].strip()
+    summary = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", next((p for p in start.split("\n\n")[1:] if p.strip()), "")).replace("\n", " ").strip()
+    return start, title, summary
+
+
 def app_readme(repo, entry, app_state):
     """(text, contradictions with the old README, {"title", "summary"}): the README of an app, from the start page of its
     Dev Guide and the facts file."""
@@ -494,9 +502,7 @@ def app_readme(repo, entry, app_state):
     facts = load_facts(repo, entry["app_id"])
     ctx = Context(repo, app_state, "dev")
     ctx.base = None                                # README: no links into code
-    start = page_files.draft(repo, entry["app_id"], "dev", page_files.START_PAGE).read_text(encoding="utf-8")
-    title = re.sub(r"\s*\{#[\w-]+\}\s*$", "", start.split("\n", 1)[0].lstrip("# ")).split(":")[0].strip()
-    summary = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", next((p for p in start.split("\n\n")[1:] if p.strip()), "")).replace("\n", " ").strip()
+    start, title, summary = start_answer(repo, entry["app_id"], "dev")
     out = ["# %s" % title, "", summary, ""]
     setup = re.search(r"^## .*\{#setup\}\s*\n(.*?)(?=^## |\Z)", start, re.M | re.S)
     commands = re.findall(r"^```\w*.*?\n(.*?)^```", setup.group(1), re.M | re.S) if setup else []

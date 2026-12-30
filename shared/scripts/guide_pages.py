@@ -5,7 +5,9 @@ page; `index` is the start page. page_facts.py adds the tables and the data page
 references/page-guide.md. `docs_tool.py pages` uses this.
 Python 3.8+, stdlib only.
 """
+import hashlib
 import html
+import json
 import os
 import re
 import shutil
@@ -13,6 +15,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Dict, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archify  # noqa: E402
@@ -26,7 +29,16 @@ GUIDES = {"user": {"ask_buttons": False}, "dev": {"ask_buttons": True}}
 LINK_RE = re.compile(r'<a class="local-page-link" href="([^"#]+)(?:#([^"]*))?"')
 
 
-def build(repo, app_id, guide, out, only=None):
+class Edition(NamedTuple):
+    """What a published guide shows and a local one doesn't."""
+    warning: str = ""                   # a text at the top of every page
+    addresses: Dict[str, str] = {}      # {app id: URL} of the same guide of other apps
+
+
+LOCAL = Edition()
+
+
+def build(repo, app_id, guide, out, only=None, edition=LOCAL):
     """Build one guide ("user" or "dev") into the folder `out`: {page name: [what to correct in its draft]}.
 
     `out` is replaced only when every page is good, so it always holds a complete guide whose links work. `only`: the
@@ -34,7 +46,7 @@ def build(repo, app_id, guide, out, only=None):
     Raises archify.ArchifyMissing when archify or Node isn't installed, and ValueError when the start page, or the page
     `only`, has no draft.
     """
-    out, facts = Path(out), _facts(repo, app_id, guide)
+    out, facts = Path(out), _facts(repo, app_id, guide, edition)
     if (only or page_files.START_PAGE) not in facts.pages:
         raise ValueError("no draft %s" % page_files.draft(repo, app_id, guide, only or page_files.START_PAGE).as_posix())
     wanted = [only] if only else facts.pages
@@ -49,7 +61,7 @@ def build(repo, app_id, guide, out, only=None):
             lines, problems = facts.lines(name)
             draft = filled / (name + page_files.ENDING)
             host.write_text(draft, "\n".join(line.text for line in lines) + "\n")
-            found = archify.build_page(draft, built / (name + ".html"), **GUIDES[guide])
+            found = archify.build_page(draft, built / (name + ".html"), note=facts.written_from(name), warning=edition.warning, **GUIDES[guide])
             return problems + _text_problems(repo, name, lines, guide, secrets) + [_at_draft_line(problem, lines) for problem in found]
 
         with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
@@ -74,15 +86,29 @@ def flows_without_page(repo, app_id, guide):
     return _facts(repo, app_id, guide).flows_without_page()
 
 
-def _facts(repo, app_id, guide):
+def fingerprint(repo, app_id, guide, edition):
+    """Changes when `build` would write other pages."""
+    facts = _facts(repo, app_id, guide, edition)
+    pages = {page: [facts.written_from(page)] + [line.text for line in facts.lines(page)[0]] for page in facts.pages}
+    program = archify.PAGE_PROGRAM.read_text(encoding="utf-8")
+    return hashlib.sha256(json.dumps([pages, edition.warning, GUIDES[guide], archify.VERSION, program], sort_keys=True).encode()).hexdigest()
+
+
+def _facts(repo, app_id, guide, edition=LOCAL):
     texts = {page: path.read_text(encoding="utf-8") for page, path in page_files.drafts(repo, app_id, guide).items()}
-    return page_facts.GuideFacts(Path(repo), app_id, guide, texts)
+    return page_facts.GuideFacts(Path(repo), app_id, guide, texts, edition.addresses)
 
 
 def texts(repo, app_id, guide):
     """{page name: its full text}, with the tables from the facts, before archify draws it."""
     facts = _facts(repo, app_id, guide)
     return {page: "\n".join(line.text for line in facts.lines(page)[0]) for page in facts.pages}
+
+
+def linked_apps(repo, app_id, guide):
+    """The ids of the other apps that the pages of a guide link to."""
+    texts = [path.read_text(encoding="utf-8") for path in page_files.drafts(repo, app_id, guide).values()]
+    return sorted({link.group(2) for text in texts for link in page_facts.APP_LINK_RE.finditer(text)})
 
 
 def _at_draft_line(problem, lines):
