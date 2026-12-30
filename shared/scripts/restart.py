@@ -1,8 +1,8 @@
 """Write an app's docs again from zero, and keep what people put into the old ones.
 
 Kept: hand-written `app-docs:keep` blocks, the `manual` part of the facts file, the choice of full flows, and the ids of
-the flows (so pages split per flow keep their Docmost address). The addresses of Docmost pages and the dev's answers
-to agents are in files that a restart doesn't touch.
+the flows (so a published page keeps its address). The dev's answers to agents are in a file that a restart doesn't
+touch.
 
 The old files are set aside in docs/.docgen/.work/restart/<app>/ until the new docs are finished.
 """

@@ -295,7 +295,7 @@ class WholeRun(unittest.TestCase):
 
     def test_legacy_mid_run_apps_are_refused_until_confirmed(self):
         self.root.joinpath("docs/.docgen").mkdir(parents=True)
-        self.root.joinpath("docs/.docgen/state.json").write_text(json.dumps({"template_version": 4, "apps": {"shop": {"root": ".", "stage": "drafted"}}, "docmost": {}}), encoding="utf-8")
+        self.root.joinpath("docs/.docgen/state.json").write_text(json.dumps({"template_version": 4, "apps": {"shop": {"root": ".", "stage": "drafted"}}}), encoding="utf-8")
         action = pipe(self.root, "start")
         self.assertEqual(action["action"], "ask")
         self.assertIn("legacy", [q["id"] for q in action["questions"]])
@@ -431,6 +431,8 @@ class Workspace(unittest.TestCase):
         self.assertEqual(shop_state["apps"]["shop"]["stage"], "done")
 
     def test_a_workspace_run_builds_one_data_guide(self):
+        file = self.root / ".app-docs-workspace.json"
+        file.write_text(json.dumps({"docmost": {"root_url": "http://d", "pages": {"data-guide": {"url": "http://d/data"}}}}), encoding="utf-8")
         action = drive(self.root, pipe(self.root, "start", "--unattended"), FakeAgents())
         self.assertEqual(action["action"], "done", action)
         guide = (self.root / "data-guide.md").read_text(encoding="utf-8")
@@ -438,6 +440,8 @@ class Workspace(unittest.TestCase):
         for service in ("db-service", "wallet", "shop"):
             self.assertIn("Setelah diubah (`%s`)" % service, guide)
         self.assertIn("Data Guide for the whole workspace", action["say"])
+        self.assertIn("no later report has it: http://d/data\n", action["say"])
+        self.assertNotIn("docmost", file.read_text(encoding="utf-8"))
 
     def test_agents_get_the_names_of_the_other_apps(self):
         action = pipe(self.root, "start", "--unattended")

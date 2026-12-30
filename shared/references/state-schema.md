@@ -1,6 +1,6 @@
 # State files
 
-State is committed, so drift detection, resume and Docmost page IDs work on any machine that pulls the repo. There are two kinds of file, so parallel app agents never write the same file:
+State is committed, so drift detection and resume work on any machine that pulls the repo. There are two kinds of file, so parallel app agents never write the same file:
 
 - `docs/.docgen/state.json`: global. Written **only by scripts**.
 - `docs/.docgen/apps/<app-id>.json`: one per app. The app agent writes what needs judgement; scripts write the rest.
@@ -25,31 +25,18 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
       "stage": "done",
       "stage_updated_at": "2026-11-15T07:30:00+07:00"
     }
-  },
-  "docmost": {
-    "root_url": "https://docmost.example.com/s/engineering",
-    "pages": {
-      "payment-api": {
-        "url": "https://docmost.example.com/s/engineering/p/payment-api-x1y2",
-        "content_hash": "sha256:…",
-        "uploads": {"sha256:…": "/api/files/…/create.flow.svg"},
-        "synced_sha": "a1b2c3d4…",
-        "synced_at": "2026-11-15T08:00:00+07:00"
-      }
-    }
   }
 }
 ```
 
 - `kind`: `backend` | `frontend` | `worker` | `cli` | `library`.
-- `stage`: `pending` (never documented), `working`, `failed` (with a `stage_error` string) or `done`. Only `done` apps are synced and get READMEs.
+- `stage`: `pending` (never documented), `working`, `failed` (with a `stage_error` string) or `done`. Only `done` apps are published and get READMEs.
 - `apps.<id>.flow_pick`: the dev's saved choice of flows with a full section (conventions §9): `rule` (`ranking`, `all`, or the patterns typed), `include` and `exclude` (flow ids that are always or never full), `known` (flow ids the dev has seen). Later runs apply it and ask only about flows not in `known`. To make one flow full, add its id to `include` (`{"include": ["<flow-id>"]}` is enough when there is no saved choice); the next run rewrites its section. Delete it to be asked again.
 - `chunks`, `chunk`, `chunked`: written by `pipeline.py` while a job runs: the job's chunks (a flow group each, or one for all flows, then `data`), the one it's on, and whether the dev asked for a review stop per chunk.
 - `job`, `step`, `jobs`, `job_started`, `flows_todo`, `flows_done`: written by `pipeline.py` only, while an app has work (pipeline §5). They're what lets a cut-off run resume at the same step; they're removed when the app is `done`. 2.x stages (`app-done`, `drafted`, …) aren't continued: the next run asks to start those apps fresh.
 - `flows_done`: flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
-- `docmost.pages`: the pages that sync published from Markdown guides, before an app was converted to HTML pages. A converted app's pages stay as they are. `<app-id>` is the app's page, `<app-id>/op/<section>` a page below it. `docs_tool.py migrate` converts keys from plugin versions before 2.9.
-- Inside a workspace, `docmost.root_url` is also kept in the workspace file (`pipeline.md` §8), and the workspace's value wins. Each repo keeps its own copy, so a sync from that repo alone still works.
+- `docmost` (also in the workspace file): the pages that versions before 6 published to Docmost. A run takes it out as soon as the app has HTML pages, and its report names the addresses once.
 - `publish`: `{"server", "team"}`, written by `publish.py`: where the guides of this repo are published (`team` is the id of the developers' team). In a workspace, the workspace file has the same, and wins.
 - `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer is reported.
 
@@ -92,7 +79,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 }
 ```
 
-- `markdown`: `{"dev", "operator"}`, written by scripts: the Markdown guides that an app had before it was converted. An app that isn't converted has them in `docs`, and a `template_version` below 6.
+- `markdown`: `{"dev", "operator"}`, written by scripts: the Markdown guides that an app had before it was converted. The files can be deleted when every page is written. An app that isn't converted has them in `docs`, and a `template_version` below 6.
 - `flows[].kind`: `http` | `grpc` | `consumer` | `cron` | `cli` | `page` | `iso8583` | `other`.
 - `open_errors` (app state, top level): serious review findings that two corrections didn't solve: `id`, `section`, `docs` (`dev`, `op`), `text` (`en`, `id`), `evidence`, and for the data guide `no_sql` (the changes whose SQL isn't published). **Scripts own it** (`review_rules.py`). A review of the rewritten section replaces it; after a correction by hand, `docs_tool.py close-error` takes it away.
 - `flows[].effects`: what the flow does: any of `money`, `irreversible`, `external`, `write`, `logic`, or `[]` (conventions §9). Written by the app agent for every flow; a flow agent corrects it. Older docs have `external` (true or false) instead.
@@ -102,7 +89,6 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `sections["…:app-flow/<id>"].level`, `.similar`: the level and the similar flows that the section was written for, recorded by the assembler. A section is written again when they no longer match.
 - `flows[].group`: flows documented by one flow agent together because they share most of their code; at most 8, and set on every flow, picked or not (conventions §9). A group is also a chunk. Missing means one group for all.
 - `stage_at`: when `stage` last changed, written by `docs_tool.py stage`.
-- `docmost.pages.<key>.content_hash`: the title and text as last published, with each diagram's hash in the text. A page without it exists in Docmost but its text wasn't sent completely; the next sync sends it. `uploads`: the diagrams on that page, by content hash, so an update doesn't upload an unchanged one again.
 - `flows[].subflows_owned` / `subflows_used`: ids of steps that several full flows share. Exactly one full flow owns each, and draws it (page-guide §4).
 - Section keys: `dev:<section-id>` or `op:<section-id>` (conventions §3). `dev:app-flow` is the list of flows.
 - `sha`, `branch`, `date`, `run_by`, `dirty`: recorded by a script when a section was written or checked again.

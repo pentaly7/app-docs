@@ -1,6 +1,6 @@
 {
   "name": "app-docs",
-  "version": "5.1.0",
+  "version": "6.0.0",
   "description": "Generate and update Dev Guides (English) and User Guides (Bahasa Indonesia), as HTML pages with interactive diagrams, for every app in a repo or a workspace of repos, reviewed by fresh-context goldfish agents.",
   "author": {
     "name": "pentaly7"

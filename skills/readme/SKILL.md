@@ -14,7 +14,7 @@ Each README is **rewritten in full** from its app's Dev Guide. Nothing outside t
 
 ## Steps
 
-1. **Plan.** Run `TOOL migrate --repo REPO`, then `TOOL readme-plan --repo REPO`.
+1. **Plan.** Run `TOOL readme-plan --repo REPO`.
    - Error "no state.json", or `missing_dev_guide` isn't empty → **stop**. Tell the user which apps have no finished Dev Guide with pages, and to run `/app-docs:generate` first. Write nothing.
 
 2. **Confirm the commit.** The README is copied from the Dev Guide, so it's only as current as the Dev Guide. If `docs_behind_head` isn't empty, or `dirty` is true, ask the user before writing anything (AskUserQuestion; in plain text if that tool isn't available). Show, per app: the commit of the Dev Guide's oldest section and its date, the current `head_sha`, and `commits_since_verified`. Options:

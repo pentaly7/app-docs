@@ -14,6 +14,7 @@ PAGES = {"index": start_page("dev", "Pay", "It starts in `pay/handler.go:3`."), 
 class Convert(unittest.TestCase):
     def setUp(self):
         self.repo, self.sha = documented_repo()
+        self.index = self.repo.path / "docs/.docgen/state.json"
         self.write_kept("Teks.\n\n<!-- docgen:section id=\"app-flow\"", "### Deploy\n> Lewat ArgoCD.\n\n```\n# not a heading\n```")
 
     def tearDown(self):
@@ -80,6 +81,9 @@ class Convert(unittest.TestCase):
 
     def test_a_run_writes_the_missing_pages_and_keeps_the_rest(self):
         write_pages(self.repo.path, "pay", {"create": PAGES["create"]}, {"create": PAGES["create"]})
+        self.repo.write("docs/pay/diagrams/a.drawio.svg", "<svg/>")
+        index = json.loads(self.index.read_text(encoding="utf-8"))
+        write_json(self.index, dict(index, docmost={"root_url": "http://d", "pages": {"pay": {"url": "http://d/pay"}, "pay/op/setup": {"url": "http://d/setup"}}}))
         self.repo.commit("a page of version 4")
         markdown = (self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8")
         self.agents = FakeAgents()
@@ -95,10 +99,34 @@ class Convert(unittest.TestCase):
         self.assertIn("{#refund}", read_page(self.repo.path, "pay", "user", "other-flows"))
         self.assertEqual((self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8"), markdown)
         self.assertIn("pay  ✅ convert", action["say"])
-        self.assertIn("aren't updated any more", action["say"])
+        self.assertIn("`git rm -rq docs/pay/dev-guide.md docs/pay/operator-guide.md docs/pay/diagrams`", action["say"])
+        self.assertIn("no later report has it: http://d/pay\n", action["say"])
+        self.assertNotIn("docmost", json.loads(self.index.read_text(encoding="utf-8")))
         self.repo.commit("docs")
-        again = self.go("--unattended")
-        self.assertNotIn("pay  ✅", again["say"], "nothing is left to do")
+        again = self.go("--unattended")["say"]
+        self.assertNotIn("pay  ✅", again, "nothing is left to do")
+        self.assertIn("git rm -rq", again, "as long as the files are there")
+        self.assertNotIn("http://d/pay", again)
+        self.repo.git("rm", "-rq", "docs/pay/dev-guide.md", "docs/pay/operator-guide.md", "docs/pay/diagrams")
+        self.repo.commit("old guides")
+        self.repo.write("pay/handler.go", (self.repo.path / "pay/handler.go").read_text(encoding="utf-8").replace("30", "31") + "\nfunc Extra() {}\n")
+        self.repo.commit("code")
+        last = self.go("--unattended")
+        self.assertEqual(last["action"], "done", last)
+        self.assertNotIn("git rm", last["say"])
+        self.assertNotIn("failed", last["say"], "an update works without the old files")
+
+    def test_old_files_stay_while_a_page_is_missing(self):
+        state = self.state()
+        self.assertEqual(convert.old_files(self.repo.path, state), [], "not converted")
+        convert.to_pages(self.repo.path, state)
+        self.assertEqual(convert.old_files(self.repo.path, state), [], "agents still read them")
+
+    def test_docmost_pages_of_an_app_that_is_not_converted_are_kept(self):
+        state = {"docmost": {"root_url": "http://d", "pages": {"pay": {"url": "http://d/pay"}, "pay/op/setup": {"url": "http://d/setup"}, "pay-web": {"url": "http://d/web"}}}}
+        self.assertEqual(convert.old_docmost_pages(state, {"pay"}), ["http://d/pay"])
+        self.assertEqual(list(state["docmost"]["pages"]), ["pay-web"])
+        self.assertEqual((convert.old_docmost_pages(state), state), (["http://d/web"], {}))
 
     def test_a_conversion_that_was_cut_off_goes_on(self):
         self.agents = FakeAgents()
@@ -108,14 +136,6 @@ class Convert(unittest.TestCase):
         self.assertEqual(action["action"], "done", action)
         self.assertIn("Lewat ArgoCD.", read_page(self.repo.path, "pay", "user"))
         self.assertEqual(docs_tool.missing_sections(self.repo.path, self.state()), [])
-
-    def test_sync_leaves_a_converted_app_alone(self):
-        self.assertEqual([p["key"] for p in docs_tool.SyncSource(self.repo.path).pages()], ["pay"])
-        state = self.state()
-        convert.to_pages(self.repo.path, state)
-        write_json(self.repo.path / STATE, state)
-        source = docs_tool.SyncSource(self.repo.path)
-        self.assertEqual((source.pages(), source.orphans(), source.converted_apps()), ([], {}, ["pay"]))
 
 
 if __name__ == "__main__":

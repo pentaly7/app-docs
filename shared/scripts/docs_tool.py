@@ -7,7 +7,6 @@ Subcommands (all print JSON to stdout):
   author      original author of a line range (oldest commit touching it)
   drift       which documented sections are stale since their commit
   validate    build one app's pages and check the facts that they show
-  migrate     Docmost page keys of older versions (idempotent)
   readme-plan what /app-docs:readme needs per app: guides, verified commit vs HEAD, owners, links
   facts-snapshot / facts-diff   facts a rewrite must keep (numbers, names) before vs after
   keep-snapshot / keep-restore  hand-written <!-- app-docs:keep --> blocks survive every rewrite
@@ -38,7 +37,6 @@ import os
 import re
 import shutil
 import sys
-import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -90,7 +88,6 @@ UNIT_ALIASES = {"sec": "s", "second": "s", "seconds": "s", "detik": "s",
                 "hour": "h", "hours": "h", "jam": "h", "day": "d", "days": "d", "hari": "d",
                 "kb": "kb", "mb": "mb", "gb": "gb"}
 SYMBOL_RE = re.compile(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\(.*\))?$")
-IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+\.(?:drawio|archify)\.svg)\)")
 PRONOUN_RE = re.compile(r"\b(Anda|kamu)\b", re.I)
 SLANG_RE = re.compile(r"\b(nggak|ngga|gak|enggak|udah|aja|banget|bikin|kalo|gimana|nyimpen|ngecek|nandain)\b", re.I)
 DASH_RE = re.compile(r"[\u2013\u2014]")
@@ -1686,7 +1683,7 @@ def cmd_skill_pin(args):
     emit({"name": args.name, "pin": pin, "previous": previous, "changed": previous is not None and previous != pin})
 
 
-# ---------------------------------------------------------------- migrate
+# ---------------------------------------------------------------- links to the code
 
 
 def _link_refs(line, base, sha, repo):
@@ -1703,61 +1700,6 @@ def _link_refs(line, base, sha, repo):
         pos = linked.end()
     out.append(CODE_REF_RE.sub(wrap, line[pos:]))
     return "".join(out)
-
-
-def page_key(app_id, kind, md=None, single=True):
-    """Docmost page keys follow the doc structure, not file paths, so a split or a renamed file keeps its page."""
-    short = "dev" if kind == "dev" else "op"
-    if md is None or single:
-        return "%s/%s" % (app_id, short)
-    for line in Path(md).read_text(encoding="utf-8").splitlines():
-        m = ANCHOR_RE.match(line.strip())
-        if m:
-            return "%s/%s/%s" % (app_id, short, m.group(1))
-    return "%s/%s/file:%s" % (app_id, short, Path(md).stem)
-
-
-def cmd_migrate(args):
-    """Bring the state files of older plugin versions up to date, so Docmost pages keep their addresses. Idempotent, no
-    LLM: page keys based on doc structure instead of file paths."""
-    repo = Path(args.repo).resolve()
-    state_path = repo / DOCS_DIR / ".docgen" / "state.json"
-    report = {"page_keys": {}}
-    if not state_path.exists():
-        emit(report)
-    state = load_json(state_path)
-    for app_id in sorted(state.get("apps", {})):
-        app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
-        if not app_file.exists():
-            continue
-        app_state = load_json(app_file)
-        # Docmost page keys: file paths → structure keys (keeps each page's URL)
-        pages = state.get("docmost", {}).get("pages", {})
-        for old in [k for k in list(pages) if k.startswith(app_id + "/")]:
-            new = None
-            if old == "%s/operator" % app_id:
-                new = "%s/op" % app_id
-            elif old.endswith(".md") and (repo / DOCS_DIR / old).is_file():
-                md = repo / DOCS_DIR / old
-                for kind in ("dev", "operator"):
-                    target = repo / _markdown_paths(app_state).get(kind, "-")
-                    if md == target or (target.is_dir() and target in md.parents):
-                        new = page_key(app_id, kind, md, single=target.is_file())
-            if new and new != old and new not in pages:
-                pages[new] = pages.pop(old)
-                report["page_keys"][old] = new
-        # 3.0: the Dev Guide lives in GitLab only. Forget its pages without asking; nothing in Docmost is touched.
-        for key in [k for k in list(pages) if k == "%s/dev" % app_id or k.startswith("%s/dev/" % app_id)]:
-            pages.pop(key)
-            report["dev_pages_dropped"] = report.get("dev_pages_dropped", 0) + 1
-    # 3.2: sync uses Docmost's HTTP endpoints; what the browser sync had calibrated means nothing now
-    stale = [k for k in ("method", "image_method", "diagram_theme", "list_numbers", "image_reuse", "images") if k in state.get("docmost", {})]
-    for key in stale:
-        state["docmost"].pop(key)
-    rules = [k for k in ("humanizer_version", "diagram_version", "story_version") if state.pop(k, None) is not None]     # before 4.0
-    if report["page_keys"] or report.get("dev_pages_dropped") or stale or rules:
-        save_json(state_path, state)
-    emit(report)
 
 
 # ---------------------------------------------------------------- readme
@@ -1847,8 +1789,7 @@ def cmd_readme(args):
     if plan["root_index"] and not any(e["readme"] == "README.md" for e in plan["apps"]):
         host.write_text(repo / "README.md", docs_render.root_readme(repo, plan, infos))
         written.append("README.md")
-    emit({"written": written, "old_readme_claims_corrected": corrected,
-          "no_docmost_link": [e["app_id"] for e in plan["apps"] if not e.get("docmost_url")]})
+    emit({"written": written, "old_readme_claims_corrected": corrected})
 
 
 def _readme_plan(repo):
@@ -1857,7 +1798,6 @@ def _readme_plan(repo):
         emit({"error": "no docs/.docgen/state.json: run /app-docs:generate first"}, 2)
     state = load_json(state_path)
     head = git(repo, "rev-parse", "HEAD").strip()
-    pages = state.get("docmost", {}).get("pages", {})
     apps, missing = [], []
     for app_id, app in sorted(state.get("apps", {}).items()):
         app_file = repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id)
@@ -1879,7 +1819,6 @@ def _readme_plan(repo):
         apps.append({
             "app_id": app_id, "root": root, "readme": readme.relative_to(repo).as_posix(),
             "dev_guide": rel(guides["dev"].relative_to(repo)), "user_guide": rel(guides["user"].relative_to(repo)),
-            "docmost_url": pages.get(app_id, {}).get("url"),
             "verified_sha": verified, "verified_date": latest.get("date"), "verified_branch": latest.get("branch"),
             "head_sha": head, "commits_since_verified": int(behind) if behind.isdigit() else None,
             "sections_not_at_head": sum(1 for sec in sections if sec.get("sha") != head or sec.get("dirty")),
@@ -1892,115 +1831,6 @@ def _readme_plan(repo):
         "root_index": {"readme": "README.md", "owners": _codeowners(repo, ".") or _top_committers(repo, ".")} if monorepo else None,
         "docs_behind_head": [a["app_id"] for a in apps if a["verified_sha"] != head],
     })
-
-
-# ---------------------------------------------------------------- sync
-
-MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)")
-
-
-PAGE_FORMAT = 2         # raise it when sync sends the same text in another form: every page is then published once more
-
-# A line that is a block of its own: heading, quote, table row, list item, image, HTML, fence, rule.
-BLOCK_LINE_RE = re.compile(r"\s*(#{1,6}\s|>|\||[-*+]\s|\d+[.)]\s|!\[|<|```|~~~|(-{3,}|={3,}|\*{3,}|_{3,})\s*$)")
-LIST_ITEM_RE = re.compile(r"\s*([-*+]|\d+[.)])\s")
-IMAGE_LINE_RE = re.compile(r"\s*!\[[^\]]*\]\([^)]*\)\s*$")
-HARD_BREAK_RE = re.compile(r"( {2,}|\\|<br\s*/?>)$")
-
-
-def _add_line(out, line):
-    """Add a line to markdown for Docmost, which shows every line break, while GitLab shows one inside a paragraph as a
-    space. So a wrapped line goes back on the line before it, unless that one ends with a break on purpose."""
-    before = out[-1] if out else ""
-    if not line.strip():
-        if before.strip():
-            out.append("")
-    elif before.strip() and (IMAGE_LINE_RE.match(before) or IMAGE_LINE_RE.match(line)):
-        out.extend(["", line])              # a diagram is a block in Docmost: a break next to it would stay visible
-    elif not before.strip() or BLOCK_LINE_RE.match(line) or HARD_BREAK_RE.search(before):
-        out.append(line)
-    elif before.lstrip().startswith(">"):
-        out.extend(["", line])              # text right under a quote, such as the subtitle, isn't part of it
-    elif (BLOCK_LINE_RE.match(before) or before.startswith(("    ", "\t"))) and not LIST_ITEM_RE.match(before):
-        out.append(line)
-    else:
-        out[-1] = before + " " + line.lstrip()
-
-
-def _prepare_markdown(path, links):
-    """A guide file as Docmost should get it: without docgen markers and the H1 (Docmost shows the page title
-    separately), and with each paragraph on one line. A diagram's target becomes the file's content hash, so the text changes when the diagram does.
-    `links(target, source)` turns a markdown link target into a Docmost URL, "" for plain text, or None to leave it.
-    Returns (text, {hash: diagram file}, [missing diagram files], [links left as text])."""
-    diagrams, missing, pending, out = {}, [], [], []
-    title_dropped = in_fence = False
-
-    def swap(match):
-        svg = (Path(path).parent / match.group(1)).resolve()
-        if not svg.is_file():
-            missing.append(match.group(1))
-            return match.group(0)
-        digest = "sha256:" + _file_hash(svg)
-        diagrams[digest] = svg
-        return "%s(%s)" % (match.group(0)[:-len(match.group(1)) - 2], digest)
-
-    def link(match):
-        url = links(match.group(2), Path(path))
-        if url is None:
-            return match.group(0)
-        if url == "":
-            pending.append(match.group(2))
-            return match.group(1)
-        return "[%s](%s)" % (match.group(1), url)
-
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        fence = line.lstrip().startswith("```")
-        if fence:
-            in_fence = not in_fence
-        if in_fence or fence:
-            out.append(line)
-        elif ANCHOR_RE.match(line.strip()) or re.match(r"^<!--\s*/?(docgen:(render|flow)|app-docs:keep)\b", line.strip()):
-            _add_line(out, "")
-        elif not title_dropped and line.startswith("# "):
-            title_dropped = True
-        else:
-            _add_line(out, MD_LINK_RE.sub(link, IMAGE_RE.sub(swap, line)))
-    return "\n".join(out).strip() + "\n", diagrams, missing, pending
-
-
-def _markdown_paths(app_state):
-    """{"dev", "operator"}: where the Markdown guides of an app are or were, or {} when it never had them."""
-    return app_state.get("markdown") or app_state.get("docs") or {}
-
-
-def _title(path, fallback):
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.startswith("# "):
-            return line[2:].strip()
-    return fallback
-
-
-TITLE_SEPARATORS = (": ", " — ", " – ", " - ")
-
-
-def _app_name(repo, app_state, app_id):
-    """Display name from the dev doc's H1 ("Payment API — Dev Guide" → "Payment API"), else the app id."""
-    target = repo / _markdown_paths(app_state)["dev"]
-    first = target if target.is_file() else next(iter(sorted(target.rglob("*.md"))), None) if target.is_dir() else None
-    heading = _title(first, "") if first else ""
-    for sep in TITLE_SEPARATORS:
-        if sep in heading:
-            return heading.split(sep, 1)[0].strip() or app_id
-    return app_id
-
-
-def _subpage_title(title, app_name):
-    """Only the app's own page carries the app name in Docmost; sub-pages drop an "<app name><sep>" prefix."""
-    for sep in TITLE_SEPARATORS:
-        prefix = app_name + sep
-        if title.lower().startswith(prefix.lower()) and title[len(prefix):].strip():
-            return title[len(prefix):].strip()
-    return title
 
 
 # ---------------------------------------------------------------- workspace (several repos in one parent folder)
@@ -2020,183 +1850,13 @@ def find_workspace(repo):
     return None, None
 
 
-def _op_pages(repo, state):
-    """Every Docmost page of a repo's User Guides, in parent-before-child order: (key, parent, title, source md or None).
-    The app's own page is the User Guide (single mode) or the top index of a split one."""
-    out = []
-    for app_id, app in sorted(state.get("apps", {}).items()):
-        if app.get("stage") != "done":
-            continue
-        app_state = load_json(repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % app_id))
-        if not (repo / _markdown_paths(app_state).get("operator", "-")).exists():
-            continue
-        app_name = _app_name(repo, app_state, app_id)
-        target = repo / _markdown_paths(app_state)["operator"]
-        if target.is_file():
-            out.append((app_id, None, app_name, target))
-            continue
-        top_index = target / "00-index.md"
-        out.append((app_id, None, app_name, top_index if top_index.exists() else None))
-
-        def folder_page(folder):
-            # A sub-folder's 00-index.md is that folder's page; its other files hang under it.
-            if folder == target:
-                return app_id
-            index = folder / "00-index.md"
-            return page_key(app_id, "operator", index, single=False) if index.exists() else folder_page(folder.parent)
-
-        for md in sorted(target.rglob("*.md")):
-            if md == top_index:
-                continue
-            is_index = md.name == "00-index.md" and md.parent != target
-            parent = folder_page(md.parent.parent if is_index else md.parent)
-            out.append((page_key(app_id, "operator", md, single=False), parent, _subpage_title(_title(md, md.stem), app_name), md))
-    return out
-
-
-def _link_resolver(repo):
-    """links(target, source) for _prepare_markdown: a link to any User Guide file in this repo or its workspace
-    becomes that page's Docmost URL, or plain text ("") while that page isn't synced yet. Docs keep ordinary
-    relative or GitLab links, so they work in GitLab; only the Docmost copy is rewritten."""
-    folder, workspace = find_workspace(repo)
-    roots = [Path(repo).resolve()]
-    if workspace:
-        roots += [(folder / r["path"]).resolve() for r in workspace.get("repos", []) if (folder / r["path"]).resolve() != roots[0]]
-    by_file, bases = {}, []
-    for root in roots:
-        state_path = root / DOCS_DIR / ".docgen" / "state.json"
-        if not state_path.is_file():
-            continue
-        state = load_json(state_path)
-        urls = {k: v.get("url") for k, v in state.get("docmost", {}).get("pages", {}).items()}
-        for key, _, _, md in _op_pages(root, state):
-            if md is not None:
-                by_file[md.resolve()] = urls.get(key) or ""
-        base = web_url(root)
-        if base:
-            bases.append((base.rstrip("/") + "/-/blob/", root))
-
-    def resolve(target, source):
-        target = target.split("#", 1)[0]
-        if not target.endswith(".md"):
-            return None
-        if target.startswith(("http://", "https://")):
-            for prefix, root in bases:
-                if target.startswith(prefix):
-                    parts = target[len(prefix):].split("/")
-                    for i in range(1, len(parts)):  # the ref (branch, tag or sha) may contain slashes
-                        found = by_file.get((root / "/".join(parts[i:])).resolve())
-                        if found is not None:
-                            return found
-            return None
-        return by_file.get((source.parent / urllib.parse.unquote(target)).resolve())
-    return resolve
-
-
-class SyncSource:
-    """What sync publishes from one folder, and what it remembers about it. The folder is a repo (its User Guides;
-    state.json) or a workspace folder (its one Data Guide page; the workspace file, since the folder isn't a repo)."""
-
-    def __init__(self, path):
-        self.path = Path(path).resolve()
-        self.name = self.path.name
-        self.file = self.path / DOCS_DIR / ".docgen" / "state.json"
-        self.in_git = self.file.exists()
-        if not self.in_git:
-            self.file = self.path / WORKSPACE_FILE
-        self.recorded = False       # did this run record a page?
-
-    @property
-    def root_url(self):
-        """The Docmost space or parent page. In a workspace, the workspace's value wins: it's the latest one."""
-        shared = (find_workspace(self.path)[1] or {}).get("docmost", {}).get("root_url")
-        return shared or self._docmost().get("root_url")
-
-    def set_root_url(self, url):
-        def change(docmost):
-            docmost["root_url"] = url
-        self._update(self.file, change)
-        folder, _ = find_workspace(self.path)
-        if folder:
-            self._update(folder / WORKSPACE_FILE, change)
-
-    def pages(self):
-        """Every page, parents first. `changed`: its title, text, links or diagrams differ from what was published.
-        Raises ValueError when two files map to the same page."""
-        known = self._docmost().get("pages", {})
-        links = _link_resolver(self.path)
-        out = []
-        for key, parent, title, guide in self._guides():
-            text, diagrams, missing, pending = _prepare_markdown(guide, links) if guide else ("", {}, [], [])
-            page = known.get(key, {})
-            digest = "sha256:" + hashlib.sha256(("%s\n%s\n%s" % (PAGE_FORMAT, title, text)).encode()).hexdigest()
-            out.append({"key": key, "title": title, "url": page.get("url"), "parent": parent,
-                        "parent_url": known.get(parent, {}).get("url") if parent else None,
-                        "markdown": text, "diagrams": diagrams, "missing_diagrams": missing, "uploads": page.get("uploads", {}),
-                        "links_pending": pending, "content_hash": digest, "changed": page.get("content_hash") != digest})
-        keys = [p["key"] for p in out]
-        duplicates = sorted({k for k in keys if keys.count(k) > 1})
-        if duplicates:
-            raise ValueError("two files map to the same Docmost page (same first section anchor): %s. Fix the docs "
-                             "(validate reports anchor-duplicate) before syncing" % ", ".join(duplicates))
-        return out
-
-    def orphans(self):
-        """{key: URL} of published pages that have no document any more."""
-        planned = {key for key, _, _, _ in self._guides()}
-        converted = self.converted_apps()
-        return {k: v["url"] for k, v in sorted(self._docmost().get("pages", {}).items())
-                if k not in planned and v.get("url") and k.split("/", 1)[0] not in converted}
-
-    def record(self, page, url, uploads, published=True):
-        """Remember a page's URL and its uploaded diagrams ({hash: address}); `published` also marks its text as sent."""
-        def change(docmost):
-            entry = docmost.setdefault("pages", {}).setdefault(page["key"], {})
-            entry.update(url=url, uploads=uploads)
-            if published:
-                entry["content_hash"] = page["content_hash"]
-                entry["synced_sha"] = git(self.path, "rev-parse", "HEAD", check=False).strip() or None   # none for the workspace page
-                entry["synced_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-        self._update(self.file, change)
-        self.recorded = True
-
-    def forget(self, key):
-        self._update(self.file, lambda docmost: docmost.get("pages", {}).pop(key, None))
-        self.recorded = True
-
-    def unfinished_apps(self):
-        """Apps whose docs aren't done: their pages aren't published."""
-        return sorted(a for a, v in load_json(self.file).get("apps", {}).items() if v.get("stage") != "done")
-
-    def converted_apps(self):
-        """Apps whose guides are HTML pages now: their Docmost pages stay as they were published."""
-        files = {a: self.path / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % a) for a in load_json(self.file).get("apps", {})} if self.in_git else {}
-        return sorted(a for a, file in files.items() if file.exists() and has_pages(load_json(file)))
-
-    def _guides(self):
-        if self.in_git:
-            converted = self.converted_apps()
-            return [page for page in _op_pages(self.path, load_json(self.file)) if page[0].split("/", 1)[0] not in converted]
-        guide = self.path / "data-guide.md"
-        return [("data-guide", None, "Data Guide", guide)] if guide.is_file() else []
-
-    def _docmost(self):
-        return load_json(self.file).get("docmost", {})
-
-    @staticmethod
-    def _update(path, change):
-        state = load_json(path)     # read again: a workspace file is shared by several sources
-        change(state.setdefault("docmost", {}))
-        save_json(path, state)
-
-
 # ---------------------------------------------------------------- main
 
 def main():
     host.print_utf8()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("meta", "detect", "drift", "migrate", "readme-plan", "data-guide"):
+    for name in ("meta", "detect", "drift", "readme-plan", "data-guide"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=".")
     p = sub.add_parser("author")
@@ -2279,7 +1939,7 @@ def main():
     p.add_argument("--dir", required=True)
     args = parser.parse_args()
     handlers = {"meta": cmd_meta, "detect": cmd_detect, "author": cmd_author, "drift": cmd_drift,
-                "validate": cmd_validate, "migrate": cmd_migrate, "readme-plan": cmd_readme_plan,
+                "validate": cmd_validate, "readme-plan": cmd_readme_plan,
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp,
                 "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "assemble": cmd_assemble,

@@ -94,7 +94,7 @@ def documented_repo():
                   {"id": "refund", "label": "POST /refund", "effects": ["write"], "level": "short", "entry": "pay/handler.go:11"}],
         "sections": {"%s:%s" % (kind, sid): {"sha": sha, "dirty": False, "files": ["pay/handler.go"], "status": "active"} for kind, ids in (("dev", dev), ("op", op)) for sid in ids}})
     write_json(repo.path / "docs/.docgen/facts/pay.json", {})
-    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 5, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}})
+    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 5, "apps": {"pay": {"root": "pay", "stage": "done"}}})
     repo.commit("docs")
     return repo, sha
 
@@ -126,7 +126,7 @@ def paged_repo():
         "flows": [{"id": "create", "label": "POST /pay", "effects": ["money"], "level": "full", "entry": "pay/handler.go:3"},
                   {"id": "refund", "label": "POST /refund", "effects": ["write"], "level": "short", "entry": "pay/handler.go:11"}],
         "sections": {"dev:index": record, "op:index": record, "dev:app-flow": record, "dev:app-flow/create": flow, "op:app-flow/create": flow}})
-    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 6, "apps": {"pay": {"root": "pay", "stage": "done"}}, "docmost": {}})
+    write_json(repo.path / "docs/.docgen/state.json", {"template_version": 6, "apps": {"pay": {"root": "pay", "stage": "done"}}})
     repo.commit("docs")
     write_fragment(repo.path, "Tidak ada yang disimpan untuk request ini.")
     return repo, sha
@@ -154,7 +154,7 @@ class PagedApp(unittest.TestCase):
         self.repo.cleanup()
 
     def tool(self, command, *args, code=None):
-        app = [] if command in ("drift", "readme", "readme-plan", "migrate", "pages") else ["--app-state", STATE]
+        app = [] if command in ("drift", "readme", "readme-plan", "pages") else ["--app-state", STATE]
         return run(self.repo.path, command, "--repo", str(self.repo.path), *app, *args, code=code, env=COMPUTER)[1]
 
     def assemble(self):
@@ -258,35 +258,6 @@ class Validate(PagedApp):
     def test_invented_log_message_fails(self):
         self.change(FACTS, logs=[{"message": "payment exploded <id>", "level": "ERROR"}])
         self.assertIn("log-message-unknown", {f["rule"] for f in self.validate()["failures"]})
-
-
-class Migrate(unittest.TestCase):
-    def test_versions_of_upgrades_that_no_longer_exist_are_dropped(self):
-        repo, _ = documented_repo()
-        try:
-            state_file = repo.path / "docs/.docgen/state.json"
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-            state_file.write_text(json.dumps(dict(state, humanizer_version=2, diagram_version=8, story_version=4)), encoding="utf-8")
-            run(repo.path, "migrate", "--repo", str(repo.path), code=0)
-            self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), state)
-        finally:
-            repo.cleanup()
-
-    def test_page_keys_move_to_structure_keys(self):
-        repo, _ = documented_repo()
-        try:
-            state_file = repo.path / "docs/.docgen/state.json"
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-            state["docmost"] = {"pages": {"pay": {"url": "u0"}, "pay/operator-guide.md": {"url": "u1"}, "pay/dev-guide.md": {"url": "u2"}}}
-            state_file.write_text(json.dumps(state), encoding="utf-8")
-            run(repo.path, "migrate", "--repo", str(repo.path), code=0)
-            pages = json.loads(state_file.read_text(encoding="utf-8"))["docmost"]["pages"]
-            self.assertEqual(pages, {"pay": {"url": "u0"}, "pay/op": {"url": "u1"}}, "Dev Guide pages are dropped in 3.0")
-            source = docs_tool.SyncSource(repo.path)
-            self.assertEqual({p["key"]: p["url"] for p in source.pages()}, {"pay": "u0"}, "the app page is the User Guide")
-            self.assertEqual(source.orphans(), {"pay/op": "u1"})
-        finally:
-            repo.cleanup()
 
 
 class Owners(unittest.TestCase):

@@ -20,7 +20,7 @@ class RenamingAgents(FakeAgents):
 
 
 class Restart(ShopRepo):
-    """A documented app with hand-written text, a Docmost page and a saved flow choice."""
+    """A documented app with hand-written text and a saved flow choice."""
 
     def setUp(self):
         super().setUp()
@@ -29,7 +29,6 @@ class Restart(ShopRepo):
         self.edit("user", "create", "Data diperiksa", KEEP % "Telepon loket dulu." + "\n\nData diperiksa")
         self.save("docs/.docgen/facts/shop.json", manual={"escalation": ["@oncall"]}, logs=[{"message": "old fact", "level": "INFO"}])
         state = self.load("docs/.docgen/state.json")
-        state["docmost"] = {"pages": {"shop": {"url": "https://docs.example.com/p/1"}}}
         state["apps"]["shop"]["flow_pick"] = {"include": ["create"], "exclude": [], "known": ["create"]}
         self.save("docs/.docgen/state.json", **state)
         self.save("docs/.docgen/answers/shop.json", answers=[{"question": "Q", "answer": "A"}])
@@ -56,7 +55,6 @@ class Restart(ShopRepo):
         self.assertEqual(facts["manual"], {"escalation": ["@oncall"]})
         self.assertNotIn("old fact", json.dumps(facts), "facts of the old docs don't come back")
         state = self.load("docs/.docgen/state.json")
-        self.assertEqual(state["docmost"]["pages"]["shop"]["url"], "https://docs.example.com/p/1")
         self.assertEqual(state["apps"]["shop"]["flow_pick"]["include"], [flow_id])
         self.assertEqual(self.load("docs/.docgen/answers/shop.json")["answers"][0]["answer"], "A")
         self.assertFalse((self.root / "docs/.docgen/.work/restart/shop").exists(), "the old files are gone when it's done")

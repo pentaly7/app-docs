@@ -53,13 +53,13 @@ Mid-run questions come from apps that need the dev (§5): which flows get a page
 - Don't pass one agent's summary to another, above all not to a reviewer: its value is that it starts fresh. You don't need to read the summaries closely either.
 - Wait for every agent. Never stop or cancel one, and never launch a task twice. Taking a long time is normal.
 - Lost track (the conversation was compacted, a command failed halfway)? `PIPE next` prints the current action without changing anything.
-- Don't commit or push. Don't sync.
+- Don't commit, push or publish.
 
 ## 4. What the script does (for maintainers)
 
 `start`, for every repo of the run (one repo, or a workspace: §7):
 1. `docs_tool.py meta`; warnings for a missing `origin` remote, an unpushed HEAD, a repo on a Windows drive under WSL.
-2. `docs/.docgen/.gitignore` with `.work/`, then `migrate` (no model: Docmost page keys from older versions).
+2. `docs/.docgen/.gitignore` with `.work/`.
 3. The skill humanizer-indonesia (the plugin's fallback rules when it's missing; `skill-pin` reports a changed one), and archify, which builds the pages (`setup_check.py` tries it: missing → the run stops before any agent, also when unattended).
 4. The code parser (tree-sitter), when a repo has Go or Java code: missing → stop with the install command, or continue without an index when unattended.
 5. Planning (§5): new apps to classify, `drift`, apps to start again, and the jobs of each app.
@@ -80,9 +80,9 @@ Each app gets a queue of jobs, stored in `state.json → apps.<id>` (`job`, `ste
 
 There are no upgrade jobs: a newer plugin rule (pages, voice, levels) applies to a section when its code changes and it is rewritten.
 
-**Converting** (`convert.py`). An app of template 4 or 5 has Markdown guides. When the dev agrees, its `update` job starts with `to_pages`: the app keeps its flows, facts, answers and flow choices; its guides become `markdown` in the app state; pages that exist already (from `/app-docs:page` of version 4) count as written now; every other page is `missing`, so it is written like a stale one, by an agent that also gets the place of the old text. Hand-written blocks of the Markdown guides go to the pages. The Markdown files and their Docmost pages stay as they are. An app that isn't converted isn't updated, and the report says so.
+**Converting** (`convert.py`). An app of template 4 or 5 has Markdown guides. When the dev agrees, its `update` job starts with `to_pages`: the app keeps its flows, facts, answers and flow choices; its guides become `markdown` in the app state; pages that exist already (from `/app-docs:page` of version 4) count as written now; every other page is `missing`, so it is written like a stale one, by an agent that also gets the place of the old text. Hand-written blocks of the Markdown guides go to the pages. The Markdown files stay: when every page is written, the report gives the `git rm` command (`old_files`), and it names the old Docmost pages once (`old_docmost_pages`). An app that isn't converted isn't updated, and the report says so.
 
-**Starting again** (`restart.py`). For the apps named with `restart`, for docs with a template below 4 (asked; until then they aren't updated) and for apps left mid-run by 2.x. The old guides, facts and app state are set aside in `.work/restart/<app>/`, and a `fresh` job writes new ones without reading them. Kept: Docmost page addresses and the dev's answers (their files aren't touched), `app-docs:keep` blocks, the facts file's `manual` part, `flow_pick`, and flow ids (same label, same id). A block whose section doesn't exist any more moves to the end of the start page; this also holds for a normal update.
+**Starting again** (`restart.py`). For the apps named with `restart`, for docs with a template below 4 (asked; until then they aren't updated) and for apps left mid-run by 2.x. The old guides, facts and app state are set aside in `.work/restart/<app>/`, and a `fresh` job writes new ones without reading them. Kept: the dev's answers (their file isn't touched), `app-docs:keep` blocks, the facts file's `manual` part, `flow_pick`, and flow ids (same label, same id). A block whose section doesn't exist any more moves to the end of the start page; this also holds for a normal update.
 
 **What scripts record.** Agents write text, flows and `files`. After them the script writes the rest (`record_sections`): commit, branch, date, author and dependent files of each section that was written or checked. The build links every plain `path:line` in the Dev Guide to the section's commit. Before an agent rewrites a section, `move_references` moves its line numbers to where that code is now.
 
@@ -90,7 +90,7 @@ There are no upgrade jobs: a newer plugin rule (pages, voice, levels) applies to
 
 **Levels.** `flow_levels.py` gives every flow its level from the `effects` that the app agent stated (conventions §9): full (at most 15 by the rule), short, or a row of the index. On an update, flows keep their level and only new flows get one. The scripts own `level`: what an agent writes there is undone. A flow agent whose brief has only short flows gets only the rules for short sections. The report names risky flows that have a short section.
 
-**Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (scoped to that chunk) → fix → recheck → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Sync only takes `done` apps, so a guide that is part-way through its chunks is never synced.
+**Chunks.** A job's flows are one chunk, or with chunks one per flow group; the data section is always its own last chunk. Each chunk runs flows (or data) → assemble → review (scoped to that chunk) → fix → recheck → devreview → devfix, then the next chunk starts. Humanize and finish run once, after the last chunk. Publish only takes `done` apps, so a guide that is part-way through its chunks is never published.
 
 **Devreview.** After a chunk: the agents' questions, and with chunks (and always for the data chunk) the dev's review: approve, notes typed, or notes in `docs/.docgen/review/<app>-<chunk>.md`. Answers are saved to `docs/.docgen/answers/<app>.json`; notes and answers go to the doc-fixer (devfix) before the next chunk; the notes file is deleted after. Unattended: approved, questions left for later, both in the report.
 
@@ -129,7 +129,7 @@ Repos run **callees first**: a service another one calls is documented before it
 
 `--max-apps N` starts at most N apps that need work, in run order; apps already in progress count first. The rest are listed as not started.
 
-**The Data Guide.** At the end of a workspace run, `docs_tool.py data-guide` writes `<parent>/data-guide.md` from every service's `data` facts: one entry per table, every service that reads it, "Tidak konsisten" where they disagree. It's rebuilt by every workspace run, never by a single-repo run, and it isn't in any repo: the report says where it is. Sync puts it on one page directly under the root URL, first, with its page kept in the workspace file.
+**The Data Guide.** At the end of a workspace run, `docs_tool.py data-guide` writes `<parent>/data-guide.md` from every service's `data` facts: one entry per table, every service that reads it, "Tidak konsisten" where they disagree. It's rebuilt by every workspace run, never by a single-repo run, and it isn't in any repo: the report says where it is. `/app-docs:publish` doesn't publish it: the page above all services lists the shared tables, and each service has a page per table.
 
 ## 8. The workspace file
 
@@ -139,14 +139,11 @@ Repos run **callees first**: a service another one calls is documented before it
 {
   "repos": [{"path": "db-service"}, {"path": "group/wallet"}, {"path": "shop"}],
   "calls": {"shop": ["wallet"], "wallet": ["db-service"], "db-service": []},
-  "calls_source": "guessed",
-  "docmost": {"root_url": "…"}
+  "calls_source": "guessed"
 }
 ```
 
 - `repos`: in run order, rewritten on every run.
 - `calls`: guessed again on every run. To fix a wrong guess, edit it and set `"calls_source": "manual"`; the script then keeps it.
 - `publish`: `{"server", "team"}`, where `/app-docs:publish` puts the guides of all repos (state-schema.md).
-- `docmost.pages.data-guide`: the Data Guide page (§7).
-- `docmost.root_url`: the Docmost space or parent page for every repo of the workspace. Each repo's `state.json` keeps its own copy and its own page URLs.
 - The run in progress is kept beside it in `.app-docs-run.json`; for a single repo, in `docs/.docgen/.work/run.json`.

@@ -23,7 +23,6 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 | `/app-docs:generate [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, Markdown guides of an older version converted to pages (it asks first), docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [artifact-site](https://github.com/lexmount/artifact-site) server, by script: two sites per app, and a page above all services for a workspace. See "Publishing". |
-| `/app-docs:sync [docmost-url]` | Only for apps that still have Markdown guides: one-way sync of their User Guides to Docmost, by script. The Docmost pages of a converted app stay as they are. In a workspace folder it syncs every repo in one run. The URL is saved after the first run. |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
 
@@ -45,7 +44,6 @@ claude plugin install app-docs@app-docs
 - Node 18+
 - archify and, for repos with Go or Java code, the tree-sitter parser (Python 3.9+). Install both once per computer, in a terminal: `python3 shared/scripts/setup_check.py install`. They go to `~/.app-docs/`
 - macOS, Linux, WSL or Windows (Claude Code with Git Bash). Check a computer with `python3 shared/scripts/setup_check.py`: it tries each program and says how to install what is missing
-- sync: Docmost v0.70.0 or later, and a Docmost account with an email and a password (no SSO or MFA). Each developer logs in once per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`
 
 ## Models
 
@@ -98,22 +96,21 @@ Operators who add a product or change a routing row by hand get a page per table
 
 ## Workspaces
 
-Run generate, update or sync from a folder that isn't a repo, and every git repo one or two folders below it is part of the run: `parent/svc-a/`, `parent/group/svc-b/`. A repo's own nested clones and submodules aren't separate repos, and `vendor/`, `node_modules/` and similar folders are skipped. Each repo keeps its own `docs/`.
+Run generate, update or publish from a folder that isn't a repo, and every git repo one or two folders below it is part of the run: `parent/svc-a/`, `parent/group/svc-b/`. A repo's own nested clones and submodules aren't separate repos, and `vendor/`, `node_modules/` and similar folders are skipped. Each repo keeps its own `docs/`.
 
 - **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents callees before their callers. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
 - **Links between services:** a published page links to the same guide of the other service. Until that one is published, its name is plain text.
 - **One page above all services:** publishing from the parent folder also makes a page with all services, who calls whom, the tables they share, and every response code.
 - **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
-- **One sync for all repos:** run `/app-docs:sync` from the parent folder. 
-- **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. Sync puts it on one Docmost page directly under the root URL.
-- **One Docmost address:** the workspace file keeps the root URL for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
+- **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. `/app-docs:publish` doesn't publish it: the page above all services lists the shared tables, and each service has a page per table.
+- **One server address:** the workspace file keeps the server and the team for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
 - A colleague who runs the plugin in their single repo gets a normal single-repo run.
 
 ## How a run works
 
 ```
 generate/update (your session, on Sonnet) → pipeline.py start / done / next → one action at a time
-  pipeline.py: meta, migrate, drift, questions (once per run), jobs per app, 3 agents at a time,
+  pipeline.py: meta, drift, questions (once per run), jobs per app, 3 agents at a time,
                every script step between agents, checks on each agent's output, resume, the report
   └─ per app, per job (fresh, update)
        app-documenter (Sonnet)        → start page of both guides, facts file, flow inventory
@@ -149,7 +146,7 @@ Fact checks (no LLM): numbers with units, backtick names and status codes are co
 
 ```
 docs/
-├── .docgen/state.json            # apps, stages, Docmost page map — commit it
+├── .docgen/state.json            # apps, stages, where to publish — commit it
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
 ├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
@@ -201,11 +198,23 @@ Add `fsm` once (`/app-docs:generate fsm`) and every app in the repo gets state m
 A new plugin version never rewrites your docs by itself. New rules (levels, voice) apply to a section when its code changes, so old and new styles exist next to each other for some time.
 
 **Start again from zero:** `/app-docs:generate restart` for every documented app, or `restart billing,wallet` for some. The docs are written new, as for a new app, and you see the token estimate first. These stay:
-- the addresses of the Docmost pages (the next sync updates the same pages)
+- the addresses of the published pages, for flows that keep their label
 - hand-written `app-docs:keep` blocks, and the `manual` part of the facts file. A block whose section doesn't exist any more moves to the end of the start page, with the old section's name; the report lists it
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 5.1.0 (to 6.0.0)
+
+**`/app-docs:sync` is gone, and with it everything about Docmost.** The guides go to artifact-site (`/app-docs:publish`). Nothing is redone.
+
+1. **Convert the apps that still have Markdown guides.** `/app-docs:generate` lists them and asks, with a token estimate. In a big workspace, take a few at a time: `/app-docs:generate max-apps 3`, and run it again for the next ones. To convert one service only, run it in that repo. Until an app is converted, its docs can't be updated or published.
+2. **Read the new pages, merge them, then publish.** Full flows are reviewed by Opus against the code, but the old text can hold things that only a person knew.
+3. **Delete the old files.** While they exist, the report ends each repo with one `git rm` command for its Markdown guides, diagrams and diagram specs. It leaves out an app with a page that isn't written yet.
+4. **Take care of the old Docmost pages.** The first run after an app is converted names their addresses, once, and takes them out of `state.json`. Put a link to the new guide on them or delete them, so nobody follows old steps.
+5. **On every computer that ran sync:** delete `~/.app-docs/docmost-sessions.json`. It holds a Docmost login that can stay valid for 90 days.
+
+`docs_tool.py migrate` is gone too.
 
 ### From 5.0.0 (to 5.1.0)
 
@@ -218,13 +227,9 @@ Nothing is redone. New: `/app-docs:publish`, and each page shows the commit it w
 1. Install once per computer: `python3 shared/scripts/setup_check.py install`. Nothing starts without archify. draw.io, Graphviz and Chrome aren't needed any more, and the words `drawio` and `archify` do nothing in a command.
 2. Commit your docs, then run `/app-docs:generate`. It asks if it may convert the documented apps, with a token estimate. Not now: their docs stay as they are, and they aren't updated.
 3. Convert: agents write each page from the old text and the code, and the review checks it. Kept: the pages that you wrote with `/app-docs:page`, the facts file, your answers, your choice of full flows, and `app-docs:keep` blocks.
-4. The old files `dev-guide.md`, `operator-guide.md` and `diagrams/` stay, and so do the Docmost pages, but nothing updates them. Delete the files when you don't need them for a comparison.
+4. The old files `dev-guide.md`, `operator-guide.md` and `diagrams/` stay, but nothing updates them. See "From 5.1.0" for when to delete them.
 
 `/app-docs:page` is gone: `generate` and `update` write pages. `/app-docs:build` builds them.
-
-### From 4.0.1 (to 4.0.2)
-
-**Synced pages have no stray line breaks.** Docmost shows every line break inside a paragraph, and adds an empty line above a diagram and at the end of a code block. Sync now sends text in a form that avoids this; the docs in git don't change. The next `/app-docs:sync` publishes every page once more.
 
 ### From 4.0.0 (to 4.0.1)
 
@@ -276,30 +281,19 @@ Nothing is redone.
 - **Windows without WSL:** scripts read and write UTF-8 with LF line endings whatever the system's code page is, find draw.io and Graphviz where their installers put them, and give commands that Git Bash can run.
 - What differs between computers is in one file, `shared/scripts/host.py`.
 
-### From 3.1.0 (to 3.2.0)
-
-Sync is a script now (`shared/scripts/sync.py`). It uses the HTTP endpoints of Docmost's own web app, so Chrome, the extension, the clipboard and the calibration are gone.
-- **Log in once** per computer, in a terminal: `python3 shared/scripts/sync.py login <docmost-url>`. The password isn't saved. The session is, in `~/.app-docs/docmost-sessions.json`, readable by you only; Docmost ends it after 90 days by default. Delete the file to log out.
-- **The first sync updates every page once**, in place, because diagrams are uploaded and recorded in a new way. URLs don't change. `migrate` removes the old sync settings from `state.json`.
-- **New checks:** sync doesn't replace a page that was written from newer code than your checkout, a Data Guide that covers services you don't have, or a page that a person made with the same title. It asks first.
-- `pipeline.py targets`, `docs_tool.py sync-plan`, `sync-record` and `clip` are removed. `sync.py --dry-run` lists what a sync would publish.
-
 ### From 3.0.1 (to 3.1.0)
 
 Template 5. Nothing is redone, and nothing is asked: the next `generate` or `update` adds the data guide to every documented app (template 4) as a `data` job, and asks you only to confirm each app's tables. Apps still at template 3 get it with the upgrade, when you accept that.
 - **Finish 3.0 runs first** if you can. A 3.0 job cut off mid-way resumes without the new steps (no pick, no chunks, no data chunk); its app gets the data guide in the next run.
 - **Flow pick and chunks** start with the next fresh or regenerate of an app with more than 10 flows. Agents now put every flow in a group (at most 8), so older docs get groups when an app is next updated.
 - **Validator:** new failures `pan-unmasked` (card numbers in guides, facts or diagrams), and `data-*` for the data guide. Run `python3 shared/scripts/docs_tool.py pan-check docs/` to check existing docs for card numbers now.
-- **Sync:** in a workspace, the first conversation syncs the new Data Guide page.
 
 ### From 2.10.3 (to 3.0.0)
 
 Nothing in your docs is redone. What changes:
 - **Finish 2.x runs first.** 3.0 doesn't continue 2.x stages: an app left mid-run (stage `app-done`, `drafted`, …) makes the next run ask whether to start it fresh or stop so you can finish it with 2.10.3.
 - **The orchestrator runs on Sonnet** and only follows `pipeline.py`. The script does every non-model step, so none can be skipped.
-- **Docmost gets the User Guide only**, as the app's own page (no "User Guide" sub-page, no "Dev Guide" page). `migrate` drops Dev Guide page keys from `state.json` without touching Docmost. If you had synced 2.x pages, the old User Guide sub-page shows up as an orphan on the next sync, to archive or delete.
-- **Diagrams in `docs/` stay adaptive** (light and dark), because GitLab shows them. When Docmost's theme toggle doesn't reach images, sync uploads light copies instead of changing your files.
-- **Workspaces**, `max-apps N`, 3 agents at a time, questions once per run. Sync covers one repo per conversation: from the parent folder it picks the next repo, callees first, and tells you when to start a new conversation for the one after.
+- **Workspaces**, `max-apps N`, 3 agents at a time, questions once per run.
 - **Removed:** `usage-record` and `usage-report` (the local token log). The report shows the input tokens from `usage-spend`.
 
 ### From 2.x and 1.x
@@ -308,6 +302,4 @@ Docs written by 2.10 keep working, see the notes above. Docs written by an older
 
 ## Known limits
 
-- **Docmost sync uses the web app's own endpoints.** They aren't a documented API, so a Docmost upgrade can change them. All of them are in one file, `shared/scripts/docmost.py`. Tested with v0.70.0 and v0.95.0.
-- **Docmost inline comments don't survive a sync.** Each sync replaces the page body, so comments attached to text in it are lost or detached. URLs, page history and the page tree are kept. Keep notes in separate pages, or propose changes as a merge request.
-- **Call order is a guess** from config files. A wrong guess only delays some cross-service links to the next sync; fix it in the workspace file.
+- **Call order is a guess** from config files. A wrong guess shows wrong calls on the page above all services, and changes the order of a run; fix it in the workspace file.

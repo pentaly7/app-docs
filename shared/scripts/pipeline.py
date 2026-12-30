@@ -242,7 +242,6 @@ def sync_workspace(root, repos):
     by_name = {Path(r).name: Path(r) for r in repos}
     order = callee_order(by_name, workspace.get("calls", {}))
     workspace["repos"] = [{"path": by_name[n].relative_to(root).as_posix()} for n in order]
-    workspace.setdefault("docmost", {})
     dt.save_json(path, workspace)
     return [by_name[n] for n in order], workspace
 
@@ -283,7 +282,7 @@ def environment(repos, unattended):
 
 
 def preflight(repo, run):
-    """The free, mechanical part of a run for one repo: meta, .gitignore, migrate, skill pins."""
+    """The free, mechanical part of a run for one repo: meta, .gitignore, skill pins."""
     info = {"name": Path(repo).name, "notes": []}
     meta = tool(repo, "meta")
     meta.pop("_code", None)
@@ -296,11 +295,6 @@ def preflight(repo, run):
         info["notes"].append("HEAD isn't pushed yet: the Dev Guide's code links will 404 until you push it")
     if state_path(repo).exists():
         ensure_ignore(repo)
-        migrated = tool(repo, "migrate")
-        counts = {k: (len(v) if isinstance(v, (list, dict)) else v) for k, v in migrated.items()
-                  if k in ("page_keys", "dev_pages_dropped") and v}
-        if counts:
-            info["notes"].append("migrate: %s" % ", ".join("%s %s" % (v, k) for k, v in counts.items()))
         if (Path(repo) / dt.DOCS_DIR / ".docgen" / "bin").exists() or (Path(repo) / dt.DOCS_DIR / ".docgen" / "gitlab-ci.app-docs.yml").exists():
             info["notes"].append("docs/.docgen/bin/ and docs/.docgen/gitlab-ci.app-docs.yml (the removed CI check) can be deleted, with their `include:` line")
         for name, key in (("humanizer-indonesia", "humanizer_skill"),):
@@ -332,7 +326,7 @@ def plan_repo(repo, run):
         if key not in run.get("classified", {}):
             info["classify"] = dt.detect_apps(repo)
             return
-        state = {"template_version": dt.TEMPLATE_VERSION, "apps": {}, "docmost": {}}
+        state = {"template_version": dt.TEMPLATE_VERSION, "apps": {}}
     drift = tool(repo, "drift") if state.get("apps") else {"apps": {}, "missing_app_state": [], "new_app_candidates": []}
 
     # new apps and apps whose state file is gone
@@ -395,7 +389,7 @@ def plan_repo(repo, run):
                 if answers.get("convert") == "now":
                     jobs.append(_job("update", stale=stale, convert=True, fsm_new=bool(app.get("fsm_new"))))
                 elif answers.get("convert"):
-                    info["notes"].append("%s: its guides are still Markdown files, which this version doesn't update. Run again to convert them to pages" % app_id)
+                    info["notes"].append("%s: its guides are still Markdown files, which this version doesn't update or publish. Run again to convert them to pages" % app_id)
             elif stale or app.get("fsm_new") or pick_waits(repo, app, app_id) or dt.missing_sections(repo, app_state):
                 jobs.append(_job("update", stale=stale, fsm_new=bool(app.get("fsm_new"))))
         if jobs:
@@ -461,7 +455,7 @@ def questions(run):
     restarts = [i for i in run["repos"].values() if i.get("restart", {}).get("apps")]
     if restarts and "restart" not in run["answers"]:
         asked = restarts[0]["restart"]["asked"]
-        out.append({"id": "restart", "header": "Start again", "question": "%s: %s. Write their docs again from zero (at most about %dk tokens)? Kept: Docmost page addresses, "
+        out.append({"id": "restart", "header": "Start again", "question": "%s: %s. Write their docs again from zero (at most about %dk tokens)? Kept: "
                     "hand-written blocks and facts, your answers, and your choice of flows."
                     % ("You asked to start these apps again" if asked else "The docs of these apps are too old to update",
                        "; ".join("%s: %s" % (i["name"], ", ".join(i["restart"]["apps"])) for i in restarts), sum(t for i in restarts for t in i["restart"]["apps"].values()) // 1000),
@@ -470,7 +464,7 @@ def questions(run):
     waiting = [i for i in run["repos"].values() if set(i.get("convert", {})) - set(i.get("restart", {}).get("apps", {}))]
     if waiting and "convert" not in run["answers"]:
         out.append({"id": "convert", "header": "Convert", "question": "The guides of these apps are Markdown files: %s. This version writes HTML pages and doesn't update Markdown any more. "
-                    "Write the pages now, from the old text and the code (at most about %dk tokens)? Pages that already exist are kept, and the Markdown files and Docmost pages stay as they are."
+                    "Write the pages now, from the old text and the code (at most about %dk tokens)? Pages that already exist are kept, and the Markdown files stay until you delete them."
                     % ("; ".join("%s: %s" % (i["name"], ", ".join(i["convert"])) for i in waiting), sum(t for i in waiting for t in i["convert"].values()) // 1000),
                     "options": [{"value": "now", "label": "Convert"}, {"value": "not-now", "label": "Not now", "description": "Their docs stay as they are"}],
                     "unattended": "not-now"})
@@ -1803,7 +1797,15 @@ def finish(path, run):
             versions = [dt.app_template(dt.load_json(app_file(key, a)), state) for a in apps if app_file(key, a).exists()]
             state["template_version"] = min(versions) if versions else dt.TEMPLATE_VERSION
             dt.save_json(state_path(key), state)
+        converted = {a for a, app in apps.items() if app.get("stage") == "done" and not convert.waits(dt.load_json(app_file(key, a)))}
+        if "docmost" in state:
+            run["repos"][key]["notes"] += docmost_note(convert.old_docmost_pages(state, converted))
+            dt.save_json(state_path(key), state)
     if run["kind"] == "workspace":
+        workspace = dt.load_json(workspace_file(run["root"]))
+        if "docmost" in workspace:
+            run["notes"] += docmost_note(convert.old_docmost_pages(workspace))
+            dt.save_json(workspace_file(run["root"]), workspace)
         guide = tool(Path(run["root"]), "data-guide")
         if guide.get("tables"):
             run["notes"].append("Data Guide for the whole workspace: %s (%d tables from %d services%s). It isn't in any repo: copy it where you keep it."
@@ -1819,6 +1821,11 @@ def finish(path, run):
     report = report_text(run, spend)
     save_run(path, run)
     return {"action": "done", "say": report}
+
+
+def docmost_note(addresses):
+    """A list with one note, or none. The addresses are not kept, so a report says this once."""
+    return ["these Docmost pages are out of date from now on. On each one, put a link to the published guide, or delete it with the pages below it. Keep this list, no later report has it: %s" % ", ".join(addresses)] if addresses else []
 
 
 def report_text(run, spend):
@@ -1848,7 +1855,7 @@ def report_text(run, spend):
             if any(v.startswith("page: ") for v in r.get("validator", [])):
                 row.append("  A guide with a problem below was not built. Correct its drafts, then run `/app-docs:build %s`." % app_id)
             if "convert" in r.get("jobs", []):
-                row.append("  Converted. The Markdown guides (%s) and their Docmost pages stay as they are, and aren't updated any more." % ", ".join(app_state["markdown"].values()))
+                row.append("  Converted from its Markdown guides. The old text is in git, also after you delete the files.")
             risky = flow_levels.risky_short(flows) if r.get("jobs") else []
             if risky:
                 row.append("  Short, but risky (moves money, hard to reverse, or calls another system): %s%s. To make one full, add its id to "
@@ -1884,6 +1891,9 @@ def report_text(run, spend):
         deferred = [t.split("::", 1)[1] for t in run.get("deferred", []) if t.startswith(key + "::")]
         if deferred:
             rows.append("Not started (--max-apps): %s. Run again to continue." % ", ".join(deferred))
+        old = [path for app_id, app in sorted(state["apps"].items()) if app.get("stage") == "done" for path in convert.old_files(key, dt.load_json(app_file(key, app_id)))]
+        if old:
+            rows.append("Old Markdown guides that nothing uses any more. When you have read the new pages, delete them in the repo's root folder: `git rm -rq %s`" % " ".join(old))
         if rows or info["notes"]:
             lines.append("## %s" % info["name"])
             lines += ["Note: %s" % n for n in dict.fromkeys(info["notes"])]

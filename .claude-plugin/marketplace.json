@@ -8,7 +8,7 @@
     {
       "name": "app-docs",
       "source": "./",
-      "description": "Generate, update and sync developer docs (English) and operator guides (Bahasa Indonesia) for every app in a repo."
+      "description": "Generate, update and publish developer docs (English) and operator guides (Bahasa Indonesia) for every app in a repo."
     }
   ]
 }

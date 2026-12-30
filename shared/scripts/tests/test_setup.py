@@ -10,9 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paged import fake_computer  # noqa: E402
-from test_docs_tool import documented_repo  # noqa: E402
 from test_pipeline import service_repo  # noqa: E402
-import docs_tool  # noqa: E402
 import host  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -76,23 +74,8 @@ class Windows(unittest.TestCase):
         with mock.patch.object(host, "WINDOWS", True), mock.patch.object(sys, "executable", "C:/Program Files/Python313/python.exe"):
             self.assertEqual(host.bash_command("C:/x/pipeline.py", "answer"), "'C:/Program Files/Python313/python.exe' C:/x/pipeline.py answer")
             with mock.patch.object(shutil, "which", return_value="py.exe"):
-                self.assertEqual(host.terminal_command("C:\\My Files\\sync.py", "login", "http://h/s/x"),
-                                 'py -3 "C:\\My Files\\sync.py" login http://h/s/x')
-
-    def test_a_diagram_checked_out_with_crlf_is_the_same_diagram(self):
-        repo, _ = documented_repo()
-        try:
-            svg = repo.path / "docs/pay/diagrams/a.drawio.svg"
-            svg.parent.mkdir()
-            guide = repo.path / "docs/pay/operator-guide.md"
-            guide.write_text(guide.read_text(encoding="utf-8") + "\n![a](diagrams/a.drawio.svg)\n", encoding="utf-8")
-            hashes = []
-            for ending in (b"\n", b"\r\n"):
-                svg.write_bytes(b"<svg>" + ending + b"</svg>")
-                hashes.append(docs_tool.SyncSource(repo.path).pages()[0]["content_hash"])
-            self.assertEqual(hashes[0], hashes[1])
-        finally:
-            repo.cleanup()
+                self.assertEqual(host.terminal_command("C:\\My Files\\publish.py", "login", "http://h"),
+                                 'py -3 "C:\\My Files\\publish.py" login http://h')
 
 
 if __name__ == "__main__":
