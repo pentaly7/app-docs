@@ -1,34 +1,49 @@
-# Hosting the guides on artifact-site
+# Hosting the guides on Open Agent Artifacts
 
-`/app-docs:publish` needs one [artifact-site](https://github.com/lexmount/artifact-site) server, version 0.6 or later, with company login. This is for the person who runs that server. Tested with version 0.6.1.
+`/app-docs:publish` needs one [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, version 0.8 or later. This is for the person who runs that server. Tested with version 0.8.0.
 
 ## Set up once
 
-1. **Server.** Follow its `SELFHOST.md` (one Linux machine, `make build up`). In `.env`:
-   - `ARTIFACT_PUBLIC_URL`: the address that people use.
-   - `ARTIFACT_OIDC_ISSUER`, `ARTIFACT_OIDC_CLIENT_ID`, `ARTIFACT_OIDC_CLIENT_SECRET`: the company login.
-   - `ARTIFACT_CREATE_POLICY=login`, and leave `ARTIFACT_DEFAULT_VISIBILITY=private`.
-   - `ARTIFACT_ADMIN_EMAILS`: your address.
-2. **Links to GitLab.** Before `make build`, apply `shared/hosting/open-gitlab-links.patch` of this plugin in the server's folder: `git apply <plugin>/shared/hosting/open-gitlab-links.patch`. Without it, a click on a code reference opens GitLab in a locked window without its login and storage, and the file doesn't load. The patch adds one permission (`allow-popups-to-escape-sandbox`): a page can then open a normal browser tab. It gives the page no access to artifact-site itself. Leave it out if people whom you don't trust can publish on this server.
-3. **Team.** Administration → Tenant management: create one team for the developers, and add each developer after their first login. Never use the team `init`: every account is in it.
+1. **Server.** Follow its `docs/en/quickstart.md` and `docs/en/deployment.md` (one Docker container or one program, behind your HTTPS proxy). Set:
+   - `OAA_PUBLIC_URL`: the address that people use.
+   - `OAA_ADMIN_EMAIL`, `OAA_ADMIN_PASSWORD`: the first administrator.
+   - `OAA_OIDC_ISSUER`, `OAA_OIDC_CLIENT_ID`, `OAA_OIDC_CLIENT_SECRET`, `OAA_OIDC_ALLOWED_DOMAINS`: the company login. The redirect address for the provider is `<OAA_PUBLIC_URL>/api/v1/auth/oidc/callback`.
+   - `OAA_OIDC_DEFAULT_ROLE=viewer`. The default is `editor`: everyone could then change pages.
+   - `OAA_OIDC_GROUPS_CLAIM=groups`, when the provider sends groups.
+2. **Group.** Settings → Groups: create `Developers`. Fill in the provider's group name, and people join and leave at their next login. Without it, add them by hand.
+3. **Two pages.** Create them with exactly these titles, then Share → Who has access → Set separately:
 
-Each developer then runs `/app-docs:publish <address>` and allows their computer once in the browser. The login can also be done with artifact-site's own command line: both use the same file (`~/.config/artifact-site/tokens/`).
+   | Page | General access | Also |
+   |---|---|---|
+   | `User Guides` | Workspace members, view only | group `Developers`: Can edit |
+   | `Dev Guides` | **Only people invited** | group `Developers`: Can edit |
+
+4. **An agent account per developer.** Agents → New agent, scope `write`, a name such as `publish-dina` (no spaces). Add it to the group `Developers`. Give the token to that developer only: it can do what the developer can.
+
+Each developer then runs `/app-docs:publish <address>` and enters the token once, in their own terminal. It is saved in `~/.app-docs/library-tokens.json`, readable by that person only.
+
+You can also change the workspace's name in the settings; a new server has a Chinese one.
 
 ## Who can do what
 
-| | User Guide | Dev Guide |
+| | User Guides | Dev Guides |
 |---|---|---|
-| Members of the developers' team | read, publish, answer comments | read, publish, answer comments |
-| Everyone else who is signed in | read, comment | nothing: "Access denied" |
-| Without login | nothing | nothing |
+| Group `Developers` | read, comment, publish | read, comment, publish |
+| Everyone else who is signed in | read, comment | nothing: the page doesn't exist for them, also in the search |
+| Without login | nothing, except a guide with a public link | nothing |
 
-The script sets this when it creates a site, and never changes it later. To limit a User Guide to some people, change it in the site's Sharing panel.
+- **The script never changes access.** A new guide follows its page. It publishes nothing while `Dev Guides` is open to every member, and gives a Dev Guide that somebody opened no new text.
+- **Public:** Share → public link, on one guide or on a page with everything below it. Never make one for a Dev Guide: the script doesn't look for public links.
+- **Administrators of the server read everything.**
 
 ## Good to know
 
-- **Address of a page:** `<site>?file=<flow-id>.html`, for example for an alert. A link to one section of a page from outside doesn't work: the page opens at the top.
-- **A link to another service** asks "Open this artifact?" and opens that service's start page.
-- **Versions:** each publish is a new version. A team member can compare them and go back.
-- **The first publisher owns the site.** When that person leaves, an administrator gives the site to a colleague (Administration → Sites).
-- **Backup:** `make backup`, every day. The guides can always be built and published again from git, but comments and access rights can't.
+- **Order in the tree is yours.** Make pages such as `Payments` below `User Guides` and move guides there. The next publish finds them. Don't change a guide's title: the script finds it by that.
+- **Address of a guide:** `<server>/p/<id>`, for example for an alert. It opens the start page; a link from outside to one page or section of a guide isn't possible.
+- **A link to another service** opens that guide in a new tab.
+- **The search** reads the start page of each guide: response codes, log messages, config and flows.
+- **Versions:** each publish is a new version, with the name of the account. People can open and restore older ones.
+- **A developer leaves:** revoke their agent account. The guides stay.
+- **Azure AD:** with `OAA_OIDC_ALLOWED_DOMAINS`, version 0.8 refuses its users, because Azure AD doesn't say that an email is verified. See the project's `docs/en/access.md`.
+- **Backup:** every day, as `docs/en/deployment.md` says. The guides can always be published again from git, but comments and access rights can't.
 - **When the server is down:** the pages also open from a folder. `/app-docs:build` makes them from a clone.

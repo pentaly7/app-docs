@@ -22,7 +22,7 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 |---|---|
 | `/app-docs:generate [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, Markdown guides of an older version converted to pages (it asks first), docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
-| `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [artifact-site](https://github.com/lexmount/artifact-site) server, by script: two sites per app, and a page above all services for a workspace. See "Publishing". |
+| `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, by script: User Guides and Dev Guides each in their own page tree, and a page above all services for a workspace. See "Publishing". |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
 
@@ -103,7 +103,7 @@ Run generate, update or publish from a folder that isn't a repo, and every git r
 - **One page above all services:** publishing from the parent folder also makes a page with all services, who calls whom, the tables they share, and every response code.
 - **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
 - **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. `/app-docs:publish` doesn't publish it: the page above all services lists the shared tables, and each service has a page per table.
-- **One server address:** the workspace file keeps the server and the team for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
+- **One server address:** the workspace file keeps the server for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
 - A colleague who runs the plugin in their single repo gets a normal single-repo run.
 
 ## How a run works
@@ -170,12 +170,12 @@ Some facts aren't in the repository: how production is deployed, who is on call,
 
 ## Publishing
 
-`/app-docs:publish` puts the guides on a self-hosted artifact-site server with company login. How to set up the server, once: `shared/references/hosting.md`.
+`/app-docs:publish` puts the guides on a self-hosted Open Agent Artifacts server with company login. How to set up the server, once: `shared/references/hosting.md`.
 
-- **Two sites per app.** Everyone who is signed in reads the User Guide. Only the developers' team opens the Dev Guide, because it names security findings and weak places.
+- **Two trees.** Everyone who is signed in reads `User Guides`. Only the group of the developers sees `Dev Guides`, because those name security findings and weak places. People arrange the guides in the tree and set who reads what, or make a public link; the script changes neither.
 - **Only approved text.** The script fetches `origin` and compares your text with the main branch. Text that isn't merged is published only when you agree, and every page then shows a warning. A checkout with older text than main publishes nothing.
 - **Every page says from which commit it was written**, also in a local build.
-- **Only what changed** is built and sent. Nothing about a published site is kept in git, except the server and the team (`publish` in `state.json`).
+- **Only what changed** is built and sent. Nothing about a published guide is kept in git, except the server (`publish` in `state.json`).
 - **Feedback** comes as comments on the page. Correct the draft in the repo, not the page.
 
 ## Customizing
@@ -204,9 +204,19 @@ A new plugin version never rewrites your docs by itself. New rules (levels, voic
 
 Commit your docs first: the old files are only kept until the new ones are finished.
 
+### From 6.0.0 (to 7.0.0)
+
+**`/app-docs:publish` uses Open Agent Artifacts, and artifact-site isn't supported any more.** Nothing in your docs is redone.
+
+1. Set up the new server: `shared/references/hosting.md`.
+2. Run `/app-docs:publish <address>`. It asks each developer once for a token, in a terminal. It publishes every guide as new; comments and access rights of artifact-site don't come along.
+3. Commit `state.json`, and stop the old server. On each computer that published there, delete `~/.config/artifact-site/`: it holds a login.
+
+`--team` is gone, and so is the patch for GitLab links: this server doesn't need it.
+
 ### From 5.1.0 (to 6.0.0)
 
-**`/app-docs:sync` is gone, and with it everything about Docmost.** The guides go to artifact-site (`/app-docs:publish`). Nothing is redone.
+**`/app-docs:sync` is gone, and with it everything about Docmost.** `/app-docs:publish` puts the guides online. Nothing is redone.
 
 1. **Convert the apps that still have Markdown guides.** `/app-docs:generate` lists them and asks, with a token estimate. In a big workspace, take a few at a time: `/app-docs:generate max-apps 3`, and run it again for the next ones. To convert one service only, run it in that repo. Until an app is converted, its docs can't be updated or published.
 2. **Read the new pages, merge them, then publish.** Full flows are reviewed by Opus against the code, but the old text can hold things that only a person knew.

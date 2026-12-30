@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Publish the guides of a repo, or of a workspace of repos, to artifact-site. No model.
+"""Publish the guides of a repo, or of a workspace of repos, to Open Agent Artifacts. No model.
 
     python3 publish.py                                   publish every new or changed guide
-    python3 publish.py --server <url> [--team <name>]    the first time: where (saved for later runs)
+    python3 publish.py --server <url>                    the first time: where (saved for later runs)
     python3 publish.py --unmerged <app>                  publish text that isn't on the main branch yet, with a warning on it
-    python3 publish.py --take-over <app>                 replace the site with this title, which another repo published
-    python3 publish.py login <url>                       allow this computer to publish: opens nothing, prints a link
+    python3 publish.py --take-over <app>                 replace the guide with this title, which another repo published
+    python3 publish.py login <url>                       save the token of this computer's account; asks for it
 
-Prints one JSON object. Its "action" is done, login, ask_server, ask_team or stop; `again_with`: options for the next call.
+Prints one JSON object. Its "action" is done, login, ask_server or stop; `again_with`: options for the next call.
 """
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -27,10 +28,12 @@ import host  # noqa: E402
 import pipeline  # noqa: E402
 import setup_check  # noqa: E402
 import workspace_page  # noqa: E402
-from artifact_site import EDITORS_ONLY, EVERYONE_SIGNED_IN, ArtifactSite, NeedsLogin, SiteError, log_in  # noqa: E402
+from guide_library import Library, LibraryError, NeedsLogin, log_in  # noqa: E402
+
 
 NAME = {"user": "User Guide", "dev": "Dev Guide"}
-READERS = {"user": EVERYONE_SIGNED_IN, "dev": EDITORS_ONLY}      # the Dev Guide names weak places in the code
+PLACE = {"user": "User Guides", "dev": "Dev Guides"}     # the pages that an administrator made for them (hosting.md)
+INVITED_ONLY = ("dev",)         # the Dev Guide names weak places in the code
 ALL_SERVICES = "All services"
 UNMERGED = {"user": "Belum disetujui: isi halaman ini berasal dari branch %s dan belum masuk ke branch utama.",
             "dev": "Not merged: this text comes from branch %s and isn't on the main branch yet."}
@@ -109,35 +112,37 @@ def read_apps(repos, allowed, report):
 # ---------------------------------------------------------------- publishing
 
 class Publisher:
-    def __init__(self, server, team, take_over, report):
-        self._server, self._team, self._report = server, team, report
+    def __init__(self, library, places, take_over, report):
+        self._library, self._places, self._report = library, places, report
         self._take_over = {title(app_id, guide) for app_id in take_over for guide in NAME}
         self._sent = {}         # {title: fingerprint} of this run, failures too: the second round would find the same
 
     def addresses(self, app_ids, guide):
-        """{app id: URL} of the guides that are published. An id that two apps of the team share names neither."""
-        found = {app_id: self._server.titled(title(app_id, guide)) for app_id in app_ids}
-        return {app_id: self._server.address(slugs[0]) for app_id, slugs in found.items() if len(slugs) == 1}
+        """{app id: URL} of the guides that are published. An id that two apps share names neither."""
+        found = {app_id: self._library.titled(title(app_id, guide)) for app_id in app_ids}
+        return {app_id: self._library.address(ids[0]) for app_id, ids in found.items() if len(ids) == 1}
 
     def publish(self, name, guide, identity, fingerprint, build, services=None):
         """`build(folder)` writes the pages and returns the problems. `services`: for the page above all services."""
         if self._sent.get(name) == fingerprint:
             return
         try:
-            sites = self._server.find(name)
-            site = next((site for site in sites if site.identity == identity), None)
-            if sites and not site:          # a second site with this title would confuse readers, and links to the app
-                if name not in self._take_over or len(sites) > 1 or not sites[0].identity:
-                    self._report["title_taken"].append({"guide": name, "urls": [self._server.address(other.slug) for other in sites], "from": [other.identity.get("repo") for other in sites]})
+            items = self._library.find(name)
+            item = next((item for item in items if item.identity == identity), None)
+            if items and not item:          # a second item with this title would confuse readers, and links to the app
+                if name not in self._take_over or len(items) > 1 or not items[0].identity:
+                    self._report["title_taken"].append({"guide": name, "urls": [self._library.address(other.id) for other in items], "from": [other.identity.get("repo") for other in items]})
                     self._sent[name] = fingerprint
                     return
-                site = sites[0]
-            if site and services is not None:
-                missing = sorted(set(site.details.get("services", [])) - set(services))
+                item = items[0]
+            if item and guide in INVITED_ONLY and not item.invited_only:
+                raise LibraryError("every member can read %s. Set its general access to \"Only people invited\"" % self._library.address(item.id))
+            if item and services is not None:
+                missing = sorted(set(item.details.get("services", [])) - set(services))
                 if missing:
                     self._report["workspace_incomplete"].append({"guide": name, "missing_here": missing})
                     return
-            if site and site.identity == identity and site.details.get("fingerprint") == fingerprint:
+            if item and item.identity == identity and item.details.get("fingerprint") == fingerprint:
                 self._report["unchanged"] += 1
                 self._sent[name] = fingerprint
                 return
@@ -148,15 +153,15 @@ class Publisher:
                     self._sent[name] = fingerprint
                     return
                 details = {"fingerprint": fingerprint, **({"services": services} if services is not None else {})}
-                slug = self._server.publish(Path(folder) / "guide", name, identity, details, self._team, READERS[guide], site)
+                item_id = self._library.publish(Path(folder) / "guide", name, identity, details, self._places[guide], item)
         except NeedsLogin:
             raise
-        except SiteError as error:
+        except LibraryError as error:
             self._report["failed"].append({"guide": name, "problems": [str(error)]})
             self._sent[name] = fingerprint
             return
         if name not in self._sent:
-            self._report["published"].append({"guide": name, "url": self._server.address(slug), "new": not site})
+            self._report["published"].append({"guide": name, "url": self._library.address(item_id), "new": not item})
         self._sent[name] = fingerprint
 
     def app(self, app, guide):
@@ -191,36 +196,27 @@ class Publisher:
 # ---------------------------------------------------------------- where to publish
 
 def settings_files(root, kind, repos):
-    """The files that keep the server and the team; the first one that has them wins. A repo's file is committed, so
-    colleagues publish to the same place."""
+    """The files that keep the server; the first one that has it wins. A repo's file is committed, so colleagues publish to
+    the same place."""
     shared = [root / dt.WORKSPACE_FILE] if kind == "workspace" else [folder / dt.WORKSPACE_FILE for folder, _ in [dt.find_workspace(repos[0])] if folder]
     return shared + [pipeline.state_path(repo) for repo in repos if pipeline.state_path(repo).exists()]
 
 
-def choose_place(args, files):
-    """({"server", "team"}, None), or (None, the question for the user). Raises NeedsLogin."""
-    saved = next((found for found in (dt.load_json(path).get("publish") for path in files) if found), {})
-    url = args.server or saved.get("server")
-    if not url:
-        return None, {"action": "ask_server"}
-    server = ArtifactSite(url)
-    teams = server.teams()
-    if args.team:
-        team = teams.get(args.team)
-    else:
-        team = saved.get("team") if saved.get("server") == server.server else next(iter(teams.values())) if len(teams) == 1 else None
-    if team not in teams.values():
-        if not teams:
-            return None, {"action": "stop", "say": "Your account on %s is in no team. An administrator must create a team for the developers and add you (shared/references/hosting.md)." % server.server}
-        return None, {"action": "ask_team", "teams": sorted(teams), "again_with": ["--server", server.server]}
-    place = {"server": server.server, "team": team}
+def choose_server(url, files):
+    """The address: `url`, or the saved one, or None."""
+    saved = (dt.load_json(path).get("publish") or {} for path in files)
+    return url or next((place["server"] for place in saved if place and "team" not in place), None)     # with a team: artifact-site, before 7.0
+
+
+def save_server(server, files):
+    """Returns the files that changed and that a repo keeps."""
     changed = []
     for path in files:
         content = dt.load_json(path)
-        if content.get("publish") != place:
-            dt.save_json(path, dict(content, publish=place))
+        if content.get("publish") != {"server": server}:
+            dt.save_json(path, dict(content, publish={"server": server}))
             changed.append(path)
-    return dict(place, connection=server, saved_in=[str(path) for path in changed if path.name != dt.WORKSPACE_FILE]), None
+    return [str(path) for path in changed if path.name != dt.WORKSPACE_FILE]
 
 
 def publish(args):
@@ -236,12 +232,19 @@ def publish(args):
     if problems:
         return {"action": "stop", "say": setup_check.explain(problems)}
     try:
-        place, question = choose_place(args, settings_files(Path(args.root).resolve(), kind, documented))
-        if question:
-            return question
+        files = settings_files(Path(args.root).resolve(), kind, documented)
+        url = choose_server(args.server, files)
+        if not url:
+            return {"action": "ask_server"}
+        library = Library(url)
+        try:
+            places = {guide: library.place(page, guide in INVITED_ONLY) for guide, page in PLACE.items()}
+        except LibraryError as error:
+            return {"action": "stop", "say": "%s. Nothing was published. How an administrator sets the server up: shared/references/hosting.md." % error}
+        saved_in = save_server(library.server, files)
         report = {"published": [], "unchanged": 0, "unmerged": [], "behind": [], "title_taken": [], "failed": [], "workspace_incomplete": [], "skipped": []}
         apps = read_apps(repos, set(args.unmerged), report)
-        publisher = Publisher(place["connection"], place["team"], args.take_over, report)
+        publisher = Publisher(library, places, args.take_over, report)
         for _ in range(2):      # the second round links to guides that the first one created
             for app in apps:
                 for guide in NAME:
@@ -255,7 +258,7 @@ def publish(args):
     except NeedsLogin as error:
         return {"action": "login", "say": str(error), "command": host.terminal_command(Path(__file__).resolve(), "login", error.server),
                 "again_with": ["--server", error.server]}
-    return dict({"action": "done", "server": place["server"], "commit": place["saved_in"]}, **report)
+    return dict({"action": "done", "server": library.server, "commit": saved_in}, **report)
 
 
 def main():
@@ -264,20 +267,20 @@ def main():
         parser = argparse.ArgumentParser(prog="publish.py login")
         parser.add_argument("url")
         try:
-            log_in(parser.parse_args(sys.argv[2:]).url, print)
-        except (SiteError, KeyboardInterrupt) as error:
+            url = parser.parse_args(sys.argv[2:]).url
+            name = log_in(url, getpass.getpass("Token of your account on %s (it isn't shown): " % url))
+        except (LibraryError, EOFError, KeyboardInterrupt) as error:
             sys.exit("Not logged in: %s" % (error or "stopped"))
-        print("Logged in. Run the publish command again.")
+        print("Logged in as %s. Run the publish command again." % name)
         return
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")
-    parser.add_argument("--server", help="address of the artifact-site server")
-    parser.add_argument("--team", help="name of the developers' team on that server")
+    parser.add_argument("--server", help="address of the Open Agent Artifacts server")
     parser.add_argument("--unmerged", action="append", default=[], metavar="APP", help="publish this app although its text isn't on the main branch")
-    parser.add_argument("--take-over", action="append", default=[], metavar="APP", help="replace the site of this app that another repo published")
+    parser.add_argument("--take-over", action="append", default=[], metavar="APP", help="replace the guides of this app that another repo published")
     try:
         result = publish(parser.parse_args())
-    except (SiteError, pipeline.Stop, RuntimeError, OSError, ValueError) as error:
+    except (LibraryError, pipeline.Stop, RuntimeError, OSError, ValueError) as error:
         result = {"action": "stop", "say": str(error)}
     print(json.dumps(result, ensure_ascii=False, indent=1))
     sys.exit(2 if result["action"] == "stop" else 0)

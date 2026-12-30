@@ -1,6 +1,8 @@
-"""publish.py against a small fake artifact-site: what it publishes, for whom, and what it holds back."""
+"""publish.py against a small fake Open Agent Artifacts: what it publishes, for whom, and what it holds back."""
+import base64
 import http.server
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,70 +18,58 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 from paged import fake_computer, flow_page, read_page, start_page, write_json, write_pages  # noqa: E402
 from test_docs_tool import FACTS, STATE, Repo, paged_repo  # noqa: E402
 import docs_render  # noqa: E402
+import guide_library  # noqa: E402
 import workspace_page  # noqa: E402
 
 PUBLISH = Path(__file__).resolve().parents[1] / "publish.py"
-TEAM = {"id": "t1", "name": "Developers"}
+PLACES = {"p-user": {"title": "User Guides", "access": "view"}, "p-dev": {"title": "Dev Guides", "access": "none"}}
 
 
-class FakeSite(http.server.BaseHTTPRequestHandler):
-    """The endpoints that the client uses, as version 0.6.1 answers them. `server.sites`: {slug: {title, files, version, ...}}."""
+class FakeLibrary(http.server.BaseHTTPRequestHandler):
+    """The endpoints that the client uses, as version 0.8.0 answers them. `server.items`: {id: item}; the published ones have
+    their files."""
 
     def handle_request_(self):
         server, url = self.server, urllib.parse.urlsplit(self.path)
-        query, raw = urllib.parse.parse_qs(url.query), self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        where, call = url.path.split("/")[2:], "%s %s" % (self.command, url.path)
-        server.calls.append(call)
-        if call == "POST /api/device/start":
-            return self.answer(200, {"user_message": "open the link", "device_code": "d", "interval": 0})
-        if call == "POST /api/device/poll":
-            return self.answer(200, {"status": "approved", "token": "good"})
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        where, body = url.path.split("/")[3:], json.loads(raw or b"{}")
         if self.headers.get("Authorization") != "Bearer good":
-            return self.answer(401, {"error": "Token unknown"})
+            return self.answer(401, {"error": {"code": "unauthorized"}})
         if server.refuse_next and self.command == "POST":
             server.refuse_next = False
-            return self.answer(429, {"error": "Too many requests"})
-        if call == "GET /api/tenants":
-            return self.answer(200, {"tenants": [{"id": "init", "name": "init"}] + server.teams})
-        if call == "GET /api/me/sites":
-            return self.answer(200, {"owned": [{"slug": slug, "title": site["title"]} for slug, site in server.sites.items()], "collaborating": []})
-        if where[0] == "uploads":
-            return self.upload(where, query, raw)
-        if call == "POST /api/authorization/bindings":
-            body = json.loads(raw)
-            server.sites[body["resource"]["id"]]["roles"] = [{"subject": body["subject"], "roleId": body["roleId"]}]
-            return self.answer(200, {})
-        if where[0] == "authorization":
-            return self.answer(200, {"bindings": server.sites[query["resourceId"][0]]["roles"]})
-        site = server.sites[where[1]]
-        if where[2:] == ["text"]:
-            text = site["files"].get(query["file"][0])
-            return self.answer(200, {"text": text.decode(), "versionId": site["version"]}) if text else self.answer(404, {"error": "file not found"})
-        if where[2:] == ["main-sharing"]:
-            site["readers"] = json.loads(raw)["policy"]["audience"]
-            return self.answer(200, {})
-        self.answer(200, {"site": {"id": where[1]}})
+            return self.answer(429, {"error": {"code": "rate_limited"}})
+        if where == ["me"]:
+            return self.answer(200, {"user": {"name": "dina"}, "workspaces": [{"id": "w1"}]})
+        if where == ["workspaces", "w1", "pages"]:
+            return self.answer(200, {"pages": [self.listed(item_id) for item_id in server.items]})
+        if where == ["workspaces", "w1", "artifacts"]:
+            item_id = "a%d" % len(server.items)
+            server.items[item_id] = {"title": body["title"], "parent": body["parent_id"], "version": 1, "files": self.files(body)}
+            return self.answer(200, {"id": item_id})
+        item = server.items[where[1]]
+        if where[0] == "pages":
+            return self.answer(200, self.listed(where[1]))
+        if where[2:] == ["versions"]:
+            if body["base_version"] != item["version"] or server.conflict:
+                return self.answer(409, {"error": {"code": "version_conflict"}})
+            assert body["mode"] == "replace"
+            item.update(files=self.files(body), version=item["version"] + 1)
+            return self.answer(200, {"seq": item["version"]})
+        if where[2:3] == ["files"]:
+            content = item["files"].get(where[3])
+            return self.answer(404, {"error": {"code": "not_found"}}) if content is None else self.answer(200, json.loads(content))
+        self.answer(200, {"live_version": item["version"]})
 
-    do_GET = do_POST = do_PUT = handle_request_
+    do_GET = do_POST = handle_request_
 
-    def upload(self, where, query, raw):
-        server = self.server
-        if len(where) == 1:
-            server.uploads.append(dict(json.loads(raw), files={}, team=self.headers.get("X-Artifact-Tenant")))
-            return self.answer(201, {"versionId": str(len(server.uploads) - 1)})
-        upload = server.uploads[int(where[1])]
-        if self.command == "PUT":
-            upload["files"][urllib.parse.unquote("/".join(where[3:]))] = raw
-            return self.answer(200, {})
-        if self.command == "POST":
-            slug = upload.get("slug") or "s%d" % len(server.sites)
-            site = server.sites.setdefault(slug, {"title": upload.get("title"), "roles": [], "readers": None, "version": None, "team": upload["team"]})
-            expected = query.get("expected_version", [None])[0]
-            upload["done"] = {"status": "failed", "error": "Version conflict"} if expected != site["version"] else {"status": "completed", "result": {"slug": slug}}
-            if expected == site["version"]:
-                site.update(files=upload["files"], version="v" + where[1])
-            return self.answer(202, {"status": "queued"})
-        self.answer(200, upload["done"])
+    @staticmethod
+    def files(body):
+        return {file["path"]: base64.b64decode(file["content_base64"]) for file in body["files"]}
+
+    def listed(self, item_id):
+        item = self.server.items[item_id]
+        return {"id": item_id, "title": item["title"], "kind": "artifact" if "files" in item else "page", "my_role": item.get("my_role", "editor"),
+                "access": item.get("access") or self.server.items[item["parent"]]["access"]}
 
     def answer(self, status, payload):
         data = json.dumps(payload).encode()
@@ -96,12 +86,11 @@ class PublishCase(unittest.TestCase):
     """The app `pay` in a repo with an origin, all of it merged."""
 
     def setUp(self):
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeSite)
-        self.server.sites, self.server.uploads, self.server.calls, self.server.teams, self.server.refuse_next = {}, [], [], [TEAM], False
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeLibrary)
+        self.server.items, self.server.refuse_next, self.server.conflict = json.loads(json.dumps(PLACES)), False, False
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = "http://127.0.0.1:%d" % self.server.server_port
         self.env = dict(fake_computer(), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-        self.env.pop("XDG_CONFIG_HOME", None)
         self.root = Path(tempfile.mkdtemp(prefix="docgen-publish-"))
         self.repo = self.add_repo(paged_repo()[0], "pay")
         self.login()
@@ -124,8 +113,9 @@ class PublishCase(unittest.TestCase):
     def script(self, *args, where=None):
         return subprocess.run([sys.executable, str(PUBLISH), *args], cwd=str(where or self.repo.path), capture_output=True, encoding="utf-8", env=self.env)
 
-    def login(self):
-        self.assertIn("Logged in", self.script("login", self.url).stdout)
+    def login(self, token="good"):
+        with unittest.mock.patch.object(Path, "home", return_value=Path(self.env["HOME"])), unittest.mock.patch.dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"):
+            return guide_library.log_in(self.url + "/", token)
 
     def publish(self, *args, where=None):
         done = self.script(*args, where=where)
@@ -134,11 +124,14 @@ class PublishCase(unittest.TestCase):
         except ValueError:
             raise AssertionError(done.stdout + done.stderr)
 
-    def site(self, title):
-        return next(site for site in self.server.sites.values() if site["title"] == title)
+    def item(self, title):
+        return next(item for item in self.server.items.values() if item["title"] == title)
+
+    def published(self):
+        return [item["title"] for item in self.server.items.values() if "files" in item]
 
     def page(self, title, page="index"):
-        return self.site(title)["files"][page + ".html"].decode()
+        return self.item(title)["files"][page + ".html"].decode()
 
     def edit(self, guide, page, old, new):
         text = read_page(self.repo.path, "pay", guide, page)
@@ -147,47 +140,77 @@ class PublishCase(unittest.TestCase):
 
 
 class OneRepo(PublishCase):
-    def test_questions_come_one_after_the_other_and_the_answers_are_saved(self):
-        self.server.teams.append({"id": "t2", "name": "Operators"})
+    def test_the_server_is_asked_for_once_and_saved(self):
         self.assertEqual(self.publish()["action"], "ask_server")
-        asked = self.publish("--server", self.url + "/")
-        self.assertEqual((asked["action"], asked["teams"], asked["again_with"]), ("ask_team", ["Developers", "Operators"], ["--server", self.url]))
-        done = self.publish(*asked["again_with"], "--team", "Developers")
+        done = self.publish("--server", self.url + "/")
         self.assertEqual((done["action"], [Path(p).name for p in done["commit"]]), ("done", ["state.json"]))
-        self.assertEqual(json.loads((self.repo.path / "docs/.docgen/state.json").read_text(encoding="utf-8"))["publish"], {"server": self.url, "team": "t1"})
+        self.assertEqual(self.saved(), {"server": self.url})
         again = self.publish()
         self.assertEqual((again["published"], again["unchanged"], again["commit"]), ([], 2, []))
 
-    def test_without_a_login_or_a_team(self):
-        shutil.rmtree(Path(self.env["HOME"]) / ".config")
-        action = self.publish("--server", self.url)
-        self.assertEqual((action["action"], action["again_with"]), ("login", ["--server", self.url]))
-        self.assertRegex(action["command"], r"publish\.py login http://127\.0\.0\.1:\d+$")
-        self.login()
-        del self.server.teams[:]
-        self.assertIn("in no team", self.publish("--server", self.url)["say"])
+    def saved(self, **publish):
+        path = self.repo.path / "docs/.docgen/state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if publish:
+            write_json(path, dict(state, publish=publish))
+        return state.get("publish")
 
-    def test_only_the_team_gets_the_dev_guide(self):
+    def test_the_address_of_an_artifact_site_server_is_not_used(self):
+        self.saved(server="http://127.0.0.1:1", team="t1")
+        self.assertEqual(self.publish()["action"], "ask_server")
+
+    def test_a_token_is_checked_saved_for_this_person_only_and_asked_for_again(self):
+        tokens = Path(self.env["HOME"]) / ".app-docs/library-tokens.json"
+        if os.name == "posix":
+            self.assertEqual(tokens.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.login(" good\n"), "dina")
+        with self.assertRaises(guide_library.NeedsLogin):
+            self.login("bad")
+        self.assertEqual(json.loads(tokens.read_text(encoding="utf-8")), {self.url: "good"}, "a wrong token replaces nothing")
+        for content in ({}, {self.url: "revoked"}):
+            write_json(tokens, content)
+            action = self.publish("--server", self.url)
+            self.assertEqual((action["action"], action["again_with"]), ("login", ["--server", self.url]))
+            self.assertRegex(action["command"], r"publish\.py login http://127\.0\.0\.1:\d+$")
+
+    def test_each_guide_goes_to_its_place(self):
         self.publish("--server", self.url)
-        user, dev = self.site("pay: User Guide"), self.site("pay: Dev Guide")
-        self.assertEqual((user["readers"], dev["readers"]), ("login", "private"))
-        for site in (user, dev):
-            self.assertEqual((site["team"], site["roles"]), ("t1", [{"subject": {"type": "tenant", "id": "t1"}, "roleId": "editor"}]))
+        user, dev = self.item("pay: User Guide"), self.item("pay: Dev Guide")
+        self.assertEqual((user["parent"], dev["parent"]), ("p-user", "p-dev"))
         self.assertNotIn("handler.go", " ".join(content.decode() for content in user["files"].values()))
 
-    def test_access_that_a_person_changed_stays(self):
-        self.publish("--server", self.url)
-        self.site("pay: User Guide")["readers"] = "tenant"
-        self.edit("user", "create", "Body", "Isi body")
-        self.publish("--unmerged", "pay")
-        self.assertEqual(self.site("pay: User Guide")["readers"], "tenant")
+    def test_nothing_is_published_while_a_place_is_not_ready(self):
+        place = self.server.items["p-dev"]
+        for change, why in (({"access": "workspace"}, 'Every member can read "Dev Guides"'), ({"access": "view"}, "Every member can read"),
+                            ({"access": "none", "my_role": "viewer"}, 'can only read "Dev Guides"'), ({"title": "Other"}, 'sees no page with the title "Dev Guides"')):
+            place.update(change)
+            done = self.publish("--server", self.url)
+            self.assertEqual(done["action"], "stop")
+            self.assertIn(why, done["say"])
+        self.assertEqual(self.published(), [])
+        self.assertIsNone(self.saved())
 
-    def test_a_site_that_an_interrupted_run_left_closed_is_opened(self):
+    def test_a_dev_guide_that_everyone_can_read_gets_no_new_text(self):
         self.publish("--server", self.url)
-        self.site("pay: User Guide").update(roles=[], readers="private")
+        self.item("pay: Dev Guide")["access"] = "view"
+        self.edit("dev", "create", "The body", "The new body")
+        done = self.publish("--unmerged", "pay")
+        self.assertIn("every member can read", done["failed"][0]["problems"][0])
+        self.assertNotIn("The new body", self.page("pay: Dev Guide", "create"))
+
+    def test_a_guide_that_a_person_moved_stays_there(self):
+        self.publish("--server", self.url)
+        self.server.items["p-pay"] = {"title": "Payments", "access": "view"}
+        self.item("pay: User Guide")["parent"] = "p-pay"
         self.edit("user", "create", "Body", "Isi body")
         self.publish("--unmerged", "pay")
-        self.assertEqual(self.site("pay: User Guide")["readers"], "login")
+        self.assertEqual((self.item("pay: User Guide")["parent"], self.item("pay: User Guide")["version"], len(self.published())), ("p-pay", 2, 2))
+
+    def test_a_colleague_who_published_at_the_same_time_wins(self):
+        self.publish("--server", self.url)
+        self.server.conflict = True
+        self.edit("user", "create", "Body", "Isi body")
+        self.assertIn("version_conflict", self.publish("--unmerged", "pay")["failed"][0]["problems"][0])
 
     def test_text_that_is_not_merged_waits_for_a_yes_and_carries_a_warning(self):
         self.publish("--server", self.url)
@@ -220,7 +243,7 @@ class OneRepo(PublishCase):
         shutil.rmtree(self.root / ".pay.git")
         done = self.publish("--server", self.url)
         self.assertIn("cannot fetch origin", done["failed"][0]["problems"][0])
-        self.assertEqual(self.server.sites, {})
+        self.assertEqual(self.published(), [])
 
     def test_a_guide_with_a_problem_stays_as_it_was(self):
         self.publish("--server", self.url)
@@ -229,27 +252,27 @@ class OneRepo(PublishCase):
         self.assertEqual(done["failed"], [{"guide": "pay: Dev Guide", "problems": ["create: line 1: BROKEN"]}])
         self.assertNotIn("BROKEN", self.page("pay: Dev Guide", "create"))
 
-    def test_a_site_from_another_repo_with_this_title_is_replaced_only_with_a_yes(self):
+    def test_a_guide_from_another_repo_with_this_title_is_replaced_only_with_a_yes(self):
         self.publish("--server", self.url)
         moved = self.root / ".moved.git"
         (self.root / ".pay.git").rename(moved)
         self.repo.git("remote", "set-url", "origin", str(moved))
         held = self.publish()
         self.assertEqual([(entry["guide"], entry["from"]) for entry in held["title_taken"]], [(name, [str(self.root / ".pay.git")]) for name in ("pay: User Guide", "pay: Dev Guide")])
-        self.assertEqual((held["published"], len(self.server.sites)), ([], 2))
+        self.assertEqual((held["published"], len(self.published())), ([], 2))
         self.assertEqual([entry["new"] for entry in self.publish("--take-over", "pay")["published"]], [False, False])
-        self.assertEqual((self.publish()["unchanged"], len(self.server.sites)), (2, 2))
+        self.assertEqual((self.publish()["unchanged"], len(self.published())), (2, 2))
 
-    def test_a_site_that_something_else_published_is_never_replaced(self):
-        self.server.sites["other"] = {"title": "pay: Dev Guide", "files": {"index.html": b"x"}, "version": "v", "roles": []}
+    def test_an_item_that_something_else_published_is_never_replaced(self):
+        self.server.items["other"] = {"title": "pay: Dev Guide", "parent": "p-dev", "files": {"index.html": b"x"}, "version": 1}
         done = self.publish("--server", self.url, "--take-over", "pay")
         self.assertEqual([entry["guide"] for entry in done["title_taken"]], ["pay: Dev Guide"])
-        self.assertEqual(self.server.sites["other"]["files"], {"index.html": b"x"})
+        self.assertEqual(self.server.items["other"]["files"], {"index.html": b"x"})
 
     def test_a_renamed_repo_folder_is_still_the_same_app(self):
         self.publish("--server", self.url)
         self.repo.path = self.repo.path.rename(self.root / "pay-2")
-        self.assertEqual((self.publish()["unchanged"], len(self.server.sites)), (2, 2))
+        self.assertEqual((self.publish()["unchanged"], len(self.published())), (2, 2))
 
     def test_the_server_can_ask_to_wait(self):
         self.server.refuse_next = True
@@ -283,7 +306,7 @@ class Workspace(PublishCase):
         self.assertIn("dari [pay](%s) dan ledger." % address["pay: User Guide"], self.page("wallet: User Guide", "create"))
         above = self.page("All services: User Guide")
         self.assertRegex(above, r"\| \[wallet\]\(\S+\) \| Menyimpan saldo\. \| \[pay\]\(%s\) \| - \|" % re.escape(address["pay: User Guide"]))
-        self.assertEqual(self.site("All services: Dev Guide")["readers"], "private")
+        self.assertEqual(self.item("All services: Dev Guide")["parent"], "p-dev")
         self.assertEqual(self.publish(where=self.root)["unchanged"], 6)
 
     def test_the_page_above_all_waits_for_every_service_and_loses_none(self):
