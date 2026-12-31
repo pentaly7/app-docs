@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archify  # noqa: E402
 import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
+import erd  # noqa: E402
 import guide_pages  # noqa: E402
 import host  # noqa: E402
 import pipeline  # noqa: E402
@@ -68,9 +69,10 @@ def fetch_main(repo):
     return next((ref for ref in (head, "origin/main", "origin/master") if ref and dt.git(repo, "rev-parse", "-q", "--verify", ref, check=False).strip()), None)
 
 
-def compare_with_main(repo, main, app_id):
+def compare_with_main(repo, main, app_id, root="."):
     """"merged", "behind" (main has newer text of this app) or "unmerged"."""
-    paths = ["docs/%s/pages" % app_id, "docs/.docgen/apps/%s.json" % app_id, "docs/.docgen/facts/%s.json" % app_id]
+    paths = ["docs/%s/pages" % app_id, "docs/.docgen/apps/%s.json" % app_id, "docs/.docgen/facts/%s.json" % app_id,
+             erd.export_path(".", app_id).as_posix(), *erd.definitions(repo, app_id, root).files]
     if main is None:
         return "unmerged"
     if dt.git(repo, "rev-list", "-n", "1", "HEAD..%s" % main, "--", *paths, check=False).strip():
@@ -98,7 +100,7 @@ def read_apps(repos, allowed, report):
             if app.get("stage") != "done" or not dt.has_pages(app_state):
                 report["skipped"].append({"repo": repo.name, "app": app_id, "reason": "its docs aren't finished" if app.get("stage") != "done" else "its guides are Markdown files: /app-docs:generate converts them"})
                 continue
-            compared = compare_with_main(repo, main, app_id)
+            compared = compare_with_main(repo, main, app_id, app_state.get("root", "."))
             branch = dt.git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
             if compared == "behind":
                 report["behind"].append({"repo": repo.name, "app": app_id, "main": main})

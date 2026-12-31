@@ -166,9 +166,10 @@ function withPatches(html) {
   }, html);
 }
 
-// The names of the frames are almost white in archify's page style.
+// The names of the frames and the key marks of an ERD are almost white in archify's page style.
 const PAGE_STYLE = '<style>[data-graph-role="structural-frame-label"] text{fill:currentColor!important;font-weight:600}'
-  + '.c-region{stroke:color-mix(in srgb,currentColor 45%,transparent)!important}</style>';
+  + '.c-region{stroke:color-mix(in srgb,currentColor 45%,transparent)!important}'
+  + '.er-key-badge{fill:color-mix(in srgb,currentColor 12%,transparent)!important}.er-key-badge+text{fill:currentColor!important}</style>';
 const BELOW_TITLE = '</header><main id="board">';
 
 function withLines(html) {
@@ -181,20 +182,28 @@ function withLines(html) {
   return html.replace(BELOW_TITLE, () => `</header>${PAGE_STYLE}${lines}<main id="board">`);
 }
 
-// The automatic layout can fail for one order of the boxes and work for another. Better without frames than no page.
-const ARRANGEMENTS = [
-  spec => spec,
-  spec => ({ ...spec, components: [...spec.components].reverse() }),
-  ({ boundaries, ...spec }) => spec,
-];
+// The automatic layout can fail for one order of the boxes and work for another. Better without frames than no page, and better
+// without lines: the page of an ERD lists its relations below the drawing too.
+const ARRANGEMENTS = {
+  architecture: [
+    spec => spec,
+    spec => ({ ...spec, components: [...spec.components].reverse() }),
+    ({ boundaries, ...spec }) => spec,
+  ],
+  erd: [
+    spec => spec,
+    spec => ({ ...spec, entities: [...spec.entities].reverse() }),
+    ({ relationships, ...spec }) => spec,
+  ],
+};
 const LAYOUT_FAILED = /^explainer\/diagram-(render|check)$/;
 
 async function prepare(document) {
-  const diagrams = document.panels.flatMap(panel => panel.blocks).filter(block => block.spec?.diagram_type === 'architecture');
+  const diagrams = document.panels.flatMap(panel => panel.blocks).filter(block => block.spec?.diagram_type in ARRANGEMENTS);
   const specs = diagrams.map(diagram => diagram.spec);
   let first;
-  for (const arrange of diagrams.length ? ARRANGEMENTS : ARRANGEMENTS.slice(0, 1)) {
-    diagrams.forEach((diagram, index) => { diagram.spec = arrange(specs[index]); });
+  for (let attempt = 0; attempt < (diagrams.length ? 3 : 1); attempt++) {
+    diagrams.forEach((diagram, index) => { diagram.spec = ARRANGEMENTS[specs[index].diagram_type][attempt](specs[index]); });
     try {
       return await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
     } catch (error) {

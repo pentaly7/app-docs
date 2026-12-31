@@ -14,7 +14,7 @@ How to write the draft of a guide page. A script builds the HTML page from it, w
 | A flow with the level `full` (§3) or `short` (§6) | the flow id, the same name in both guides |
 | A part of a very large flow (§4) | `<flow-id>-<part>` |
 
-**Pages without a draft.** `all-responses` holds the table of response codes when there are more than 10: the start page then links to it. The data pages of the User Guide have no draft either. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`.
+**Pages without a draft.** `all-responses` holds the table of response codes when there are more than 10: the start page then links to it. The data pages of the User Guide have no draft either. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`. The ERD of the Dev Guide is made in the same way: `erd` holds every table with all its columns, or, with more than 12 tables, the groups of tables, and then each group has its page `erd-<group>`.
 
 Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, to a section of the same page with `[text](block:<section>)`, and to the guide of another app with `[text](app:<app-id>)`.
 
@@ -32,7 +32,6 @@ Copy the forms from the examples: `page-examples/user/inquiry.archify.md` and `p
 | `@groups diagram=…` | Only for an architecture: a frame around the boxes that run in the same place: its name, then the ids of its boxes with a comma between them |
 | `@steps id=…` | One row per step: `id`, `title`, `text`, the diagram's id, the box it explains |
 | `@details diagram=…` | One row per box that has no step: the box, `text` |
-| `@erd id=… title="…"` | `entity <id>`, fields `<entity>.<COLUMN>`, type, `pk` or `fk`, and relations `a > b`, `many:one`, label. See `dev/index` |
 | `@from-facts <table>` | A table from the facts file (§7) |
 | `@callout`, tables, lists, `- [ ]` lists, code blocks | As in the examples. No `###` headings, no `>` quotes, no nested lists |
 
@@ -95,7 +94,7 @@ The page begins with the config, the flows, the data that people change by hand 
 | Answer | both | What the app does, for whom, and links to the main sections |
 | `architecture` | both | The app and what it talks to, with one step or `@details` row per box. Dev Guide: its main parts too. At most 10 boxes: more don't fit the page |
 | `dataflow` | both | Where data comes from and where it goes. The table `storage` below it holds the detail |
-| `erd` | Dev | The tables with their keys and relations. From the DDL, else from the queries, with an `Unverified` mark |
+| `erd` | Dev | `@from-facts erd`, nothing else. A script draws the ERD from the table definitions, on pages of its own |
 | `run` / `setup` | User / Dev | Exact commands to start, stop, build and test; what happens at startup; what makes the start fail; what the repo shows about deployment |
 | `health` | User | Where the logs are, how to find one transaction, how to check that the app is healthy |
 | `states` | both | Only with `FSM: on` and a state machine in the app state. One table per state machine (state-machines.md §6) |
@@ -122,6 +121,7 @@ The rules of §4 hold: every branch has its box. A flow with one step and no err
 | `response-codes`: every error of every flow, with a link to its page. With more than 10 rows, the table is on the page `all-responses`, and the build puts a link and the codes here | both | start page |
 | `flow-index`, `storage`, `config`, `glossary` | both | start page |
 | `log-index`, `common-errors`, `config-effects`, `metrics`, `alerts`, `owners`, `data-tables` | User | start page |
+| `erd`: a link to the ERD and to every table in it | Dev | start page |
 | `notes:gotchas`, `notes:tech-debt` | Dev | start page |
 | `notes:unverified`, `notes:contradictions`, `notes:security`: the marks of all pages | Dev | start page |
 | `if-failed:<flow-id>` | User | the page of a short flow |

@@ -377,6 +377,56 @@ class WithTheDev(ShopRepo):
         self.assertFalse((self.root / "docs/.docgen/.work/pages/shop/user/data.html").exists())
 
 
+class TableDefinitions(ShopRepo):
+    """The dev gives the structure of the tables that the repo doesn't define."""
+
+    class Agents(FakeAgents):
+        def app_documenter(self, repo, app, prompt):
+            super().app_documenter(repo, app, prompt)
+            write_json(repo / "docs/.docgen/facts/shop.json", {"erd": {"tables": [{"name": "PAYMENT"}]}, "storage": [{"name": "Handler", "kind": "database"}]})
+
+    def answer(self, reply, agents=None):
+        self.asked = []
+        action = drive(self.root, pipe(self.root, "start"), agents or self.Agents(), asked=self.asked,
+                       answers=[("ddl:", reply), ("tables:", "none"), ("restart:", "now"), ("restart", "now"), ("dirty", "continue"), ("review:", "approve")])
+        self.assertEqual(action["action"], "done", action)
+        self.state = json.loads((self.root / "docs/.docgen/state.json").read_text(encoding="utf-8"))["apps"]["shop"]
+        return action["say"]
+
+    def erd(self):
+        import erd
+        facts = json.loads((self.root / "docs/.docgen/facts/shop.json").read_text(encoding="utf-8"))
+        return "\n".join(erd.Erd(facts, erd.definitions(self.root, "shop")).pages["erd"])
+
+    def test_an_export_is_saved_and_the_erd_has_its_columns(self):
+        export = self.tmp / "export.sql"
+        export.write_text("CREATE TABLE PAYMENT (ID INT, NOTE TEXT);\nALTER TABLE PAYMENT FLY AWAY;\n", encoding="utf-8")
+        said = self.answer(str(export))
+        self.assertEqual("given", self.state["ddl"])
+        self.assertEqual(export.read_text(encoding="utf-8"), (self.root / "docs/.docgen/ddl/shop.sql").read_text(encoding="utf-8"))
+        self.assertIn('"NOTE"', self.erd())
+        self.assertIn("doesn't define these tables, so the ERD marks them (partial): Handler", said)
+        self.assertIn("can't be read, so the ERD can miss something: ALTER TABLE PAYMENT FLY AWAY", said)
+
+    def test_an_export_with_data_is_refused_and_asked_for_again(self):
+        (self.root / "dump.txt").write_text("CREATE TABLE PAYMENT (ID INT);\nINSERT INTO PAYMENT VALUES (1);\n", encoding="utf-8")
+        self.assertIn("rows of data (INSERT)", self.answer("dump.txt"))
+        self.assertNotIn("ddl", self.state)
+        self.assertFalse((self.root / "docs/.docgen/ddl").exists())
+
+    def test_never_is_remembered(self):
+        self.answer("never")
+        self.assertEqual("never", self.state["ddl"])
+        self.assertIn("PAYMENT (partial)", self.erd())
+        self.assertEqual(1, len([q for q in self.asked if q.startswith("ddl:")]))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "docs")
+        (self.root / "handler.go").write_text(HANDLER + "\nfunc Extra() {}\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "code")
+        self.answer("never")
+        self.assertEqual([], [q for q in self.asked if q.startswith("ddl:")])
+
+
 class Workspace(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="docgen-pipe-ws-"))

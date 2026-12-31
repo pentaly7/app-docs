@@ -142,7 +142,7 @@ def _text_problems(repo, page, lines, guide, secrets):
                 elif not 1 <= first <= last <= count:
                     found.append("%s: the file has %d lines" % (match.group(0), count))
         problems += ["%s: %s" % (where, problem) for problem in found]
-    if guide == "dev" and not cited and page not in (page_files.START_PAGE, page_files.SHARED_PAGE, page_facts.RESPONSES_PAGE):
+    if guide == "dev" and not cited and page not in (page_files.START_PAGE, page_files.SHARED_PAGE) and not all(line.from_facts for line in lines):
         problems.append("the page cites no code: add `path:line` to the steps")
     return problems
 

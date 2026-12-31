@@ -32,6 +32,7 @@ import code_index  # noqa: E402
 import convert  # noqa: E402
 import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
+import erd  # noqa: E402
 import flow_levels  # noqa: E402
 import host  # noqa: E402
 import page_files  # noqa: E402
@@ -630,7 +631,7 @@ def app_prompt(repo, app_id, job, run):
     earlier = restart.earlier_flows(repo, app_id)
     if earlier:
         lines.append("Earlier flow ids (docs written before; give a flow with the same label the same id, everything else is new): %s" % json.dumps(earlier, ensure_ascii=False))
-    lines.append(index_line(repo, app_id, app.get("root")))
+    lines += [index_line(repo, app_id, app.get("root")), definitions_line(repo, app_id, app.get("root"))]
     if job.get("reinventoried"):
         lines.append("Dev answers: the dev just answered your questions. Apply them: re-detect the flows if an answer "
                      "changes the inventory, and correct what they correct. Leave everything else as it is.")
@@ -662,6 +663,16 @@ def index_line(repo, app_id, root):
     path.parent.mkdir(parents=True, exist_ok=True)
     host.write_text(path, text)
     return "Code index: %s" % rel(repo, path)
+
+
+def definitions_line(repo, app_id, root):
+    """Write the tables that SQL files define for an app's agents. Returns the prompt line that points at them."""
+    found = erd.definitions(repo, app_id, root or ".")
+    if not found.schema.tables:
+        return "Table definitions: none"
+    path = in_work(repo, "index", "%s-tables.md" % app_id)
+    host.write_text(path, erd.overview(found))
+    return "Table definitions: %s (from %s)" % (rel(repo, path), ", ".join(found.files[:20]))
 
 
 def answers_line(repo, app_id):
@@ -715,7 +726,7 @@ def data_prompt(repo, app_id, run, mode, tables=None, given=None, missing=None):
     existing = dt.load_json(app_file(repo, app_id)).get("sections", {}).get("op:%s" % dt.DATA_SECTION)
     lines = [header(repo, run), "Mode: %s" % mode,
              "App: id=%s root=%s kind=%s" % (app_id, app.get("root"), app.get("kind") or "guess"),
-             "App state: %s" % rel(repo, app_file(repo, app_id)), answers_line(repo, app_id),
+             "App state: %s" % rel(repo, app_file(repo, app_id)), answers_line(repo, app_id), definitions_line(repo, app_id, app.get("root")),
              "Reading list (under the Shared folder's references/; nothing else from there): %s" % (
                  "conventions.md §7, §13; facts-schema.md (data)" if mode == "tables" else
                  "conventions.md §7, §13; facts-schema.md (Rules, data); voice-operator-docs.md"),
@@ -1415,6 +1426,43 @@ def _modules(flows):
     return ", ".join("%s (%d)" % kv for kv in sorted(counts.items(), key=lambda kv: -kv[1])[:12])
 
 
+def complete_erd(run, repo, app_id, root):
+    """Add the tables that the app agent left out of the facts. Returns the names of the app's tables that no SQL file defines."""
+    facts, found = docs_render.load_facts(repo, app_id), erd.definitions(repo, app_id, root)
+    index = dt._code_index(repo)
+    erd.add_used_tables(facts, found, index.tables(root) if index else [], dt._sql_corpus(repo, root))
+    dt.save_json(docs_render.facts_path(repo, app_id), facts)
+    for text in found.schema.unread[:10]:
+        add_problem(run, repo, app_id, "this SQL about a table can't be read, so the ERD can miss something: %s" % text)
+    return erd.undefined(facts, found)
+
+
+def definition_asks(app_id, base, names):
+    return [{"id": "ddl:" + base, "header": "Tables", "unattended": "later",
+             "question": "%d tables of %s have no definition in the repo: %s. The ERD can then show only the columns that the code uses. Type the path of an export "
+                         "with the structure of the tables (CREATE TABLE, no data). It is saved as %s: commit it."
+                         % (len(names), app_id, ", ".join("`%s`" % name for name in names[:15]) + (" …" if len(names) > 15 else ""), erd.export_path(".", app_id).as_posix()),
+             "options": [{"value": "export", "label": "Give an export", "description": "Type the path of the .sql file", "text": True},
+                         {"value": "never", "label": "Continue without it", "description": "The ERD marks these tables (partial). You aren't asked again"},
+                         {"value": "later", "label": "Ask me next time"}]}]
+
+
+def keep_definitions(run, repo, app_id, base, app):
+    """Act on the answer to definition_asks. `ddl` in the app's state says that the dev isn't asked again."""
+    reply = run["answers"].get("ddl:" + base, "later")
+    if app.get("ddl") or reply == "later":
+        return
+    problem = erd.save_export(repo, app_id, reply) if reply != "never" else None
+    if problem:
+        add_problem(run, repo, app_id, "the table definitions weren't saved, and the next run asks again: %s" % problem)
+        return
+    app["ddl"] = "never" if reply == "never" else "given"
+    missing = complete_erd(run, repo, app_id, app.get("root", ".")) if reply != "never" else []
+    if missing:
+        add_problem(run, repo, app_id, "the export doesn't define these tables, so the ERD marks them (partial): %s. Add them to %s"
+                    % (", ".join(missing), rel(repo, erd.export_path(repo, app_id))))
+
+
 def step_pick(run, repo, app_id, job):
     """The dev's part before any flow is written: the app agent's questions (a real answer sends the app agent
     back once to apply it), which flows are full when there are more than PICK_LIMIT (asked on fresh and
@@ -1431,6 +1479,9 @@ def step_pick(run, repo, app_id, job):
     saved = app.get("flow_pick")
     new = [f for f in active if saved and "known" in saved and f["id"] not in saved["known"]]
     by_rule = flow_levels.suggest_full(flows, keep_levels=job["name"] == "update")
+    missing = complete_erd(run, repo, app_id, app.get("root", "."))
+    if missing and not app.get("ddl"):
+        asks += definition_asks(app_id, base, missing)
     if len(active) > PICK_LIMIT and saved and new:
         asks.append({"id": "new:" + base, "header": "New flows", "unattended": "rule",
                      "question": "%s has %d new flows since your saved choice: %s. Which get a full page? Type patterns to pick some (e.g. `0200/*`, `payment/*`)."
@@ -1466,6 +1517,7 @@ def step_pick(run, repo, app_id, job):
         job["reinventoried"] = True
         set_app(repo, app_id, job=job, step="app")
         return "again"
+    keep_definitions(run, repo, app_id, base, app)
 
     answer = run["answers"].get("pick:" + base)
     if answer is not None:

@@ -11,7 +11,7 @@ Your prompt gives you the mode, the repo root, the app, the `Shared folder`, git
 
 ## Mode: tables
 
-Find every table the app reads or writes, and every stored procedure it calls. Start from the DDL if the repo has it (`*.sql`, migration folders, `schema.sql`), then the code: SQL strings, sqlc query files, ORM entities and mappers (JPA `@Table`, MyBatis XML, GORM models), repository classes. The code index in your prompt already lists the tables in the SQL text of Go and Java code, with where each is read and written: start from it, then grep for what it can't see (ORM entities, mapper XML, `.sql` files). Don't open every file.
+Find every table the app reads or writes, and every stored procedure it calls. Start from the DDL if the repo has it (your prompt's "Table definitions" names the files), then the code: SQL strings, sqlc query files, ORM entities and mappers (JPA `@Table`, MyBatis XML, GORM models), repository classes. The code index in your prompt already lists the tables in the SQL text of Go and Java code, with where each is read and written: start from it, then grep for what it can't see (ORM entities, mapper XML, `.sql` files). Don't open every file.
 
 For each table decide `role`:
 - `master`: reference data people maintain (products, packages, billers, BIN ranges, fees, routing).

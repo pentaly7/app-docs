@@ -79,6 +79,26 @@ Every table and list from facts in both guides comes from one JSON file per app,
 - Entries that flow agents add to the shared lists (`logs`, `glossary`, `metrics`, `config`, `storage`) carry `_by`: the flows that mention them. The assembler drops an entry when no flow claims it anymore, so a log message removed from the code leaves the log index. Don't write `_by` or `_app` yourself.
 - The Dev Guide's lists of `Unverified`, `Contradiction` and `Security finding` marks are collected from its pages, so they aren't in the facts.
 
+## `erd` (the tables of the app)
+
+A script draws the ERD of the Dev Guide from the SQL files of the repo. It takes the columns, types, keys and foreign keys from there. Your prompt's "Table definitions" lists what they define. Write only what those files can't tell:
+
+```json
+"erd": {
+  "tables": [
+    {"name": "TXN_LOG", "group": "Transaction"},
+    {"name": "PARTNER_RC_MAP", "group": "Master",
+     "columns": [{"name": "PARTNER_STATUS", "type": "VARCHAR2(20)", "key": "pk"}, {"name": "RESP_CODE"}]}
+  ],
+  "joins": [{"from": "TXN_LOG.PARTNER_STATUS", "to": "PARTNER_RC_MAP.PARTNER_STATUS"}]
+}
+```
+
+- `tables`: every table that the app reads or writes. Tables that a foreign key points to are added by the script.
+- `group`: what the table is for, in one or two English words: `Transaction`, `Master`, `Config`, `Audit`. Use at most 8 groups, and put tables that point to each other in the same group.
+- `columns`: only for a table that isn't in "Table definitions". Every column that the code names, with the `type` when the code shows it, and `"key": "pk"` on the columns that identify one row **[checked: the names are in the code]**. Never write `columns` for a defined table: the script doesn't read them.
+- `joins`: a column that holds the key of another table, seen in a join or in the code, when no foreign key says so **[checked: both columns exist]**.
+
 ## `data` (the data guide, conventions §13)
 
 Written only by the data agent, through `docs_tool.py data-assemble` (which masks card numbers first). Indonesian text only: these pages are in the User Guide only.

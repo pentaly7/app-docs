@@ -492,5 +492,55 @@
    "@oncall-billing"
   ],
   "source": "CODEOWNERS"
+ },
+ "erd": {
+  "tables": [
+   {
+    "name": "PARTNER_RC_MAP",
+    "group": "Master",
+    "columns": [
+     {
+      "name": "PARTNER_STATUS",
+      "type": "VARCHAR2(20)",
+      "key": "pk"
+     },
+     {
+      "name": "RESP_CODE",
+      "type": "CHAR(2)"
+     }
+    ]
+   },
+   {
+    "name": "TXN_LOG",
+    "group": "Transaction",
+    "columns": [
+     {
+      "name": "TRANSID",
+      "type": "VARCHAR2(30)",
+      "key": "pk"
+     },
+     {
+      "name": "RESP_CODE",
+      "type": "CHAR(2)"
+     }
+    ]
+   },
+   {
+    "name": "LEDGER_TRANS",
+    "group": "Transaction",
+    "columns": [
+     {
+      "name": "TRANSID",
+      "type": "VARCHAR2(30)"
+     }
+    ]
+   }
+  ],
+  "joins": [
+   {
+    "from": "LEDGER_TRANS.TRANSID",
+    "to": "TXN_LOG.TRANSID"
+   }
+  ]
  }
 }

@@ -43,6 +43,7 @@ docs/
 │   ├── apps/<app-id>.json    # flows and sections of an app       — committed
 │   ├── facts/<app-id>.json   # every table and list, as data      — committed (facts-schema.md)
 │   ├── answers/<app-id>.json # the dev's answers                  — committed
+│   ├── ddl/<app-id>.sql      # tables that the repo doesn't define — committed (the dev's export)
 │   ├── .gitignore            # contains: .work/
 │   └── .work/                # briefs, fragments, reviews, the built HTML pages — not committed
 └── <app-id>/
@@ -170,7 +171,7 @@ When a flow calls another app, write it as `[wallet](app:wallet)`, with the app 
 Operators sometimes add or change **master and config data** by hand in the database: products, packages, routing, fees, BINs. The User Guide's data pages tell them how, one page per table. The data agent writes them as facts (`facts-schema.md`, `data`); a script makes the pages. Nothing else in the guides writes SQL.
 
 - **Which tables:** master and config tables only: the app reads them and doesn't write them (people or another app do), or they hold settings. Never transaction, log or queue tables. The agent proposes the list; the dev confirms it before anything is written.
-- **Schema:** from the repo's DDL (`*.sql`, migrations) when it exists, else from the code (SQL strings, ORM mappings, sqlc queries). A type the code doesn't make clear is written with `type_assumed: true`; the guide shows it as "(asumsi)". The same for how a new row gets its key (`new_id`: sequence, identity, `MAX+1`, a business code).
+- **Schema:** from the repo's DDL (`*.sql`, migrations, or the export of a developer in `docs/.docgen/ddl/`) when it exists, else from the code (SQL strings, ORM mappings, sqlc queries). A type the code doesn't make clear is written with `type_assumed: true`; the guide shows it as "(asumsi)". The same for how a new row gets its key (`new_id`: sequence, identity, `MAX+1`, a business code).
 - **Every table gets four changes:** add, modify, delete, and deactivate (or `no_deactivate` with the reason, when there's no status column). Each has a check before, the change, a verify after and a rollback. A change to an existing row targets it by its key, so it hits one row **[checked]**. Write bare statements: the renderer adds the transaction for the database (`dialect`) **[checked]**.
 - **Delete and deactivate:** show both. When other tables point at the row (`referenced_by`), the delete check counts them, and the guide says to prefer deactivating.
 - **After a change:** say what makes the app see it: a restart, a reload endpoint or command, a cache TTL (`refresh`). Look for the reload mechanism in the code before you write "restart".

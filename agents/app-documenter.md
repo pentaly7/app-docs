@@ -50,11 +50,11 @@ Without an index ("none"), or for other languages:
 ### 3. Write
 
 - **The start page of both guides:** `docs/<id>/pages/user/index.archify.md` and `docs/<id>/pages/dev/index.archify.md`, as page-guide.md §5 and the examples show. No other page: the flow agents write the flows, and a script makes the data pages.
-- **The facts file** `docs/.docgen/facts/<id>.json` (facts-schema.md): config, `config_loaded_at`, every flow's `purpose` and `check`, storage, app-level logs (startup, cron), metrics, alerts, common errors, glossary, gotchas, tech debt. The page shows them with `@from-facts`: never type such a table into a page. Flow agents add their own logs, glossary terms and flow details later.
+- **The facts file** `docs/.docgen/facts/<id>.json` (facts-schema.md): config, `config_loaded_at`, every flow's `purpose` and `check`, storage, `erd`, app-level logs (startup, cron), metrics, alerts, common errors, glossary, gotchas, tech debt. The page shows them with `@from-facts`: never type such a table into a page. Flow agents add their own logs, glossary terms and flow details later.
 - References to code are plain `path:line` (conventions §5); a script makes the links. Check line numbers against the file, and that the function you name is inside the cited lines.
 - Unclear behavior (dead branches, flags with unknown purpose, dynamic dispatch): state what is known and add an `Unverified` mark in the Dev Guide, with the author from `TOOL author --repo <repo> <file> <start> <end>`. Leave it out of the User Guide.
 - Secrets: keys and placeholders only. Hardcoded secrets become security findings, value redacted (conventions §7).
-- **Diagrams:** `architecture` and `dataflow` in both guides, `erd` in the Dev Guide. What happens at startup, in code order, with what makes the start fail, is text or steps in `run` / `setup`.
+- **Diagrams:** `architecture` and `dataflow` in both guides. A script draws the ERD: give every table and its group in `erd` of the facts file (facts-schema.md). What happens at startup, in code order, with what makes the start fail, is text or steps in `run` / `setup`.
 - `FSM: on`: detect state machines (state-machines.md §2), apply its threshold, and write the section `states` on both pages. Nothing passes → `state_machines: []`, no section.
 - User Guide in semiformal Indonesian (page-guide §8). The humanizer polishes it later; it should already read naturally.
 - Concise: if a sentence can go without the reader losing a fact, remove it.
@@ -62,7 +62,7 @@ Without an index ("none"), or for other languages:
 
 ### 4. App state
 
-`docs/.docgen/apps/<id>.json` holds only what needs your judgement (state-schema.md); a script fills in the rest: every flow (verbatim `label`, `entry`, `effects`, `same_as` where it applies, `group`, `subflows_owned` / `subflows_used`; never `level`), `state_machines`, and `"dev:index": {"files": [...]}` (and the same for `op:index`), and `"dev:app-flow": {"files": [...]}` for the list of flows: the files whose change could make it wrong, generous. For `app-flow`: where entry points are registered. Files that the page cites are added by the script, and so are commit, date and author.
+`docs/.docgen/apps/<id>.json` holds only what needs your judgement (state-schema.md); a script fills in the rest: every flow (verbatim `label`, `entry`, `effects`, `same_as` where it applies, `group`, `subflows_owned` / `subflows_used`; never `level`), `state_machines`, and `"dev:index": {"files": [...]}` (and the same for `op:index`), and `"dev:app-flow": {"files": [...]}` for the list of flows: the files whose change could make it wrong, generous. For `app-flow`: where entry points are registered. Leave out `.sql` files that define tables: the ERD always shows them as they are now. Files that the page cites are added by the script, and so are commit, date and author.
 
 ### 5. Self-check
 

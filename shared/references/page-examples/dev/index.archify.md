@@ -87,19 +87,7 @@ The billing gateway receives bill requests from a caller, asks the partner, and 
 
 ## Which tables exist? {#erd}
 
-@erd id=tables title="Tables of the billing gateway"
-| entity rcmap | PARTNER_RC_MAP |
-| entity txn | TXN_LOG |
-| entity ledger | LEDGER_TRANS |
-| rcmap.PARTNER_STATUS | VARCHAR2(20) | pk |
-| rcmap.RESP_CODE | CHAR(2) | |
-| txn.TRANSID | VARCHAR2(30) | pk |
-| txn.RESP_CODE | CHAR(2) | |
-| ledger.TRANSID | VARCHAR2(30) | fk | txn.TRANSID |
-| ledger > txn | many:one | same transaction |
-
-@callout id=erd-types level=warning title="Unverified"
-| The types come from the queries: the repo has no DDL. |
+@from-facts erd
 
 ## How do you run it? {#setup}
 

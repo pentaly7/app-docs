@@ -228,6 +228,12 @@ class OneRepo(PublishCase):
         self.assertEqual(self.publish()["unmerged"], [], "the same text is on main now")
         self.assertNotIn("belum masuk", self.page("pay: User Guide", "create"))
 
+    def test_a_changed_table_definition_is_unmerged_text_too(self):
+        self.publish("--server", self.url)
+        self.repo.git("checkout", "-q", "-b", "fitur")
+        self.repo.write("db/schema.sql", "CREATE TABLE A (ID INT);")
+        self.assertEqual("pay", self.publish()["unmerged"][0]["app"])
+
     def test_an_old_checkout_replaces_nothing(self):
         self.publish("--server", self.url)
         old = self.repo.git("rev-parse", "HEAD")

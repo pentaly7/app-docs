@@ -107,7 +107,7 @@ class Tables(Facts):
 class DataPages(Facts):
     def test_only_the_user_guide_has_data_pages(self):
         self.assertEqual(["data", "data-partner-rc-map"], page_facts.GuideFacts(self.folder, "gateway", "user", {}).pages)
-        self.assertEqual([], page_facts.GuideFacts(self.folder, "gateway", "dev", {}).pages)
+        self.assertEqual(["erd"], page_facts.GuideFacts(self.folder, "gateway", "dev", {}).pages)
 
     def test_no_change_commits_before_a_person_checked_it(self):
         for dialect in ("oracle", "postgres"):

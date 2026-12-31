@@ -821,13 +821,36 @@ def _sql_code(sql):
     return re.sub(r"<[^>\n]*>", "0", sql)
 
 
+def ddl_exports(repo):
+    """The folder with the table definitions that developers gave, one file per app (erd.py)."""
+    return Path(repo) / DOCS_DIR / ".docgen" / "ddl"
+
+
 def _sql_corpus(repo, app_root):
-    """The app's code plus every .sql file of the repo (DDL often lives outside the app folder), lower-cased."""
-    chunks = [_code_corpus(Path(repo) / app_root)]
+    """The app's code plus every .sql file of the repo (DDL often lives outside the app folder) and the exports of
+    developers, lower-cased."""
+    chunks = [_code_corpus(Path(repo) / app_root)] + [_read(path, 20_000_000) for path in sorted(ddl_exports(repo).glob("*.sql"))]
     for path in Path(repo).rglob("*.sql"):
         if not any(part in CODE_SKIP_DIRS or part in PRUNE_DIRS for part in path.relative_to(repo).parts):
             chunks.append(_read(path, 2_000_000))
     return "\n".join(chunks).lower()
+
+
+def is_in_code(name, corpus):
+    """Does this table or column occur in `corpus`, a lower-cased text?"""
+    return re.search(r"(?<![\w$#])%s(?![\w$#])" % re.escape(name.split(".")[-1].lower()), corpus) is not None
+
+
+def erd_problems(repo, app_state, facts):
+    """(rule, message) for names in the facts of the ERD that an agent made up."""
+    import erd
+    found, corpus = erd.definitions(repo, app_state["app_id"], app_state.get("root", ".")), _sql_corpus(repo, app_state.get("root", "."))
+    problems = [("erd-join", problem) for problem in erd.Erd(facts, found).problems()]
+    undefined = erd.undefined(facts, found)
+    for table in facts.get("erd", {}).get("tables", []):
+        names = [table["name"]] + ["%s.%s" % (table["name"], c.get("name", "")) for c in table.get("columns", [])]
+        problems += [("erd-unknown", "`%s` isn't in the code or any .sql file" % name) for name in names if table["name"] in undefined and not is_in_code(name, corpus)]
+    return problems
 
 
 def data_problems(repo, app_state, facts):
@@ -842,7 +865,7 @@ def data_problems(repo, app_state, facts):
     corpus = _sql_corpus(repo, app_state.get("root", "."))
 
     def known(name):
-        return re.search(r"(?<![\w$#])%s(?![\w$#])" % re.escape(name.split(".")[-1].lower()), corpus) is not None
+        return is_in_code(name, corpus)
 
     declared_tables = {t.get("name", "").split(".")[-1].lower() for t in tables}
     declared_columns = {c.get("name", "").lower() for t in tables for c in t.get("columns", [])}
@@ -934,7 +957,7 @@ def _facts_problems(repo, app_state, facts_file):
     for i, line in enumerate(_read(facts_file, 20_000_000).splitlines(), start=1):
         problems += [("pan-unmasked", "line %d: card number %s… not masked (first 6 and last 4 only)" % (i, pan[:6])) for pan in find_pans(line)]
     facts = load_json(facts_file)
-    problems += data_problems(repo, app_state, facts)
+    problems += erd_problems(repo, app_state, facts) + data_problems(repo, app_state, facts)
     if facts.get("logs"):               # an operator greps for them
         corpus = _code_corpus(repo / app_state.get("root", "."))
         for log in facts["logs"]:

@@ -2,15 +2,16 @@
 
     @from-facts config
 
-The tables are those of docs_render.py, plus three that need the pages: `response-codes` (every error of every flow, with a
-link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages and the page with a long list
-of responses have no draft: they are made here. Which table goes where: references/page-guide.md. Used by guide_pages.py.
+The tables are those of docs_render.py, plus four that need the pages: `erd`, `response-codes` (every error of every flow, with a
+link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages, the ERD and the page with a long
+list of responses have no draft: they are made here. Which table goes where: references/page-guide.md. Used by guide_pages.py.
 """
 import re
 from typing import NamedTuple, Optional
 
 import docs_render as dr
 import docs_tool as dt
+import erd
 import flow_levels
 import page_files
 import review_rules
@@ -27,7 +28,7 @@ KIND = {"user": "op", "dev": "dev"}
 APP_LINK_RE = re.compile(r"\[([^\]]+)\]\(app:([\w.-]+)\)")
 WRITTEN_FROM = {"user": "Halaman ini ditulis dari kode aplikasi di commit %s (%s).", "dev": "Written from the code at commit %s (%s)."}
 # Every one of these is on some page of the guide, so no fact gets lost.
-SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes"]}
+SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes", "erd"]}
 
 
 class Line(NamedTuple):
@@ -49,13 +50,18 @@ class GuideFacts:
         self.ctx = _Context(repo, self.app_state, KIND[guide], self._place)
         self._made = {_data_page(table): table for table in self._data_tables()}
         self._responses, self._responses_page = response_lists(guide, self._response_rows(), "Flow")
-        self.pages = sorted({*drafts, *self._made, *([DATA_PAGE] if self._made else []), *([RESPONSES_PAGE] if self._responses_page else [])})
+        self._erd = erd.Erd(self.facts, erd.definitions(repo, app_id, self.app_state.get("root", "."))) if guide == "dev" else None
+        self._erd_pages = self._erd.pages if self._erd else {}
+        self.pages = sorted({*drafts, *self._made, *self._erd_pages, *([DATA_PAGE] if self._made else []), *([RESPONSES_PAGE] if self._responses_page else [])})
 
     def lines(self, page):
         """The full draft of a page, tables included: ([Line], [problems])."""
         if page == RESPONSES_PAGE and self._responses_page:
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
             return [Line(text, "facts flow_details", True, None) for text in self._responses_page], problems
+        if page in self._erd_pages:
+            problems = ["this page is made from the table definitions: delete its draft"] if page in self.drafts else []
+            return [Line(as_page_line(text) if not text.startswith("@") else text, "facts erd", True, None) for text in self._erd_pages[page]], problems
         if page == DATA_PAGE and self._made or page in self._made:
             texts = self._data_table_page(self._made[page]) if page in self._made else DATA_START + self._table("data-tables") + DATA_ORDER
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
@@ -79,6 +85,8 @@ class GuideFacts:
                 except KeyError:
                     problems.append("%s: there is no table %s (page-guide.md §7)" % (where, marker.group(1)))
                 continue
+            if text.startswith("@erd ") and not in_code:
+                problems.append("%s: a script draws the ERD, with all columns. Write `@from-facts erd` instead" % where)
             if by_hand and not in_code:         # the person doesn't know archify's rules
                 text = as_page_line(text)
             text = APP_LINK_RE.sub(lambda link: "[%s](%s)" % (link.group(1), self._addresses[link.group(2)]) if link.group(2) in self._addresses else link.group(1), text)
@@ -155,6 +163,8 @@ class GuideFacts:
         if block == "data-tables":
             rows = [["[%s](%s.html)" % (table["name"], _data_page(table)), t(table.get("purpose")), t(table.get("refresh"))] for table in self._data_tables()]
             return dr.table_lines(["Tabel", "Isi", "Setelah diubah"], rows, "Tidak ada tabel master atau config yang perlu diubah manual.")
+        if block == "erd" and self._erd:
+            return self._erd.on_start_page()
         if block in MARKS:
             return self._marks(MARKS[block]) or [none]
         name, _, flow_id = block.partition(":")

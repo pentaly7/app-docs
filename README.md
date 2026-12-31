@@ -13,6 +13,7 @@ Each guide is a folder of HTML pages that opens from disk and from any web serve
 | A page per flow | Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
 | All responses | Every response with its cause and its flow, when there are more than 10. The start page then links to it |
 | Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
+| ERD (Dev Guide) | Every table that the app uses, with all columns, keys and relations. With more than 12 tables: an overview of the groups, and a page per group |
 
 Agents write one draft per page into `/docs` (text files that you review in a merge request), and every table comes from one facts file per app. Fresh-context agents review the pages against the code (the Elephant-Goldfish pattern). A script builds the HTML with [archify](https://github.com/tt-a1i/archify) and refuses a page with a box without a text, a wrong code reference, a card number or a secret.
 
@@ -84,6 +85,13 @@ An app with more than 10 flows asks you which are full:
 - **Chunks:** when the flows cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
 
+## The ERD
+
+A script draws the ERD, so no table and no column gets lost. It shows the tables that the app uses and the tables that their foreign keys point to.
+- **With table definitions in the repo** (`*.sql`: `CREATE TABLE`, migrations): all columns, types, keys and foreign keys come from there. Oracle, PostgreSQL, MySQL and SQL Server work. Files in test folders and the way back of migrations don't count. SQL about a table that the script can't read is named in the report.
+- **Without them,** `generate` asks once for an export of the structure and saves it as `docs/.docgen/ddl/<app>.sql`: commit it. It refuses an export with rows of data or passwords. Without an export, the ERD has the columns that the code uses, and marks these tables `(partial)`.
+- **A new export** replaces that file; then run `/app-docs:build`. To be asked again, delete `apps.<id>.ddl` in `docs/.docgen/state.json`.
+
 ## The data guide
 
 Operators who add a product or change a routing row by hand get a page per table for it.
@@ -150,6 +158,7 @@ docs/
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
 ├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
+├── .docgen/ddl/<app>.sql         # your export of tables that the repo doesn't define — commit it
 ├── <app>/pages/user/, pages/dev/ # one draft per page (*.archify.md) — commit them
 └── .docgen/.work/pages/<app>/    # the built HTML: open user/index.html or dev/index.html — not committed
 ```

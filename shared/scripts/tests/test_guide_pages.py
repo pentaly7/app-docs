@@ -221,6 +221,15 @@ Parts.
         self.assertRegex(page, r"\.viewer-dialog::backdrop\{[^}]*backdrop-filter:none\}")
         self.assertIn("[data-node-id]>rect{filter:none!important}", page)
 
+    def test_the_erd_has_its_own_page_and_no_agent_draws_it(self):
+        gateway(self.folder)
+        problems = guide_pages.build(self.folder, "gateway", "dev", self.out)
+        self.assertEqual([], problems["erd"])
+        self.assertIn('href="erd.html"', (self.out / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("TXN_LOG (partial)", (self.out / "erd.html").read_text(encoding="utf-8"))
+        found = self.build("dev", pay=PAGE + "\n@erd id=mine title=\"Mine\"\n| entity a | A |\n| a.ID | INT | pk |\n")["pay"]
+        self.assertTrue(any("a script draws the ERD" in problem for problem in found), found)
+
     def test_a_guide_shows_every_table_of_the_facts(self):
         gateway(self.folder)
         start = page_files.folder(self.folder, "gateway", "user") / "index.archify.md"

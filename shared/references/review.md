@@ -21,7 +21,7 @@ Work section by section. `code` (for a flow) and `files` say where to start in t
 - Are Unverified marks really unresolvable? If you can resolve one from the code, that's a finding with the answer.
 - Is anything presented as fact that the repo can't support (production URLs, log locations, SLAs)?
 - Any secret value?
-- `index`: the commands, ports, paths, the order at startup and what stops it, the systems and tables in the diagrams, the keys in the ERD. Read the entry point, the build and deploy files, the config loading, the clients and the DDL.
+- `index`: the commands, ports, paths, the order at startup and what stops it, the systems and tables in the diagrams, and `erd` in the facts file: a script takes the tables that SQL files define from there, so check only the `columns` and the `joins`, against the queries. Read the entry point, the build and deploy files, the config loading, the clients and the DDL.
 - Response codes, log messages, symptoms, alerts: is each check something an operator can actually do, and does the code back it (the log message exists, the alert rule exists in the repo, the symptom follows from the code)?
 
 - Short flows (`level: "short"`) have small pages by design: two diagrams, their steps, errors and side effects. Check all of them. Missing detail in the text is a finding only when a reader would act wrongly.
