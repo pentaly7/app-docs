@@ -92,7 +92,7 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 
 @from-facts storage
 
-## Bagaimana start, stop, dan deploy? {#run}
+## Bagaimana start dan stop? {#run}
 
 Aplikasi siap menerima request setelah log berisi `server started`. Jika database tidak bisa dihubungi saat start, aplikasi langsung berhenti.
 
@@ -100,6 +100,10 @@ Aplikasi siap menerima request setelah log berisi `server started`. Jika databas
 systemctl start billing-gateway
 systemctl stop billing-gateway
 ```
+
+## Bagaimana deploy ke production? {#deployment}
+
+@from-facts deployment
 
 ## Di mana log, dan apakah aplikasi sehat? {#health}
 

@@ -10,7 +10,7 @@ Every agent and script in this plugin follows this file. The build (`docs_tool.p
 5. Code references
 6. Marks (Dev Guide only)
 7. Secrets
-8. Unknown deployment facts
+8. Unknown production facts
 9. Flows and their levels
 10. (not used)
 11. Owners and escalation
@@ -43,6 +43,7 @@ docs/
 │   ├── apps/<app-id>.json    # flows and sections of an app       — committed
 │   ├── facts/<app-id>.json   # every table and list, as data      — committed (facts-schema.md)
 │   ├── answers/<app-id>.json # the dev's answers                  — committed
+│   ├── deployment/<app-id>.json # how it gets to production    — committed (the dev's answers)
 │   ├── ddl/<app-id>.sql      # tables that the repo doesn't define — committed (the dev's export)
 │   ├── .gitignore            # contains: .work/
 │   └── .work/                # briefs, fragments, reviews, the built HTML pages — not committed
@@ -105,9 +106,11 @@ A review finding that two corrections didn't solve is shown by a script as a war
 - Hardcoded secrets found in source → security-finding mark plus a dev-notes entry, value redacted.
 - **Card numbers (PAN)** from seed files, fixtures, tests or logs: only masked, first 6 and last 4 digits (`411111******1111`), in the pages and the facts file **[checked]**. The build fails any 13 to 19 digit number that passes the Luhn check (`docs_tool.py pan-check <files>` checks files before you finish). Mask account numbers the same way.
 
-## 8. Unknown deployment facts
+## 8. Unknown production facts
 
-Operators need production facts (where logs go, health check URL, per-environment config, how it's deployed) that often live outside the repo. Look in Dockerfile, docker-compose, Helm/k8s manifests, `.gitlab-ci.yml`, Procfile, systemd units and Makefile first. When nothing in the repo says, write the placeholder (it isn't a mark, so it appears in both guides):
+**How the app gets to production** isn't yours to find out. The pipeline asks the dev, saves the answers in `docs/.docgen/deployment/<app-id>.json`, and a script shows them in both guides. Never write deployment steps, and never edit that file.
+
+Operators need other production facts too (where logs go, health check URL, per-environment config) that often live outside the repo. Look in Dockerfile, docker-compose, Helm/k8s manifests, `.gitlab-ci.yml`, Procfile, systemd units and Makefile first. When nothing in the repo says, write the placeholder (it isn't a mark, so it appears in both guides):
 
 - Dev Guide: `Unknown: not in this repository. Fill in manually.`
 - User Guide: `Belum diketahui: tidak ada di repository ini. Mohon diisi manual.`
@@ -116,7 +119,7 @@ Operators need production facts (where logs go, health check URL, per-environmen
 
 ```markdown
 <!-- app-docs:keep -->
-Deploy lewat ArgoCD, app `payment-prod`, namespace `payments`.
+Log production ada di Kibana, index `payment-prod`.
 <!-- /app-docs:keep -->
 ```
 

@@ -103,6 +103,10 @@ go run ./cmd/server
 2. Open the database, and read `PARTNER_RC_MAP` into memory.
 3. Start the SAF replay, then listen.
 
+## How does it get to production? {#deployment}
+
+@from-facts deployment
+
 ## What surprises people? {#gotchas}
 
 @from-facts notes:gotchas

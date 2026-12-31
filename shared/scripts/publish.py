@@ -21,6 +21,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archify  # noqa: E402
+import deployment  # noqa: E402
 import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import erd  # noqa: E402
@@ -72,7 +73,7 @@ def fetch_main(repo):
 def compare_with_main(repo, main, app_id, root="."):
     """"merged", "behind" (main has newer text of this app) or "unmerged"."""
     paths = ["docs/%s/pages" % app_id, "docs/.docgen/apps/%s.json" % app_id, "docs/.docgen/facts/%s.json" % app_id,
-             erd.export_path(".", app_id).as_posix(), *erd.definitions(repo, app_id, root).files]
+             erd.export_path(".", app_id).as_posix(), deployment.path(".", app_id).as_posix(), *erd.definitions(repo, app_id, root).files]
     if main is None:
         return "unmerged"
     if dt.git(repo, "rev-list", "-n", "1", "HEAD..%s" % main, "--", *paths, check=False).strip():

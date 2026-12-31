@@ -2,13 +2,14 @@
 
     @from-facts config
 
-The tables are those of docs_render.py, plus four that need the pages: `erd`, `response-codes` (every error of every flow, with a
-link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages, the ERD and the page with a long
-list of responses have no draft: they are made here. Which table goes where: references/page-guide.md. Used by guide_pages.py.
+The tables are those of docs_render.py, plus five that need the pages: `erd`, `deployment`, `response-codes` (every error of every flow, with a
+link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages, the ERD, the steps to
+production and the page with a long list of responses have no draft: they are made here. Which table goes where: references/page-guide.md. Used by guide_pages.py.
 """
 import re
 from typing import NamedTuple, Optional
 
+import deployment
 import docs_render as dr
 import docs_tool as dt
 import erd
@@ -28,7 +29,10 @@ KIND = {"user": "op", "dev": "dev"}
 APP_LINK_RE = re.compile(r"\[([^\]]+)\]\(app:([\w.-]+)\)")
 WRITTEN_FROM = {"user": "Halaman ini ditulis dari kode aplikasi di commit %s (%s).", "dev": "Written from the code at commit %s (%s)."}
 # Every one of these is on some page of the guide, so no fact gets lost.
-SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables"], "dev": dr.REQUIRED["dev"] + ["response-codes", "erd"]}
+SHOWN = {"user": dr.REQUIRED["op"] + ["response-codes", "data-tables", "deployment"], "dev": dr.REQUIRED["dev"] + ["response-codes", "erd", "deployment"]}
+# An operator who builds from source deploys something that nobody released
+BUILD_RE = re.compile(r"(?<![\w-])(?:go (?:build|install|run)|\./mvnw|mvn|\./gradlew|gradle|(?:npm|yarn|pnpm) (?:run build|build|ci|install)|docker build|docker[ -]compose (?:build|up\b.*--build)|"
+                      r"make (?:build|all|install)|ant (?:build|war|jar|dist)|composer install|dotnet (?:build|publish|run)|cargo (?:build|run)|git (?:clone|pull))\b")
 
 
 class Line(NamedTuple):
@@ -51,17 +55,21 @@ class GuideFacts:
         self._made = {_data_page(table): table for table in self._data_tables()}
         self._responses, self._responses_page = response_lists(guide, self._response_rows(), "Flow")
         self._erd = erd.Erd(self.facts, erd.definitions(repo, app_id, self.app_state.get("root", "."))) if guide == "dev" else None
-        self._erd_pages = self._erd.pages if self._erd else {}
-        self.pages = sorted({*drafts, *self._made, *self._erd_pages, *([DATA_PAGE] if self._made else []), *([RESPONSES_PAGE] if self._responses_page else [])})
+        self._deployment = deployment.Deployment(repo, app_id, guide)
+        self._script_pages = {name: ("facts erd", lines) for name, lines in (self._erd.pages if self._erd else {}).items()}
+        if self._deployment.page:
+            self._script_pages[deployment.PAGE] = (deployment.path(".", app_id).as_posix(), self._deployment.page)
+        self.pages = sorted({*drafts, *self._made, *self._script_pages, *([DATA_PAGE] if self._made else []), *([RESPONSES_PAGE] if self._responses_page else [])})
 
     def lines(self, page):
         """The full draft of a page, tables included: ([Line], [problems])."""
         if page == RESPONSES_PAGE and self._responses_page:
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
             return [Line(text, "facts flow_details", True, None) for text in self._responses_page], problems
-        if page in self._erd_pages:
-            problems = ["this page is made from the table definitions: delete its draft"] if page in self.drafts else []
-            return [Line(as_page_line(text) if not text.startswith("@") else text, "facts erd", True, None) for text in self._erd_pages[page]], problems
+        if page in self._script_pages:
+            where, texts = self._script_pages[page]
+            problems = ["a script makes this page from %s: delete its draft" % where] if page in self.drafts else []
+            return _made_lines(texts, where), problems + (self._deployment.problems() if page == deployment.PAGE else [])
         if page == DATA_PAGE and self._made or page in self._made:
             texts = self._data_table_page(self._made[page]) if page in self._made else DATA_START + self._table("data-tables") + DATA_ORDER
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
@@ -87,6 +95,8 @@ class GuideFacts:
                 continue
             if text.startswith("@erd ") and not in_code:
                 problems.append("%s: a script draws the ERD, with all columns. Write `@from-facts erd` instead" % where)
+            if self.guide == "user" and not by_hand and BUILD_RE.search(text):
+                problems.append("%s: an operator doesn't build from source. Leave `%s` out: `@from-facts deployment` shows how a release gets to production" % (where, BUILD_RE.search(text).group(0)))
             if by_hand and not in_code:         # the person doesn't know archify's rules
                 text = as_page_line(text)
             text = APP_LINK_RE.sub(lambda link: "[%s](%s)" % (link.group(1), self._addresses[link.group(2)]) if link.group(2) in self._addresses else link.group(1), text)
@@ -99,6 +109,8 @@ class GuideFacts:
 
     def written_from(self, page):
         """A line that says which commit a page was written from: the oldest one of its sections. "" when that isn't recorded."""
+        if page in self._script_pages:
+            return ""
         texts = self.drafts.get(page)
         ids = self._made_from(page) if texts is None else {section for _, section in page_files.sections(page, texts.splitlines(), dt.flow_ids(self.app_state))}
         records = [self.app_state.get("sections", {}).get("%s:%s" % (self.ctx.kind, section), {}) for section in ids]
@@ -163,6 +175,8 @@ class GuideFacts:
         if block == "data-tables":
             rows = [["[%s](%s.html)" % (table["name"], _data_page(table)), t(table.get("purpose")), t(table.get("refresh"))] for table in self._data_tables()]
             return dr.table_lines(["Tabel", "Isi", "Setelah diubah"], rows, "Tidak ada tabel master atau config yang perlu diubah manual.")
+        if block == "deployment":
+            return self._deployment.on_start_page()
         if block == "erd" and self._erd:
             return self._erd.on_start_page()
         if block in MARKS:
@@ -266,6 +280,15 @@ class _Context(dr.Context):
     def flow(self, flow, section=None):
         place = self._place(flow, section)
         return "[%s](%s)" % (flow.get("label", flow["id"]).replace("[", "(").replace("]", ")"), place) if place else super().flow(flow)
+
+
+def _made_lines(texts, where):
+    """The lines of a page that a script made. Diagrams and code stay as they are."""
+    lines, in_code = [], False
+    for text in texts:
+        in_code ^= text.startswith("```")
+        lines.append(Line(text if in_code or text.startswith(("```", "@")) else as_page_line(text), where, True, None))
+    return lines
 
 
 def _sections(draft):

@@ -101,6 +101,10 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `fsm` / `state_machines`: see `state-machines.md` §7.
 - `status`: `active` | `removed`.
 
+## `deployment/<app-id>.json`
+
+How the app gets to production, in the words of the dev: `method`, and the lists of lines `release`, `backup`, `steps`, `checks`, `rollback` (`shared/scripts/deployment.py`). Written by the pipeline, by `/app-docs:deployment`, or by a person. No agent writes or reads it.
+
 ## `answers/<app-id>.json`
 
 The dev's answers to agents' questions (conventions §14), committed, so no later run asks again. Written only by `pipeline.py`; every agent's prompt points at it.

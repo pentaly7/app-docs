@@ -130,7 +130,8 @@ class FakeAgents:
 
 def drive(root, action, agents, stop_after=None, answers=None, asked=None):
     """Play the orchestrator: launch, 'finish' agents, report them done, until done/stop. With `answers`
-    ([(question id prefix, value)], first match wins) questions are answered; without, one fails the test."""
+    ([(question id prefix, value)], first match wins) questions are answered; without, one fails the test. The way to
+    production is left for later, unless `answers` has it."""
     launched = 0
     while action["action"] in ("agents", "wait", "classify", "ask"):
         if action["action"] == "classify":
@@ -138,15 +139,15 @@ def drive(root, action, agents, stop_after=None, answers=None, asked=None):
             action = pipe(root, "apps", "--json", json.dumps(chosen))
             continue
         if action["action"] == "ask":
-            if answers is None:
+            if answers is None and not all(q["id"].startswith("deploy:") for q in action["questions"]):
                 raise AssertionError("unexpected question: %s" % action)
             pairs = []
             for q in action["questions"]:
-                value = next((v for prefix, v in answers if q["id"].startswith(prefix)), None)
+                value = next((v for prefix, v in [*(answers or []), ("deploy:", "later")] if q["id"].startswith(prefix)), None)
                 if value is None:
                     raise AssertionError("no answer for %s" % q["id"])
                 pairs.append("%s=%s" % (q["id"], value))
-                if asked is not None:
+                if asked is not None and (value, q["id"][:7]) != ("later", "deploy:"):
                     asked.append(q["id"])
             action = pipe(root, "answer", *pairs)
             continue
@@ -296,6 +297,7 @@ class WholeRun(unittest.TestCase):
         self.assertIn("legacy", [q["id"] for q in action["questions"]])
         self.assertEqual(pipe(self.root, "answer", "legacy=stop")["action"], "stop")
         action = pipe(self.root, "answer", "legacy=start-fresh")
+        action = pipe(self.root, "answer", "%s=later" % action["questions"][0]["id"])       # the way to production
         self.assertEqual(action["action"], "agents")
         self.assertEqual(action["launch"][0]["subagent_type"], "app-documenter")
 
@@ -375,6 +377,46 @@ class WithTheDev(ShopRepo):
         self.assertIn("docs/.docgen/answers/shop.json", app_runs[1], "later agents are pointed at the answers")
         self.assertNotIn("data-documenter", [k for k, p in agents.prompts if "Mode: write" in p], "no tables: no writer")
         self.assertFalse((self.root / "docs/.docgen/.work/pages/shop/user/data.html").exists())
+
+
+class WayToProduction(ShopRepo):
+    def answer(self, *answers):
+        self.agents, self.asked = FakeAgents(), []
+        action = drive(self.root, pipe(self.root, "start"), self.agents, answers=[*answers, ("tables:", "none"), ("review:", "approve"), ("dirty", "continue")], asked=self.asked)
+        self.assertEqual("done", action["action"], action)
+        return action["say"]
+
+    def saved(self):
+        return json.loads((self.root / "docs/.docgen/deployment/shop.json").read_text(encoding="utf-8"))
+
+    def test_the_dev_is_asked_before_the_first_agent_and_only_once(self):
+        first = pipe(self.root, "start")
+        first = pipe(self.root, "apps", "--json", json.dumps({r["repo"]: [{"path": c["path"], "id": c["suggested_id"], "kind": "backend"} for c in r["candidates"]] for r in first["repos"]}))
+        self.assertEqual(["Deployment"], [q["header"] for q in first["questions"]])
+        steps = self.tmp / "steps.txt"
+        steps.write_text("Stop\n$ systemctl stop 'shop' && echo $HOME\n", encoding="utf-8")
+        said = self.answer(("deploy:", "now"), ("deploy-method:", "copy"), ("deploy-steps:", "@%s" % steps), ("deploy-rollback:", "$ ssh 10.1.2.3"), ("deploy-", "unknown"))
+        self.assertEqual(["Stop", "$ systemctl stop 'shop' && echo $HOME"], self.saved()["steps"])
+        self.assertIn("(rollback) wasn't saved, because it has the address 10.1.2.3", said)
+        self.assertIn("don't say how to deploy to production (release, backup, checks, rollback)", said)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "docs")
+        (self.root / "handler.go").write_text(HANDLER + "\nfunc Extra() {}\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "code")
+        self.answer()
+        self.assertEqual([], [q for q in self.asked if q.startswith("deploy")])
+
+    def test_a_file_to_fill_in(self):
+        self.assertIn("fill in docs/.docgen/deployment/shop.json", self.answer(("deploy:", "file")))
+        self.assertEqual(["method", "release", "backup", "steps", "checks", "rollback"], list(self.saved()))
+
+    def test_later_makes_no_file(self):
+        self.assertIn("don't say how to deploy", self.answer(("deploy:", "later")))
+        self.assertFalse((self.root / "docs/.docgen/deployment").exists())
+
+    def test_an_app_that_is_not_deployed_has_no_gap(self):
+        self.assertNotIn("don't say how to deploy", self.answer(("deploy:", "none")))
+        self.assertEqual({"method": "none"}, self.saved())
 
 
 class TableDefinitions(ShopRepo):

@@ -30,6 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import code_index  # noqa: E402
 import convert  # noqa: E402
+import deployment  # noqa: E402
 import docs_render  # noqa: E402
 import docs_tool as dt  # noqa: E402
 import erd  # noqa: E402
@@ -47,13 +48,13 @@ RUN_FILE = ".app-docs-run.json"
 WORK = Path(dt.DOCS_DIR) / ".docgen" / ".work"
 
 # Steps of each job. "app" and "flows" are agent steps; "data", "review", "fix", "check", "recheck", "devfix", "humanize"
-# and "finish" have an agent part; "pick" and "devreview" ask the dev; "assemble" is script only. In a job with chunks,
+# and "finish" have an agent part; "deployment", "pick" and "devreview" ask the dev; "assemble" is script only. In a job with chunks,
 # "flows" (or "data") to "devfix" runs once per chunk (pipeline §5). A `fresh` job with `restart` replaces old docs, and an
 # `update` job with `convert` writes pages from Markdown guides.
 FLOW_JOB = ["app", "pick", "flows", "data", "assemble", "review", "fix", "recheck", "devreview", "devfix", "humanize", "finish"]
 STEPS = {
-    "fresh": FLOW_JOB,
-    "update": ["check"] + FLOW_JOB,
+    "fresh": ["deployment"] + FLOW_JOB,
+    "update": ["deployment", "check"] + FLOW_JOB,
 }
 APP_MODE = {"fresh": "app", "update": "update"}
 DATA_CHUNK = "data"   # the chunk that writes the data guide; always a job's last
@@ -1321,6 +1322,10 @@ def step_finish(run, repo, app_id, job):
     if job.get("restart"):
         restart.finish(repo, app_id)
     tool(repo, "stamp", "--app-state", state_rel)
+    missing = deployment.gaps(deployment.load(repo, app_id)) if load_state(repo)["apps"][app_id].get("kind") != "library" else []
+    if missing:
+        add_problem(run, repo, app_id, "the guides don't say how to deploy to production (%s). Run `/app-docs:deployment %s`, or fill in %s"
+                    % (", ".join(missing), app_id, deployment.path(".", app_id).as_posix()))
     r = report_of(run, repo, app_id)
     r["validator"] = [v for v in r["validator"] if v.startswith("humanizer-")] + ["%s: %s: %s" % (f["rule"], f["doc"], f["message"]) for f in out.get("failures", [])]
     r["warnings"] = out.get("warnings", [])[:10]
@@ -1401,6 +1406,34 @@ def store_answers(run, repo, app_id, base, questions):
 def ask_base(repo, app_id, job, step):
     """Question ids are unique within a run: one job per app, one chunk or step per question."""
     return "%s/%s/%s/%s" % (Path(repo).name, app_id, job["name"], step)
+
+
+def step_deployment(run, repo, app_id, job):
+    """Ask the dev once how the app gets to production, before any agent starts. The build writes the answers into both guides."""
+    app = load_state(repo)["apps"][app_id]
+    if app.get("kind") == "library" or deployment.path(repo, app_id).exists():
+        return "next"
+    base = ask_base(repo, app_id, job, "deployment")
+    file = deployment.path(".", app_id).as_posix()
+    if ask(run, [{"id": "deploy:" + base, "header": "Deployment", "unattended": "later",
+                  "question": "How does %s get to production? Both guides show operators and developers what you answer: where the release is, what to save first, the steps, the checks and the rollback." % app_id,
+                  "options": [{"value": "now", "label": "Answer now", "description": "6 questions"},
+                              {"value": "file", "label": "Fill in a file", "description": "I make %s, and you fill it in later" % file},
+                              {"value": deployment.NOT_DEPLOYED, "label": "Not deployed on its own", "description": "For example a library"},
+                              {"value": "later", "label": "Ask me next time", "description": "Both guides show that nobody answered yet"}]}]):
+        return "ask"
+    reply = run["answers"]["deploy:" + base]
+    if reply == "later":
+        return "next"
+    replies = {"method": reply} if reply == deployment.NOT_DEPLOYED else {}
+    if reply not in ("file", deployment.NOT_DEPLOYED):
+        asks = deployment.questions(repo, app_id, app.get("root") or ".")
+        if ask(run, [{"id": "deploy-%s:%s" % (q["part"], base), "header": q["header"], "question": q["question"], "options": q["options"], "unattended": "unknown"} for q in asks]):
+            return "ask"
+        replies = {q["part"]: run["answers"]["deploy-%s:%s" % (q["part"], base)] for q in asks}
+    for part, why in deployment.save(repo, app_id, replies).items():
+        add_problem(run, repo, app_id, "your answer about the deployment (%s) wasn't saved, because %s. Run `/app-docs:deployment %s` again" % (part, why, app_id))
+    return "next"
 
 
 def match_flows(text, flows):
@@ -1733,7 +1766,7 @@ def step_devfix(run, repo, app_id, job):
     return "next"
 
 
-STEP_HANDLERS = {"app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, 
+STEP_HANDLERS = {"deployment": step_deployment, "app": step_app, "pick": step_pick, "flows": step_flows, "data": step_data, 
                  "assemble": step_assemble, "review": step_review, "fix": step_fix, "recheck": step_recheck, "check": step_check, "devreview": step_devreview,
                  "devfix": step_devfix, "humanize": step_humanize, "finish": step_finish}
 
@@ -2022,7 +2055,7 @@ def cmd_answer(args):
     path, run = load_run(args.root)
     for pair in args.pairs:
         key, _, value = pair.partition("=")
-        run["answers"][key] = value
+        run["answers"][key] = deployment.typed(value)
     for info in run["repos"].values():
         info["planned"] = False
     print(json.dumps(next_action(path, run), ensure_ascii=False, indent=1))

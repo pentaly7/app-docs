@@ -34,7 +34,7 @@ Without an index ("none"), or for other languages:
 - **Every flow** (conventions §9): grep for registrations (`router.`, `@GetMapping`, `Route::`, `app.get(`, `HandleFunc`, `@KafkaListener`, `cron`, `schedule`, `createBrowserRouter`, `pages/`…) instead of opening every file. For each: label, kind, entry `path:line`, a purpose. You don't trace a flow's branches: its flow agent does.
 - **ISO 8583 apps:** one flow per MTI and processing code the app routes (conventions §9), found where it switches on the MTI and DE 3. When that routing comes from a database table, list what you find and ask the dev for the table's export (conventions §14).
 - Configuration (every key, default, effect), startup sequence, datastores, queues, external systems, and the other apps it calls (conventions §12).
-- Deployment and ops facts: Dockerfile, compose, Helm/k8s, `.gitlab-ci.yml`, logging setup, health endpoints, metrics registrations, Prometheus rule files. Not in the repo → the conventions §8 placeholder. Don't invent production facts.
+- Ops facts: how the installed app starts and stops (systemd units, compose, Procfile), logging setup, health endpoints, metrics registrations, Prometheus rule files. Not in the repo → the conventions §8 placeholder. Don't invent production facts. How the app gets to production isn't yours: the dev answers that, and a script shows it.
 - READMEs, old docs and comments in this app: where they disagree with the code, document the code and add a `Contradiction` mark (Dev Guide only).
 
 ### 2. Effects, similar flows, groups, shared steps
@@ -58,7 +58,7 @@ Without an index ("none"), or for other languages:
 - `FSM: on`: detect state machines (state-machines.md §2), apply its threshold, and write the section `states` on both pages. Nothing passes → `state_machines: []`, no section.
 - User Guide in semiformal Indonesian (page-guide §8). The humanizer polishes it later; it should already read naturally.
 - Concise: if a sentence can go without the reader losing a fact, remove it.
-- **Hand-written content stays.** Never change or remove a `<!-- app-docs:keep -->` … `<!-- /app-docs:keep -->` block, and never edit `manual` in the facts file: people filled those in. When the repo doesn't say something (deployment, log location), write the conventions §8 placeholder; a person replaces it with a keep block.
+- **Hand-written content stays.** Never change or remove a `<!-- app-docs:keep -->` … `<!-- /app-docs:keep -->` block, and never edit `manual` in the facts file: people filled those in. When the repo doesn't say something (log location, health URL), write the conventions §8 placeholder; a person replaces it with a keep block.
 
 ### 4. App state
 

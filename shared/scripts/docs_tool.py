@@ -110,6 +110,10 @@ SECRET_PATTERNS = [
     ("credential assignment", re.compile(
         r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*[\"']?([^\s\"'`<>{}$|]{6,})")),
     ("credential in URL", re.compile(r"://[^/\s:@<>`]+:([^@\s<>`/]+)@")),
+    ("password in a command", re.compile(r"(?i)\s--?(?:password|passwd|pwd|pass|token|secret)[ =][\"']?([^\s\"'`]+)")),
+    ("password in a command", re.compile(r"\b(?:sshpass\s+-p\s*|(?:mysql|mysqldump|mariadb)\b[^|;\n]*\s-p)[\"']?([^\s\"'`]+)")),
+    ("password in a command", re.compile(r"\b(?:sqlplus|sqlldr|expdp|impdp|exp|imp)\b[^|;\n]*\s[\"']?[\w$.]+/([^\s@/\"'`]+)@")),
+    ("password in a command", re.compile(r"\bcurl\b[^|;\n]*\s(?:-u|--user)[ =]?[\"']?[^\s:\"'`]+:([^\s\"'`]+)")),
 ]
 PLACEHOLDER_SECRETS = {"password", "pass", "secret", "changeme", "example", "xxxxxx", "******", "redacted"}
 

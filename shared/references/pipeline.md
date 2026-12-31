@@ -44,6 +44,7 @@ When an agent's completion notice arrives: `PIPE done --task <id>` (list every t
 
 Mid-run questions come from apps that need the dev (§5): which flows are full, chunks, the review after a chunk, the data tables, stored procedures, and the agents' own questions. Agents may still be running in the background meanwhile: ask, answer, and go on with the next action as usual.
 - **Review questions:** tell the user which files to read, and wait for them; the run waits too. "Notes in file" means they wrote notes in the file the question names.
+- **The deployment questions** come first, before any agent of an app starts. Operators run these commands in production: never write, correct or complete an answer yourself. A long answer, or one with quotes or `$`: write it unchanged to a file `docs/.docgen/.work/answers/<any name>.txt` and answer `'<id>=@<path of the file>'`. That works for every question.
 - **A pasted procedure source:** write it to `docs/.docgen/.work/procedures/<app-id>/<procedure name>.sql` and answer with that path. It's read once and deleted after the data step.
 
 ## 3. Rules

@@ -13,6 +13,7 @@ Each guide is a folder of HTML pages that opens from disk and from any web serve
 | A page per flow | Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
 | All responses | Every response with its cause and its flow, when there are more than 10. The start page then links to it |
 | Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
+| Deployment | How a release gets to production, as the developer answered it: release, backup, steps, checks, rollback |
 | ERD (Dev Guide) | Every table that the app uses, with all columns, keys and relations. With more than 12 tables: an overview of the groups, and a page per group |
 
 Agents write one draft per page into `/docs` (text files that you review in a merge request), and every table comes from one facts file per app. Fresh-context agents review the pages against the code (the Elephant-Goldfish pattern). A script builds the HTML with [archify](https://github.com/tt-a1i/archify) and refuses a page with a box without a text, a wrong code reference, a card number or a secret.
@@ -25,6 +26,7 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, by script: User Guides and Dev Guides each in their own page tree, and a page above all services for a workspace. See "Publishing". |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
+| `/app-docs:deployment [app]` | Asks how an app gets to production and saves your answers, which both guides show. See "How an app gets to production". |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
 
 Skills this plugin uses:
@@ -158,6 +160,7 @@ docs/
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
 ├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
+├── .docgen/deployment/<app>.json # how it gets to production, your answers — commit it
 ├── .docgen/ddl/<app>.sql         # your export of tables that the repo doesn't define — commit it
 ├── <app>/pages/user/, pages/dev/ # one draft per page (*.archify.md) — commit them
 └── .docgen/.work/pages/<app>/    # the built HTML: open user/index.html or dev/index.html — not committed
@@ -165,13 +168,22 @@ docs/
 
 The app state records for each section the commit, branch and date it was written from, and who ran the plugin.
 
+## How an app gets to production
+
+The code doesn't say it, so no agent writes it: `generate` asks you once per app, before any agent starts. Both guides show your answers word for word, on the page `deployment`: where the release is, what to save first, the steps, the checks and the rollback. The User Guide never has build commands; the build refuses them.
+- **Your answers** are in `docs/.docgen/deployment/<app>.json`: commit it. The page names the person of its last commit as the one who gave the steps. Nobody tests them, so read the page before operators use it.
+- **To change them,** edit the file and run `/app-docs:build`, or run `/app-docs:deployment <app>`, for example when an app moves to ArgoCD.
+- **One line is one step,** and `$ ` in front makes it a command to copy. For a service that is deployed in the same way as another one, copy that file and change the names in it.
+- **A part without an answer** is a visible gap on the page, and the report lists it.
+- **Not in git:** passwords, card numbers and IP addresses are refused. The script can't know the name of a server: write `<server>`.
+
 ## Filling in what the code can't say
 
-Some facts aren't in the repository: how production is deployed, who is on call, which alerts exist outside the repo. The guides mark them "Belum diketahui … Mohon diisi manual". Fill them in so that no later run overwrites them:
+Some facts aren't in the repository: where production logs are, who is on call, which alerts exist outside the repo. The guides mark them "Belum diketahui … Mohon diisi manual". Fill them in so that no later run overwrites them:
 - **In prose**, replace the placeholder with a keep block. Agents copy it, and a script puts it back if a rewrite drops it. A page has no `###` headings and no `>` quotes:
   ```markdown
   <!-- app-docs:keep -->
-  Deploy lewat ArgoCD, app `payment-prod`.
+  Log production ada di Kibana, index `payment-prod`.
   <!-- /app-docs:keep -->
   ```
 - **In tables** (alerts, owners, escalation), fill `manual` in `docs/.docgen/facts/<app>.json`; the placeholder in the table says which field. See `shared/references/facts-schema.md`.
