@@ -215,6 +215,12 @@ Parts.
         self.assertIn("grid-auto-rows:minmax(8px,auto)", page)
         self.assertNotIn("grid-auto-rows:1px", page)
 
+    def test_the_interactive_view_has_no_blur_behind_it_and_no_box_shadows(self):
+        self.build()
+        page = (self.out / "pay.html").read_text(encoding="utf-8")
+        self.assertRegex(page, r"\.viewer-dialog::backdrop\{[^}]*backdrop-filter:none\}")
+        self.assertIn("[data-node-id]>rect{filter:none!important}", page)
+
     def test_a_guide_shows_every_table_of_the_facts(self):
         gateway(self.folder)
         start = page_files.folder(self.folder, "gateway", "user") / "index.archify.md"

@@ -149,9 +149,19 @@ const GROWING_ROWS = [
     `\`\${Math.round((offset + top) / ${ROW_PX}) + 1} / \${Math.round((offset + top + height + gap) / ${ROW_PX}) + 1}\``],
 ];
 
-function withGrowingRows(html) {
-  return GROWING_ROWS.reduce((result, [from, to]) => {
-    if (result.split(from).length !== 2) throw new Error(`archify's layout code changed: check GROWING_ROWS (${from})`);
+// The browser draws a blur or a shadow again in each frame while the mouse moves over the interactive view. Without the blur
+// behind the view and the shadow of every box, only the glow of the box under the mouse is left, and the hover is smooth.
+const FLAT_BOXES = '<style>html[data-preset="classic"] .diagram-container>svg [data-node-id]>rect{filter:none!important}'
+  + 'html[data-preset="classic"] .diagram-container>svg [data-node-id]{transition-property:opacity,fill-opacity,stroke-opacity,transform!important}</style>';
+const SMOOTH_HOVER = [
+  ['background:rgb(8 10 15/.72);backdrop-filter:blur(8px) saturate(.85)', 'background:rgb(8 10 15/.72);backdrop-filter:none'],
+  ['html = html.slice(0, headMatch.index) + `<script>', `html = html.slice(0, headMatch.index) + \`${FLAT_BOXES}<script>`],
+];
+
+function withPatches(html) {
+  const hasDiagram = html.includes('data-explainer-chunk="viewer"');
+  return [...GROWING_ROWS, ...hasDiagram ? SMOOTH_HOVER : []].reduce((result, [from, to]) => {
+    if (result.split(from).length !== 2) throw new Error(`archify's page code changed: check GROWING_ROWS and SMOOTH_HOVER (${from})`);
     return result.replace(from, () => to);
   }, html);
 }
@@ -207,7 +217,7 @@ try {
   const bundle = await prepare(document);
   const features = { followUps: askButtons };
   const html = renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features });
-  fs.writeFileSync(page, withLines(withGrowingRows(html)));
+  fs.writeFileSync(page, withLines(withPatches(html)));
   finish([]);
 } catch (error) {
   const found = error.archifyDiagnostics ?? error.diagnostics;
