@@ -38,7 +38,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 - `flows_done`: flows whose flow agent finished in the current pass (cleared when the app reaches `done`), so a resumed run starts only the missing ones.
 - `apps.<id>.fsm`: state machine detection is on for this app. Set by running with `fsm`, kept for every later run.
 - `docmost` (also in the workspace file): the pages that versions before 6 published to Docmost. A run takes it out as soon as the app has HTML pages, and its report names the addresses once.
-- `publish`: `{"server"}`, written by `publish.py`: where the guides of this repo are published. In a workspace, the workspace file has the same, and wins. A `team` in it is from versions 5.1 and 6.0 (artifact-site), and that address isn't used any more.
+- `publish`: `{"server", "system"}`, written by `publish.py`: where the guides of this repo are published, and the business system it belongs to. In a workspace, the workspace file has the server too, and wins; the system is only in the repos. A `team` in it is from versions 5.1 and 6.0 (artifact-site), and that address isn't used any more.
 - `skills`: the version of each outside skill used by the last run (`docs_tool.py skill-pin`), so a changed humanizer is reported.
 
 ## `apps/<app-id>.json`

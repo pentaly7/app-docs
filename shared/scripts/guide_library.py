@@ -1,16 +1,16 @@
 """Client for a self-hosted Open Agent Artifacts (github.com/kadaliao/open-agent-artifacts, version 0.8 or later), which
-hosts the guides as items in a tree of pages.
+hosts the guides as items in a tree of pages: one page for each business system, below it a page for each kind of guide.
 
 Only this file knows its endpoints, its access settings and where its token is. Python 3.8+ stdlib only.
 
     log_in("https://docs.example.com", "oad_...")            # once per computer
     library = Library("https://docs.example.com")
-    place = library.place("Dev Guides", invited_only=True)
+    place = library.place("Payment System", "Dev Guide")     # makes these pages when they don't exist
     known = next((item for item in library.find("wallet: Dev Guide") if item.identity == {"app": "wallet"}), None)
     item_id = library.publish(folder, "wallet: Dev Guide", {"app": "wallet"}, {"commit": "a1b2c3d"}, place, known)
     library.address(item_id)
 
-Nothing here changes who can read an item: a new one follows its place, and people set that in the web app.
+Nothing here changes who can read a page or an item: a new one follows its place, and people set that in the web app.
 """
 import base64
 import json
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ABOUT_FILE = "app-docs.json"    # in each item: whose it is, because people can change a title
+KINDS = ("User Guide", "Dev Guide")      # the pages below the page of a system
 RETRIES = 7                     # the server limits the requests per minute
 
 
@@ -41,7 +42,7 @@ class NeedsLogin(LibraryError):
 class Item(NamedTuple):
     id: str
     version: int
-    invited_only: bool  # False: every member of the workspace can read it
+    path: tuple         # the titles of the pages above it, from the top
     identity: dict      # what `publish` got as `identity` and `details`; {} for an item that something else published
     details: dict
 
@@ -56,6 +57,10 @@ def _server_address(url):
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise LibraryError("not the address of a server: %s (expected https://docs.example.com)" % url)
     return "%s://%s" % (parts.scheme, parts.netloc)
+
+
+def _same(title, other):
+    return " ".join(title.split()).casefold() == " ".join(other.split()).casefold()
 
 
 def _token_file():
@@ -130,34 +135,64 @@ class Library:
         """The ids of all published items with this title, wherever they are in the tree."""
         return [item["id"] for item in self._items.values() if item["title"] == title and item["kind"] == "artifact"]
 
-    def place(self, title, invited_only=False):
-        """The id of the page with this title, for new items to go under. Raises LibraryError when it isn't ready for that;
-        `invited_only`: also when every member of the workspace can read it."""
-        found = [item for item in self._items.values() if item["title"] == title and item["kind"] == "page"]
-        if len(found) != 1:
-            raise LibraryError("This account sees %s with the title \"%s\" on %s" % ("%d pages" % len(found) if found else "no page", title, self.server))
-        if found[0]["my_role"] == "viewer":
-            raise LibraryError("This account can only read \"%s\" on %s, not publish there" % (title, self.server))
-        if invited_only and found[0]["access"] != "none":
-            raise LibraryError("Every member can read \"%s\" on %s. Set its general access to \"Only people invited\"" % (title, self.server))
-        return found[0]["id"]
+    def systems(self):
+        """The titles of the pages that hold guides."""
+        return sorted({self._items[page["parent_id"]]["title"] for title in KINDS for page in self._pages(title) if page.get("parent_id") in self._items})
+
+    def spelled(self, system):
+        """The title of the page for this system when there is one, in capitals and spaces that can differ; else `system` itself."""
+        return next((title for title in self.systems() if _same(title, system)), system.strip())
+
+    def place(self, system, kind):
+        """The id of the page `kind` (of KINDS) below the page of a system, for new items to go under. Both are made when they don't
+        exist. People can move the page of a system: it's found by the pages below it."""
+        named = [page for page in self._pages(system) if self._below(page)] or [page for page in self._pages(system) if not page.get("parent_id")]
+        above = self._only(named, system) or self._make(system)
+        page = self._only([page for page in self._below(above) if _same(page["title"], kind)], "%s > %s" % (system, kind)) or self._make(kind, above)
+        return self._not_only_to_read(page)["id"]
+
+    def _pages(self, title):
+        return [item for item in self._items.values() if item["kind"] == "page" and _same(item["title"], title)]
+
+    def _below(self, above):
+        return [page for kind in KINDS for page in self._pages(kind) if page.get("parent_id") == above["id"]]
+
+    def _only(self, pages, name):
+        if len(pages) > 1:
+            raise LibraryError("%s has %d pages for \"%s\". Move everything to one of them, and delete the others" % (self.server, len(pages), name))
+        return pages[0] if pages else None
+
+    def _not_only_to_read(self, page):
+        if page["my_role"] == "viewer":
+            raise LibraryError("This account can only read the page \"%s\" on %s, not publish below it" % (page["title"], self.server))
+        return page
+
+    def _make(self, title, above=None):
+        made = self._call("POST", "/workspaces/%s/pages" % self._workspace, {"title": title, "parent_id": self._not_only_to_read(above)["id"] if above else None})
+        self._items[made["id"]] = self._call("GET", "/pages/%s" % made["id"])
+        return self._items[made["id"]]
+
+    def _path(self, item):
+        above = self._items.get(item.get("parent_id"))
+        return self._path(above) + (above["title"],) if above else ()
 
     def find(self, title):
         """The published items with this title, as [Item]."""
         return [self._item(item_id) for item_id in self.titled(title)]
 
     def _item(self, item_id):
-        version, invited_only = self._call("GET", "/artifacts/%s" % item_id)["live_version"], self._items[item_id]["access"] == "none"
+        version = self._call("GET", "/artifacts/%s" % item_id)["live_version"]
         try:
             about = self._call("GET", "/artifacts/%s/files/%s?version=%d" % (item_id, ABOUT_FILE, version))
         except LibraryError as error:
             if getattr(error, "status", None) != 404:
                 raise       # going on would make a second item
             about = {"identity": {}, "details": {}}
-        return Item(item_id, version, invited_only, about["identity"], about["details"])
+        return Item(item_id, version, self._path(self._items[item_id]), about["identity"], about["details"])
 
-    def publish(self, folder, title, identity, details, place, item=None):
-        """Publish a folder under `place` (an id), or as the next version of `item`, which stays where people moved it.
+    def publish(self, folder, title, identity, details, place, item=None, first=False):
+        """Publish a folder under `place` (an id), before everything there when `first`, or as the next version of `item`, which
+        stays where people moved it (then `place` can be None).
         Returns its id. Everything arrives at once or nothing does. Fails when somebody else published `item` after it was found."""
         files = {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(Path(folder).rglob("*")) if path.is_file()}
         files[ABOUT_FILE] = json.dumps({"identity": identity, "details": details}, indent=1).encode()
@@ -166,5 +201,7 @@ class Library:
             self._call("POST", "/artifacts/%s/versions" % item.id, dict(body, base_version=item.version, mode="replace"))
             return item.id
         made = self._call("POST", "/workspaces/%s/artifacts" % self._workspace, dict(body, title=title, parent_id=place))
+        if first:
+            self._call("PATCH", "/pages/%s" % made["id"], {"after": None})
         self._items[made["id"]] = self._call("GET", "/pages/%s" % made["id"])
         return made["id"]

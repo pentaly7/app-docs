@@ -24,7 +24,7 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 |---|---|
 | `/app-docs:generate [fsm] [max-apps N] [restart [app,app]]` | Main command. Fresh docs for new apps, drift update for documented ones, Markdown guides of an older version converted to pages (it asks first), docs written again from zero when you ask for it (`restart`), resume after an interrupted run. Run it in a repo, or in a folder of repos (workspace). |
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
-| `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, by script: User Guides and Dev Guides each in their own page tree, and a page above all services for a workspace. See "Publishing". |
+| `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, by script: one page for each business system, with the User Guides and Dev Guides of its services below it, and a page above all services for a workspace. See "Publishing". |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
 | `/app-docs:deployment [app]` | Asks how an app gets to production and saves your answers, which both guides show. See "How an app gets to production". |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
@@ -117,7 +117,7 @@ Run generate, update or publish from a folder that isn't a repo, and every git r
 
 - **Callees first:** the plugin guesses which service calls which from config files (base URL hosts, keys like `WALLET_URL`) and documents callees before their callers. The guess is in `.app-docs-workspace.json` in the parent folder; if it's wrong, edit `calls` and set `"calls_source": "manual"`.
 - **Links between services:** a published page links to the same guide of the other service. Until that one is published, its name is plain text.
-- **One page above all services:** publishing from the parent folder also makes a page with all services, who calls whom, the tables they share, and every response code.
+- **One page above all services:** publishing from the parent folder also makes a page with all services of each business system, who calls whom, the tables they share, and every response code.
 - **Questions once:** uncommitted changes, starting again and the like are asked once for the whole run, not per repo.
 - **One Data Guide:** each workspace run rebuilds `<parent>/data-guide.md` from every service's data guide (single-repo runs don't touch it). It isn't in any repo; copy it where you keep things. `/app-docs:publish` doesn't publish it: the page above all services lists the shared tables, and each service has a page per table.
 - **One server address:** the workspace file keeps the server for every repo. The workspace file and the run file beside it (`.app-docs-run.json`) aren't committed anywhere.
@@ -200,10 +200,10 @@ Some facts aren't in the repository: where production logs are, who is on call, 
 
 `/app-docs:publish` puts the guides on a self-hosted Open Agent Artifacts server with company login. How to set up the server, once: `shared/references/hosting.md`.
 
-- **Two trees.** Everyone who is signed in reads `User Guides`. Only the group of the developers sees `Dev Guides`, because those name security findings and weak places. People arrange the guides in the tree and set who reads what, or make a public link; the script changes neither.
+- **One page for each business system,** with `User Guide` and `Dev Guide` below it, and the services below those. The first publish asks for the name of the system and makes these pages. Everyone who is signed in reads both guides; the Dev Guide names security findings and weak places. People arrange the tree and set who reads what, or make a public link; the script doesn't change access.
 - **Only approved text.** The script fetches `origin` and compares your text with the main branch. Text that isn't merged is published only when you agree, and every page then shows a warning. A checkout with older text than main publishes nothing.
 - **Every page says from which commit it was written**, also in a local build.
-- **Only what changed** is built and sent. Nothing about a published guide is kept in git, except the server (`publish` in `state.json`).
+- **Only what changed** is built and sent. Nothing about a published guide is kept in git, except the server and the business system (`publish` in `state.json`).
 - **Feedback** comes as comments on the page. Correct the draft in the repo, not the page.
 
 ## Customizing
@@ -231,6 +231,17 @@ A new plugin version never rewrites your docs by itself. New rules (levels, voic
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 7.1.0 (to 8.0.0)
+
+To get all the new parts, write the docs again: `/app-docs:generate restart`.
+
+- **New place on the server.** Delete the pages `User Guides` and `Dev Guides` of version 7 with everything below them, then run `/app-docs:publish`. It asks for the business system and makes the new pages. Comments and public links on the old pages are gone. While a guide is still below an old page, the script doesn't publish it.
+- **Everyone who is signed in can read the Dev Guides now.** To keep one closed, see `shared/references/hosting.md`.
+- **Deployment questions.** The next run asks once for the deployment steps of each app, because the code can't show them. The answers are in `docs/.docgen/deployment/<app>.json`: change them by hand or with `/app-docs:deployment`. A missing answer is a visible gap in the guide.
+- **A page with the ERD** in the Dev Guide: all tables the app uses, with all columns, and the tables they refer to. When the code has no table definitions, the run asks for a DDL export once.
+- **A request and a response for each flow** of your own API and of partners, with a table that says which fields are mandatory.
+- **Hover in a diagram is smooth.** You see it at the next build.
 
 ### From 7.0.0 (to 7.1.0)
 

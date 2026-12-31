@@ -3,11 +3,13 @@
 
     python3 publish.py                                   publish every new or changed guide
     python3 publish.py --server <url>                    the first time: where (saved for later runs)
+    python3 publish.py --system "Payment System"         the business system of every repo that has none yet (saved in the repo)
+    python3 publish.py --system "<repo>=<system>"        the business system of one repo
     python3 publish.py --unmerged <app>                  publish text that isn't on the main branch yet, with a warning on it
     python3 publish.py --take-over <app>                 replace the guide with this title, which another repo published
     python3 publish.py login <url>                       save the token of this computer's account; asks for it
 
-Prints one JSON object. Its "action" is done, login, ask_server or stop; `again_with`: options for the next call.
+Prints one JSON object. Its "action" is done, login, ask_server, ask_system or stop; `again_with`: options for the next call.
 """
 import argparse
 import getpass
@@ -30,13 +32,12 @@ import host  # noqa: E402
 import pipeline  # noqa: E402
 import setup_check  # noqa: E402
 import workspace_page  # noqa: E402
-from guide_library import Library, LibraryError, NeedsLogin, log_in  # noqa: E402
+from guide_library import KINDS, Library, LibraryError, NeedsLogin, log_in  # noqa: E402
 
 
-NAME = {"user": "User Guide", "dev": "Dev Guide"}
-PLACE = {"user": "User Guides", "dev": "Dev Guides"}     # the pages that an administrator made for them (hosting.md)
-INVITED_ONLY = ("dev",)         # the Dev Guide names weak places in the code
-ALL_SERVICES = "All services"
+NAME = dict(zip(("user", "dev"), KINDS))
+OLD_PLACES = ("User Guides", "Dev Guides")      # of version 7: a tree for each kind of guide, for all systems
+ALL_SERVICES = "All services of %s"
 UNMERGED = {"user": "Belum disetujui: isi halaman ini berasal dari branch %s dan belum masuk ke branch utama.",
             "dev": "Not merged: this text comes from branch %s and isn't on the main branch yet."}
 
@@ -46,6 +47,7 @@ class App(NamedTuple):
     app_id: str
     state: dict
     unmerged: str       # the branch, when its text isn't on the main branch
+    system: str
 
 
 def title(app_id, guide):
@@ -82,8 +84,8 @@ def compare_with_main(repo, main, app_id, root="."):
     return "merged" if same else "unmerged"
 
 
-def read_apps(repos, allowed, report):
-    """The apps to publish. What can't be published now is added to the report."""
+def read_apps(repos, systems, allowed, report):
+    """The apps to publish. What can't be published now is added to the report. `systems`: {repo: business system}."""
     apps = []
     for repo in repos:
         state = pipeline.load_state(repo)
@@ -108,15 +110,15 @@ def read_apps(repos, allowed, report):
             elif compared == "unmerged" and app_id not in allowed:
                 report["unmerged"].append({"repo": repo.name, "app": app_id, "branch": branch})
             else:
-                apps.append(App(repo, app_id, app_state, branch if compared == "unmerged" else ""))
+                apps.append(App(repo, app_id, app_state, branch if compared == "unmerged" else "", systems[repo]))
     return apps
 
 
 # ---------------------------------------------------------------- publishing
 
 class Publisher:
-    def __init__(self, library, places, take_over, report):
-        self._library, self._places, self._report = library, places, report
+    def __init__(self, library, take_over, report):
+        self._library, self._report = library, report
         self._take_over = {title(app_id, guide) for app_id in take_over for guide in NAME}
         self._sent = {}         # {title: fingerprint} of this run, failures too: the second round would find the same
 
@@ -125,7 +127,7 @@ class Publisher:
         found = {app_id: self._library.titled(title(app_id, guide)) for app_id in app_ids}
         return {app_id: self._library.address(ids[0]) for app_id, ids in found.items() if len(ids) == 1}
 
-    def publish(self, name, guide, identity, fingerprint, build, services=None):
+    def publish(self, name, system, guide, identity, fingerprint, build, services=None):
         """`build(folder)` writes the pages and returns the problems. `services`: for the page above all services."""
         if self._sent.get(name) == fingerprint:
             return
@@ -138,12 +140,13 @@ class Publisher:
                     self._sent[name] = fingerprint
                     return
                 item = items[0]
-            if item and guide in INVITED_ONLY and not item.invited_only:
-                raise LibraryError("every member can read %s. Set its general access to \"Only people invited\"" % self._library.address(item.id))
+            old = [page for page in item.path if page in OLD_PLACES] if item else []
+            if old:
+                raise LibraryError("%s is still below the page \"%s\" of version 7. Delete that page on the server, and publish again" % (self._library.address(item.id), old[0]))
             if item and services is not None:
                 missing = sorted(set(item.details.get("services", [])) - set(services))
                 if missing:
-                    self._report["workspace_incomplete"].append({"guide": name, "missing_here": missing})
+                    self._report["overview_incomplete"].append({"guide": name, "missing_here": missing})
                     return
             if item and item.identity == identity and item.details.get("fingerprint") == fingerprint:
                 self._report["unchanged"] += 1
@@ -156,7 +159,7 @@ class Publisher:
                     self._sent[name] = fingerprint
                     return
                 details = {"fingerprint": fingerprint, **({"services": services} if services is not None else {})}
-                item_id = self._library.publish(Path(folder) / "guide", name, identity, details, self._places[guide], item)
+                item_id = self._library.publish(Path(folder) / "guide", name, identity, details, None if item else self._library.place(system, NAME[guide]), item, first=services is not None)
         except NeedsLogin:
             raise
         except LibraryError as error:
@@ -175,10 +178,10 @@ class Publisher:
             return ["%s: %s" % (page, found) for page, all_found in guide_pages.build(app.repo, app.app_id, guide, folder, edition=edition).items() for found in all_found]
         repo = dt.web_url(app.repo) or dt.git(app.repo, "remote", "get-url", "origin", check=False).strip() or app.repo.name
         identity = {"repo": repo, "app": app.app_id, "guide": guide}
-        self.publish(title(app.app_id, guide), guide, identity, guide_pages.fingerprint(app.repo, app.app_id, guide, edition), build)
+        self.publish(title(app.app_id, guide), app.system, guide, identity, guide_pages.fingerprint(app.repo, app.app_id, guide, edition), build)
 
-    def workspace(self, apps, calls, guide):
-        """The page above all services."""
+    def all_services(self, system, apps, calls, guide):
+        """The page above all services of a system."""
         in_repo = {}
         for app in apps:
             in_repo.setdefault(app.repo.name, []).append(app.app_id)
@@ -197,7 +200,7 @@ class Publisher:
                 problems += archify.build_page(draft, folder / (page + ".html"), guide_pages.GUIDES[guide]["ask_buttons"], warning=warning)
             return problems
         fingerprint = hashlib.sha256(json.dumps([texts, warning, archify.VERSION, archify.PAGE_PROGRAM.read_text(encoding="utf-8")]).encode()).hexdigest()
-        self.publish(title(ALL_SERVICES, guide), guide, {"all_services": True, "guide": guide}, fingerprint, build, sorted(app.app_id for app in apps))
+        self.publish(title(ALL_SERVICES % system, guide), system, guide, {"all_services": system, "guide": guide}, fingerprint, build, sorted(app.app_id for app in apps))
 
 
 # ---------------------------------------------------------------- where to publish
@@ -215,15 +218,32 @@ def choose_server(url, files):
     return url or next((place["server"] for place in saved if place and "team" not in place), None)     # with a team: artifact-site, before 7.0
 
 
-def save_server(server, files):
+def choose_systems(named, repos, library):
+    """({repo: business system}, [repos without one]): what the command names, or what the repo has saved. `named`: "<system>" for
+    all repos without one, or "<repo>=<system>"."""
+    for_repo = dict(name.split("=", 1) for name in named if "=" in name)
+    for_all = next((name for name in named if "=" not in name), "")
+    found = {repo: for_repo.get(repo.name) or (dt.load_json(pipeline.state_path(repo)).get("publish") or {}).get("system") or for_all for repo in repos}
+    return {repo: library.spelled(name) for repo, name in found.items() if name.strip()}, [repo for repo, name in found.items() if not name.strip()]
+
+
+def save_places(server, files, systems):
     """Returns the files that changed and that a repo keeps."""
+    wanted = {pipeline.state_path(repo): {"server": server, "system": system} for repo, system in systems.items()}
     changed = []
     for path in files:
         content = dt.load_json(path)
-        if content.get("publish") != {"server": server}:
-            dt.save_json(path, dict(content, publish={"server": server}))
+        if content.get("publish") != wanted.get(path, {"server": server}):
+            dt.save_json(path, dict(content, publish=wanted.get(path, {"server": server})))
             changed.append(path)
     return [str(path) for path in changed if path.name != dt.WORKSPACE_FILE]
+
+
+def waits_for(system, systems, apps, report):
+    """What must be published before the page above all services of a system can tell the truth."""
+    repos = {repo.name for repo, name in systems.items() if name == system}
+    names = repos | {title(app.app_id, guide) for app in apps if app.system == system for guide in NAME}
+    return [entry["app"] for entry in report["unmerged"] + report["behind"] if entry["repo"] in repos] + [entry["guide"] for entry in report["title_taken"] + report["failed"] if entry["guide"] in names]
 
 
 def publish(args):
@@ -244,24 +264,27 @@ def publish(args):
         if not url:
             return {"action": "ask_server"}
         library = Library(url)
-        try:
-            places = {guide: library.place(page, guide in INVITED_ONLY) for guide, page in PLACE.items()}
-        except LibraryError as error:
-            return {"action": "stop", "say": "%s. Nothing was published. How an administrator sets the server up: shared/references/hosting.md." % error}
-        saved_in = save_server(library.server, files)
-        report = {"published": [], "unchanged": 0, "unmerged": [], "behind": [], "title_taken": [], "failed": [], "workspace_incomplete": [], "skipped": []}
-        apps = read_apps(repos, set(args.unmerged), report)
-        publisher = Publisher(library, places, args.take_over, report)
+        unknown = [name for name in args.system if "=" in name and name.partition("=")[0] not in [repo.name for repo in documented]]
+        if unknown:
+            return {"action": "stop", "say": "No documented repo here for --system \"%s\". The repos: %s." % (unknown[0], ", ".join(repo.name for repo in documented))}
+        systems, without = choose_systems(args.system, documented, library)
+        if without:
+            return {"action": "ask_system", "repos": [repo.name for repo in without], "systems": library.systems(), "again_with": ["--server", library.server]}
+        saved_in = save_places(library.server, files, systems)
+        report = {"published": [], "unchanged": 0, "unmerged": [], "behind": [], "title_taken": [], "failed": [], "overview_incomplete": [], "overview_waits_for": {}, "skipped": []}
+        apps = read_apps(repos, systems, set(args.unmerged), report)
+        publisher = Publisher(library, args.take_over, report)
         for _ in range(2):      # the second round links to guides that the first one created
             for app in apps:
                 for guide in NAME:
                     publisher.app(app, guide)
-        waiting = [entry["app"] for entry in report["unmerged"] + report["behind"]] + [entry["guide"] for entry in report["title_taken"] + report["failed"]]
-        if kind == "workspace" and apps and not waiting:
-            for guide in NAME:
-                publisher.workspace(apps, calls, guide)
-        elif kind == "workspace":
-            report["workspace_waits_for"] = waiting
+        for system in sorted(set(systems.values())) if kind == "workspace" else []:
+            waiting, mine = waits_for(system, systems, apps, report), [app for app in apps if app.system == system]
+            if waiting:
+                report["overview_waits_for"][system] = waiting
+            elif mine:
+                for guide in NAME:
+                    publisher.all_services(system, mine, calls, guide)
     except NeedsLogin as error:
         return {"action": "login", "say": str(error), "command": host.terminal_command(Path(__file__).resolve(), "login", error.server),
                 "again_with": ["--server", error.server]}
@@ -283,6 +306,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")
     parser.add_argument("--server", help="address of the Open Agent Artifacts server")
+    parser.add_argument("--system", action="append", default=[], metavar="NAME", help="business system: for all repos without one, or <repo>=<name>")
     parser.add_argument("--unmerged", action="append", default=[], metavar="APP", help="publish this app although its text isn't on the main branch")
     parser.add_argument("--take-over", action="append", default=[], metavar="APP", help="replace the guides of this app that another repo published")
     try:

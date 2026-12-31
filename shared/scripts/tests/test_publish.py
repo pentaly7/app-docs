@@ -22,7 +22,7 @@ import guide_library  # noqa: E402
 import workspace_page  # noqa: E402
 
 PUBLISH = Path(__file__).resolve().parents[1] / "publish.py"
-PLACES = {"p-user": {"title": "User Guides", "access": "view"}, "p-dev": {"title": "Dev Guides", "access": "none"}}
+SYSTEM = "Payment System"
 
 
 class FakeLibrary(http.server.BaseHTTPRequestHandler):
@@ -40,14 +40,21 @@ class FakeLibrary(http.server.BaseHTTPRequestHandler):
             return self.answer(429, {"error": {"code": "rate_limited"}})
         if where == ["me"]:
             return self.answer(200, {"user": {"name": "dina"}, "workspaces": [{"id": "w1"}]})
-        if where == ["workspaces", "w1", "pages"]:
+        if where == ["workspaces", "w1", "pages"] and self.command == "GET":
             return self.answer(200, {"pages": [self.listed(item_id) for item_id in server.items]})
+        if where == ["workspaces", "w1", "pages"] and self.command == "POST":
+            item_id = "p%d" % len(server.items)
+            server.items[item_id] = {"title": body["title"], "parent": body["parent_id"]}
+            return self.answer(201, {"id": item_id})
         if where == ["workspaces", "w1", "artifacts"]:
             item_id = "a%d" % len(server.items)
             server.items[item_id] = {"title": body["title"], "parent": body["parent_id"], "version": 1, "files": self.files(body)}
             return self.answer(200, {"id": item_id})
         item = server.items[where[1]]
         if where[0] == "pages":
+            if self.command == "PATCH":
+                assert body == {"after": None}
+                item["first"] = True
             return self.answer(200, self.listed(where[1]))
         if where[2:] == ["versions"]:
             if body["base_version"] != item["version"] or server.conflict:
@@ -60,7 +67,7 @@ class FakeLibrary(http.server.BaseHTTPRequestHandler):
             return self.answer(404, {"error": {"code": "not_found"}}) if content is None else self.answer(200, json.loads(content))
         self.answer(200, {"live_version": item["version"]})
 
-    do_GET = do_POST = handle_request_
+    do_GET = do_POST = do_PATCH = handle_request_
 
     @staticmethod
     def files(body):
@@ -69,7 +76,7 @@ class FakeLibrary(http.server.BaseHTTPRequestHandler):
     def listed(self, item_id):
         item = self.server.items[item_id]
         return {"id": item_id, "title": item["title"], "kind": "artifact" if "files" in item else "page", "my_role": item.get("my_role", "editor"),
-                "access": item.get("access") or self.server.items[item["parent"]]["access"]}
+                "parent_id": item["parent"], "access": "workspace"}
 
     def answer(self, status, payload):
         data = json.dumps(payload).encode()
@@ -87,7 +94,7 @@ class PublishCase(unittest.TestCase):
 
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeLibrary)
-        self.server.items, self.server.refuse_next, self.server.conflict = json.loads(json.dumps(PLACES)), False, False
+        self.server.items, self.server.refuse_next, self.server.conflict = {}, False, False
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = "http://127.0.0.1:%d" % self.server.server_port
         self.env = dict(fake_computer(), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
@@ -120,7 +127,7 @@ class PublishCase(unittest.TestCase):
             return guide_library.log_in(self.url + "/", token)
 
     def publish(self, *args, where=None):
-        done = self.script(*args, where=where)
+        done = self.script(*args, *(["--system", SYSTEM] if "--server" in args and "--system" not in args else []), where=where)
         try:
             return json.loads(done.stdout)
         except ValueError:
@@ -131,6 +138,14 @@ class PublishCase(unittest.TestCase):
 
     def published(self):
         return [item["title"] for item in self.server.items.values() if "files" in item]
+
+    def place(self, title):
+        """The titles of the pages above an item, from the top."""
+        path, above = [], self.item(title)["parent"]
+        while above:
+            path.insert(0, self.server.items[above]["title"])
+            above = self.server.items[above]["parent"]
+        return path
 
     def page(self, title, page="index"):
         return self.item(title)["files"][page + ".html"].decode()
@@ -146,7 +161,7 @@ class OneRepo(PublishCase):
         self.assertEqual(self.publish()["action"], "ask_server")
         done = self.publish("--server", self.url + "/")
         self.assertEqual((done["action"], [Path(p).name for p in done["commit"]]), ("done", ["state.json"]))
-        self.assertEqual(self.saved(), {"server": self.url})
+        self.assertEqual(self.saved(), {"server": self.url, "system": SYSTEM})
         again = self.publish()
         self.assertEqual((again["published"], again["unchanged"], again["commit"]), ([], 2, []))
 
@@ -175,34 +190,51 @@ class OneRepo(PublishCase):
             self.assertEqual((action["action"], action["again_with"]), ("login", ["--server", self.url]))
             self.assertRegex(action["command"], r"publish\.py login http://127\.0\.0\.1:\d+$")
 
-    def test_each_guide_goes_to_its_place(self):
+    def test_each_guide_goes_below_its_system_and_the_pages_are_made_once(self):
         self.publish("--server", self.url)
-        user, dev = self.item("pay: User Guide"), self.item("pay: Dev Guide")
-        self.assertEqual((user["parent"], dev["parent"]), ("p-user", "p-dev"))
-        self.assertNotIn("handler.go", " ".join(content.decode() for content in user["files"].values()))
+        self.assertEqual(([SYSTEM, "User Guide"], [SYSTEM, "Dev Guide"]), (self.place("pay: User Guide"), self.place("pay: Dev Guide")))
+        self.assertNotIn("handler.go", " ".join(content.decode() for content in self.item("pay: User Guide")["files"].values()))
+        pages = len(self.server.items)
+        self.edit("user", "create", "Body", "Isi body")
+        self.publish("--unmerged", "pay")
+        self.assertEqual(pages, len(self.server.items))
 
-    def test_nothing_is_published_while_a_place_is_not_ready(self):
-        place = self.server.items["p-dev"]
-        for change, why in (({"access": "workspace"}, 'Every member can read "Dev Guides"'), ({"access": "view"}, "Every member can read"),
-                            ({"access": "none", "my_role": "viewer"}, 'can only read "Dev Guides"'), ({"title": "Other"}, 'sees no page with the title "Dev Guides"')):
-            place.update(change)
-            done = self.publish("--server", self.url)
-            self.assertEqual(done["action"], "stop")
-            self.assertIn(why, done["say"])
-        self.assertEqual(self.published(), [])
-        self.assertIsNone(self.saved())
+    def test_the_system_is_asked_for_once_with_the_ones_that_exist(self):
+        self.server.items.update({"s": {"title": "Card  system", "parent": None}, "g": {"title": "User Guide", "parent": "s"}, "o": {"title": "Lunch", "parent": None}})
+        asked = json.loads(self.script("--server", self.url).stdout)
+        self.assertEqual(("ask_system", ["pay"], ["Card  system"]), (asked["action"], asked["repos"], asked["systems"]))
+        self.assertEqual([], self.published())
+        done = self.publish("--server", self.url, "--system", "card System")
+        self.assertEqual(["Card  system", "User Guide"], self.place("pay: User Guide"), "another spelling is the same system")
+        self.assertEqual({"server": self.url, "system": "Card  system"}, self.saved())
+        self.assertTrue(done["commit"][0].endswith("state.json"))
+        self.assertEqual((2, []), (self.publish()["unchanged"], self.publish()["commit"]))
 
-    def test_a_dev_guide_that_everyone_can_read_gets_no_new_text(self):
+    def test_places_that_this_account_cannot_use(self):
+        self.server.items.update({"s": {"title": SYSTEM, "parent": None, "my_role": "viewer"}})
+        self.assertIn("can only read", self.publish("--server", self.url)["failed"][0]["problems"][0])
+        self.server.items.update({"s": {"title": SYSTEM, "parent": None}, "s2": {"title": SYSTEM, "parent": None}})
+        self.assertIn("has 2 pages for", self.publish()["failed"][0]["problems"][0])
+        self.assertEqual([], self.published())
+
+    def test_a_guide_below_the_pages_of_version_7_is_held(self):
         self.publish("--server", self.url)
-        self.item("pay: Dev Guide")["access"] = "view"
-        self.edit("dev", "create", "The body", "The new body")
-        done = self.publish("--unmerged", "pay")
-        self.assertIn("every member can read", done["failed"][0]["problems"][0])
-        self.assertNotIn("The new body", self.page("pay: Dev Guide", "create"))
+        self.server.items.update({"old": {"title": "User Guides", "parent": None}, "in-old": {"title": "Payments", "parent": "old"}})
+        self.item("pay: User Guide")["parent"] = "in-old"
+        self.edit("user", "create", "Body", "Isi body")
+        self.assertIn('still below the page "User Guides" of version 7', self.publish("--unmerged", "pay")["failed"][0]["problems"][0])
+
+    def test_the_page_of_a_system_can_be_moved(self):
+        self.publish("--server", self.url)
+        self.server.items["top"] = {"title": "Banking", "parent": None}
+        next(item for item in self.server.items.values() if item["title"] == SYSTEM)["parent"] = "top"
+        self.server.items.pop(next(key for key, item in self.server.items.items() if item["title"] == "pay: User Guide"))
+        self.publish()
+        self.assertEqual(["Banking", SYSTEM, "User Guide"], self.place("pay: User Guide"))
 
     def test_a_guide_that_a_person_moved_stays_there(self):
         self.publish("--server", self.url)
-        self.server.items["p-pay"] = {"title": "Payments", "access": "view"}
+        self.server.items["p-pay"] = {"title": "Payments", "parent": None}
         self.item("pay: User Guide")["parent"] = "p-pay"
         self.edit("user", "create", "Body", "Isi body")
         self.publish("--unmerged", "pay")
@@ -272,7 +304,7 @@ class OneRepo(PublishCase):
         self.assertEqual((self.publish()["unchanged"], len(self.published())), (2, 2))
 
     def test_an_item_that_something_else_published_is_never_replaced(self):
-        self.server.items["other"] = {"title": "pay: Dev Guide", "parent": "p-dev", "files": {"index.html": b"x"}, "version": 1}
+        self.server.items["other"] = {"title": "pay: Dev Guide", "parent": None, "files": {"index.html": b"x"}, "version": 1}
         done = self.publish("--server", self.url, "--take-over", "pay")
         self.assertEqual([entry["guide"] for entry in done["title_taken"]], ["pay: Dev Guide"])
         self.assertEqual(self.server.items["other"]["files"], {"index.html": b"x"})
@@ -309,23 +341,35 @@ class Workspace(PublishCase):
     def test_services_link_to_each_other_and_one_page_is_above_them(self):
         done = self.publish("--server", self.url, where=self.root)
         self.assertEqual([entry["guide"] for entry in done["published"]], ["pay: User Guide", "pay: Dev Guide", "wallet: User Guide", "wallet: Dev Guide",
-                                                                          "All services: User Guide", "All services: Dev Guide"], "the service that is called comes first")
+                                                                          "All services of Payment System: User Guide", "All services of Payment System: Dev Guide"], "the service that is called comes first")
         address = {entry["guide"]: entry["url"] for entry in done["published"]}
         self.assertIn("dari [pay](%s) dan ledger." % address["pay: User Guide"], self.page("wallet: User Guide", "create"))
-        above = self.page("All services: User Guide")
+        above = self.page("All services of Payment System: User Guide")
         self.assertRegex(above, r"\| \[wallet\]\(\S+\) \| Menyimpan saldo\. \| \[pay\]\(%s\) \| - \|" % re.escape(address["pay: User Guide"]))
-        self.assertEqual(self.item("All services: Dev Guide")["parent"], "p-dev")
+        self.assertEqual((self.place("All services of Payment System: Dev Guide"), self.item("All services of Payment System: Dev Guide")["first"]), ([SYSTEM, "Dev Guide"], True))
         self.assertEqual(self.publish(where=self.root)["unchanged"], 6)
 
     def test_the_page_above_all_waits_for_every_service_and_loses_none(self):
         self.publish("--server", self.url, where=self.root)
         self.edit("user", "create", "Body", "Isi body")
-        self.assertEqual(self.publish(where=self.root)["workspace_waits_for"], ["pay"])
+        self.assertEqual(self.publish(where=self.root)["overview_waits_for"], {SYSTEM: ["pay"]})
         self.repo.git("checkout", "-q", ".")
         shutil.move(str(self.wallet.path), str(self.root / ".away"))
+        done = self.publish("--system", SYSTEM, where=self.root)
+        self.assertEqual(done["overview_incomplete"][0], {"guide": "All services of Payment System: User Guide", "missing_here": ["wallet"]})
+        self.assertIn("Menyimpan saldo.", self.page("All services of Payment System: User Guide"))
+
+    def test_two_systems_in_one_folder(self):
+        self.assertIn('"wallt=Wallet System"', self.publish("--server", self.url, "--system", "wallt=Wallet System", where=self.root)["say"])
+        asked = json.loads(self.script("--server", self.url, "--system", "pay=" + SYSTEM, where=self.root).stdout)
+        self.assertEqual(["wallet"], asked["repos"])
+        self.publish("--server", self.url, "--system", "pay=" + SYSTEM, "--system", "Wallet System", where=self.root)
+        self.assertEqual((["Wallet System", "User Guide"], [SYSTEM, "User Guide"]), (self.place("wallet: User Guide"), self.place("pay: User Guide")))
+        self.assertNotIn("[wallet]", self.page("All services of Payment System: User Guide"))
+        self.assertIn("[wallet]", self.page("All services of Wallet System: User Guide"))
+        self.edit("user", "create", "Body", "Isi body")
         done = self.publish(where=self.root)
-        self.assertEqual(done["workspace_incomplete"][0], {"guide": "All services: User Guide", "missing_here": ["wallet"]})
-        self.assertIn("Menyimpan saldo.", self.page("All services: User Guide"))
+        self.assertEqual(({SYSTEM: ["pay"]}, 4), (done["overview_waits_for"], done["unchanged"]), "the other system isn't held up")
 
     def test_tables_that_services_share_and_the_same_error_of_two(self):
         table = {"name": "FEE", "refresh": {"id": "Restart."}, "ops": {"delete": {"change": "DELETE 1"}}}
