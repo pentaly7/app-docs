@@ -973,7 +973,7 @@ def cmd_validate(args):
     app_id = app_state["app_id"]
     built = _guide_pages(repo, app_id, page_files.START_PAGE if args.draft else None)
     failures = [{"rule": "page", "doc": page, "message": message} for page, found in built["problems"].items() for message in found]
-    failures += [{"rule": "flow-without-page", "doc": guide, "message": "no page and no section for: %s" % ", ".join(flows)} for guide, flows in built["flows_without_page"].items()]
+    failures += [{"rule": "flow-without-page", "doc": guide, "message": "no page for: %s" % ", ".join(flows)} for guide, flows in built["flows_without_page"].items()]
     facts_file, warnings = docs_render.facts_path(repo, app_id), []
     if facts_file.exists():
         failures += [{"rule": rule, "doc": "facts", "message": message} for rule, message in _facts_problems(repo, app_state, facts_file)]
@@ -1043,10 +1043,12 @@ def section_place(docs, sid):
 
 
 def missing_sections(repo, app_state):
-    """The sections that an app should have and that aren't written yet in both guides."""
-    there = _app_sections(repo, app_state)
-    wanted = [page_files.START_PAGE] + ["app-flow/%s" % f["id"] for f in flow_levels.active(app_state.get("flows", [])) if flow_levels.has_section(f)]
-    return [sid for sid in wanted if not (sid in there["dev"] and sid in there["op"])]
+    """The sections that an app should have and that aren't written yet in both guides, a flow without its two diagrams
+    included."""
+    there, flows = _app_sections(repo, app_state), app_state.get("flows", [])
+    wanted = [page_files.START_PAGE] + ["app-flow/%s" % f["id"] for f in flow_levels.active(flows) if flow_levels.has_page(f, flows)]
+    texts = {sid: [there[kind].get(sid) for kind in ("dev", "op")] for sid in wanted}
+    return [sid for sid in wanted if None in texts[sid] or sid != page_files.START_PAGE and any(map(page_files.missing_diagrams, texts[sid]))]
 
 
 # ---------------------------------------------------------------- facts
@@ -1375,13 +1377,14 @@ GUIDES = tuple(page_files.GUIDE.values())
 
 def cmd_briefs(args):
     """One brief per flow group (the app agent groups flows that share most of their code), so one agent
-    reads a shared core once. A flow's brief also holds the similar flows its section covers. Derived from the app state and facts; the orchestrator never writes them."""
+    reads a shared core once. A flow's brief also holds the similar flows its page covers. Derived from the app state and facts; the orchestrator never writes them."""
     import docs_render
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
     app_id = app_state["app_id"]
     written_before = markdown_docs if not has_pages(app_state) or app_state.get("markdown") else None
-    known = [f["id"] for f in app_state.get("flows", []) if flow_levels.has_section(f)]
+    known = [f["id"] for f in app_state.get("flows", []) if flow_levels.has_page(f, app_state["flows"])]
+    there = _app_sections(repo, app_state) if has_pages(app_state) else {}
     wanted = set(args.flows.split(",")) if args.flows else set(known)
     facts = docs_render.load_facts(repo, app_id)
     terms = sorted(g.get("term", "") for g in facts.get("glossary", []))
@@ -1399,7 +1402,8 @@ def cmd_briefs(args):
         brief = {"app_id": app_id, "group": group, "terms": terms,
                  "spec_dir": _specs(repo, app_id).relative_to(repo).as_posix(),
                  "flows": [{"flow": f, "level": flow_levels.level(f),
-                            "pages": {guide: page_files.draft(repo, app_id, guide, f["id"]).relative_to(repo).as_posix() for guide in GUIDES} if flow_levels.level(f) == "full" else None,
+                            "pages": {guide: page_files.draft(repo, app_id, guide, f["id"]).relative_to(repo).as_posix() for guide in GUIDES},
+                            "missing_diagrams": {guide: page_files.missing_diagrams(there.get(kind, {}).get("app-flow/%s" % f["id"], "")) for kind, guide in page_files.GUIDE.items()},
                             "written": {kind: section_place(guide_docs(repo, app_state, kind), "app-flow/%s" % f["id"])
                                         or (section_place(written_before(repo, app_state, kind), "app-flow/%s" % f["id"]) if written_before else None) for kind in ("dev", "op")},
                             "code": code_of(repo, index, app_state, f),
@@ -1418,19 +1422,18 @@ def cmd_briefs(args):
 
 def cmd_flow_pick(args):
     """Give every active flow its level: full for the given ids, short or list for the others by the rule (flow_levels.py).
-    Pages and sections of flows that are now only a row of the index, or that the code doesn't have any more, are deleted;
-    a flow that changes between full and short keeps its text until the new one is written."""
+    Pages of flows that are now documented on another one's page, or that the code doesn't have any more, are deleted."""
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
     flows, sections, removed = app_state.get("flows", []), app_state.get("sections", {}), []
     flow_levels.set_levels(flows, {f for f in args.flows.split(",") if f})
     active = flow_levels.active(flows)
     for flow in flows:
-        if flow in active and flow_levels.has_section(flow):
+        if flow in active and flow_levels.has_page(flow, flows):
             continue
         for guide in GUIDES:
             page_files.delete_flow_pages(repo, app_state["app_id"], guide, flow["id"], flow_ids(app_state))
-            page_files.place_short_flow(repo, app_state["app_id"], guide, flow["id"], None, flow_ids(app_state))
+            page_files.take_from_shared_page(repo, app_state["app_id"], guide, flow["id"], flow_ids(app_state))
         removed += [key for key in ("dev:app-flow/%s" % flow["id"], "op:app-flow/%s" % flow["id"]) if sections.pop(key, None) is not None]
     save_json(args.app_state, app_state)
     emit({"levels": flow_levels.counts(active), "removed_sections": removed})
@@ -1454,9 +1457,8 @@ def _record_flows(repo, app_state, index, flow_ids, files):
 
 
 def cmd_assemble(args):
-    """After the flow agents: put the sections of short flows on their page, merge what the agents found into the facts
-    and the app state, and record what each section was written from. An agent wrote the page of a full flow itself.
-    Work of an agent that isn't complete is reported and stays out."""
+    """After the flow agents, which wrote the pages: merge what they found into the facts and the app state, and record
+    what each page was written from. Work of an agent that isn't complete is reported and stays out."""
     import docs_render
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
@@ -1470,21 +1472,13 @@ def cmd_assemble(args):
         try:
             part = load_json(fragment / "state.json")
             flow = flows[flow_id]
-            if flow_levels.level(flow) == "short":
-                texts = {guide: (fragment / ("%s.md" % guide)).read_text(encoding="utf-8").strip() for guide in GUIDES}
-                for guide, text in texts.items():
-                    heading = page_files.HEADING_RE.match(text.split("\n", 1)[0])
-                    if not heading or heading.group(1) != flow_id:
-                        raise ValueError("%s.md doesn't start with a heading `## … {#%s}`" % (guide, flow_id))
-                for guide, text in texts.items():
-                    page_files.place_short_flow(repo, app_id, guide, flow_id, text, ids)
-                    page_files.delete_flow_pages(repo, app_id, guide, flow_id, ids)
-            else:
-                missing = [guide for guide in GUIDES if not page_files.draft(repo, app_id, guide, flow_id).exists()]
+            for guide in GUIDES:
+                page = page_files.draft(repo, app_id, guide, flow_id)
+                missing = page_files.missing_diagrams(page.read_text(encoding="utf-8")) if page.exists() else ["page"]
                 if missing:
-                    raise ValueError("no page in the guide: %s" % ", ".join(missing))
-                for guide in GUIDES:
-                    page_files.place_short_flow(repo, app_id, guide, flow_id, None, ids)
+                    raise ValueError("the %s guide has no %s for it" % (guide, " and no ".join(missing)))
+            for guide in GUIDES:
+                page_files.take_from_shared_page(repo, app_id, guide, flow_id, ids)
             if (fragment / "facts.json").exists():
                 facts = docs_render.merge_facts(facts, load_json(fragment / "facts.json"), flow_id)
             flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
@@ -1658,7 +1652,7 @@ def cmd_usage_spend(args):
 
 # Rough tokens per unit of work (without cache reads), review and humanizer included, for questions only. Measured on
 # a run of 2 apps with 30 full flows.
-COST = {"data_app": 80_000, "fresh_app": 150_000, "full_flow": 140_000, "short_flow": 35_000}
+COST = {"data_app": 80_000, "fresh_app": 150_000, "full_flow": 140_000, "short_flow": 60_000}
 
 
 def flows_cost(flows):

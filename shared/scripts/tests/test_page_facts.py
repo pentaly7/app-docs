@@ -55,6 +55,21 @@ class Tables(Facts):
         self.change("facts", many(3))
         self.assertIn("| `POST /inquiry`, `GET /reload-config`, `F0` dan 2 lainnya |", self.table("response-codes"))
 
+    def test_more_than_ten_responses_have_a_page_of_their_own(self):
+        def errors(count):
+            return lambda facts: facts.update(flow_details={"inquiry": {"errors": [{"caller_gets": "`%02d`" % (n // 2), "when": {"en": "c%d" % n, "id": "c%d" % n}} for n in range(count)]}})
+        self.change("facts", errors(10))
+        self.assertEqual(12, len(self.table("response-codes").splitlines()))
+        self.assertNotIn("all-responses", page_facts.GuideFacts(self.folder, "gateway", "user", {"index": "# x"}).pages)
+        self.change("facts", errors(11))
+        for guide in ("user", "dev"):
+            start = self.table("response-codes", guide, inquiry="# x")
+            self.assertIn("](all-responses.html)", start)
+            self.assertIn("`00` · `01` · `02` · `03` · `04` · `05`", start, "the search of the server reads only this page")
+            page = self.page("all-responses", guide, index="# x", inquiry="# x")
+            self.assertEqual(11, sum(line.startswith("| `") for line in page.splitlines()))
+            self.assertIn("| [POST /inquiry](inquiry.html) |", page)
+
     def test_removed_flows_are_in_no_table(self):
         self.change("apps", lambda app: app["flows"][0].update(status="removed"))
         for block in ("flow-index", "response-codes", "log-index"):
@@ -84,8 +99,9 @@ class Tables(Facts):
     def test_flows_without_a_page(self):
         def missing(**drafts):
             return page_facts.GuideFacts(self.folder, "gateway", "user", drafts).flows_without_page()
-        self.assertEqual(["inquiry", "reload-config"], missing(), "a flow of the level list needs no page")
-        self.assertEqual([], missing(inquiry="# x", **{"other-flows": "## x {#reload-config}"}))
+        self.assertEqual(["inquiry", "reload-config", "health"], missing())
+        self.assertEqual([], missing(inquiry="# x", health="# x", **{"reload-config": "# x"}))
+        self.assertEqual(["health"], missing(inquiry="# x", **{"other-flows": "## x {#reload-config}"}), "the section that docs from before 7.1 have counts")
 
 
 class DataPages(Facts):

@@ -43,6 +43,25 @@ Inquiry berhasil jika caller menerima HTTP `200` **dan** `respCode` sukses. HTTP
 | r2 | Status belum dikenal | Partner sudah menjawab. Tambahkan statusnya lewat halaman [ubah data](data-partner-rc-map.html#insert). | rc68-flow | unknown1 |
 | r3 | Partner tidak menjawab | Request mungkin sudah sampai. Tanyakan `transid` ke partner. | rc68-flow | silent1 |
 
+## Siapa memanggil siapa? {#calls}
+
+@sequence id=inquiry-calls title="Inquiry yang berhasil"
+| actor pemanggil | Caller | external |
+| actor app | Billing gateway | backend |
+| actor mitra | Partner | external |
+| actor db | Database | database |
+| pemanggil | app | POST /inquiry |
+| app | mitra | minta data tagihan |
+| mitra | app | status dan tagihan | return |
+| app | db | simpan dua row log |
+| app | pemanggil | respCode dan tagihan | return |
+
+@details diagram=inquiry-calls
+| pemanggil | Mengirim request dan membaca `respCode`. |
+| app | Memeriksa request, meminta data ke partner, lalu mengubah status partner menjadi `respCode`. |
+| mitra | Batas waktunya ada di config `CLIENT.PARTNER.TIMEOUT`. |
+| db | Row disimpan di `TXN_LOG` dan `LEDGER_TRANS`. Response tidak berubah walaupun penyimpanan gagal. |
+
 ## Bagaimana alur lengkapnya? {#flow}
 
 @workflow id=inquiry-full title="Alur lengkap inquiry"

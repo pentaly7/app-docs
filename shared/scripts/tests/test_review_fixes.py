@@ -50,19 +50,19 @@ class ReviewFixes(PagedApp):
     def test_keep_blocks_survive_a_rewrite(self):
         self.assemble()
         kept = "<!-- app-docs:keep -->\nDeploy lewat ArgoCD, app `pay-prod`.\n<!-- /app-docs:keep -->"
-        self.edit("user", "other-flows", "1. Tidak ada", kept + "\n\n1. Tidak ada")
+        self.edit("user", "refund", "1. Tidak ada", kept + "\n\n1. Tidak ada")
         snap = str(self.repo.path / "keep.json")
         self.assertEqual(self.tool("keep-snapshot", "--out", snap, code=0)["blocks"], 1)
         self.assertEqual(self.tool("keep-restore", "--before", snap, code=0)["restored"], [])
-        self.edit("user", "other-flows", kept, "Deploy lewat ArgoCD, app `pay-prod`.")
+        self.edit("user", "refund", kept, "Deploy lewat ArgoCD, app `pay-prod`.")
         self.assertEqual(self.tool("keep-restore", "--before", snap, code=0)["restored"], [], "only its marker lines are gone")
-        self.edit("user", "other-flows", "Deploy lewat ArgoCD, app `pay-prod`.", "")
+        self.edit("user", "refund", "Deploy lewat ArgoCD, app `pay-prod`.", "")
         self.assertEqual(self.tool("keep-restore", "--before", snap, code=0)["restored"], ["op:app-flow/refund"])
-        self.assertIn(kept, self.page("user", "other-flows"))
+        self.assertIn(kept, self.page("user", "refund"))
         plan = self.load(self.tool("humanize-plan", "--skill", "none")["plan"])
         self.assertFalse(any("ArgoCD" in p["text"] for p in plan["paragraphs"]), "the humanizer never sees keep blocks")
-        self.assertIn("ArgoCD", self.shown("user", "other-flows"))
-        self.assertNotIn("app-docs:keep", self.shown("user", "other-flows"))
+        self.assertIn("ArgoCD", self.shown("user", "refund"))
+        self.assertNotIn("app-docs:keep", self.shown("user", "refund"))
 
     def test_a_keep_block_whose_section_is_gone_moves_to_the_start_page(self):
         snap = self.repo.path / "keep.json"

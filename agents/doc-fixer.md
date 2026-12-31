@@ -9,7 +9,7 @@ You correct what you are told, nothing more. Your prompt gives you the repo root
 
 Read `<Shared>/references/conventions.md` §3–7 (and §13 for the data guide), `page-guide.md` §1–4, §7 and §8, and, if any finding has `target: "facts"` or touches the data guide, `facts-schema.md`. Nothing else from the references.
 
-The pages are drafts in `docs/<app>/pages/user/` and `docs/<app>/pages/dev/`: `index`, `other-flows` with a section per short flow, and a page per full flow. Edit those files. Never change the Markdown guides of an older version, nor the built HTML.
+The pages are drafts in `docs/<app>/pages/user/` and `docs/<app>/pages/dev/`: `index` and a page per flow (docs from before 7.1 can have a section per short flow on `other-flows`). Edit those files. Never change the Markdown guides of an older version, nor the built HTML.
 
 ## Findings
 

@@ -96,7 +96,7 @@ class Convert(unittest.TestCase):
         self.assertEqual([f["flow"]["id"] for b in briefs for f in b["flows"]], ["refund"], "the page of create exists")
         self.assertEqual(read_page(self.repo.path, "pay", "dev", "create"), PAGES["create"])
         self.assertIn("Lewat ArgoCD.", read_page(self.repo.path, "pay", "user"), "hand-written text has a place on the pages")
-        self.assertIn("{#refund}", read_page(self.repo.path, "pay", "user", "other-flows"))
+        self.assertIn("{#refund}", read_page(self.repo.path, "pay", "user", "refund"))
         self.assertEqual((self.repo.path / "docs/pay/operator-guide.md").read_text(encoding="utf-8"), markdown)
         self.assertIn("pay  ✅ convert", action["say"])
         self.assertIn("`git rm -rq docs/pay/dev-guide.md docs/pay/operator-guide.md docs/pay/diagrams`", action["say"])

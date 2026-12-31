@@ -1,26 +1,27 @@
 """The page above all services of a workspace: which services there are, who calls whom, which tables they share, and every
-response code. Made from the start pages and the facts of the services, without an agent. One for each guide.
+response code. Made from the start pages and the facts of the services, without an agent. One for each guide. A long list of
+response codes has a page of its own.
 """
 import docs_render as dr
 import flow_levels
-from page_facts import as_page_line
+from page_facts import RESPONSES_PAGE, as_page_line, response_lists
 
 WORDS = {
     "user": {
         "title": "Semua service: mulai dari mana?", "answer": "Halaman ini berisi %d service. Cari [response code](block:rc) yang diterima, atau pilih [service](block:services).",
         "services": ("Service apa saja yang ada?", ["Service", "Fungsi", "Memanggil", "Dipanggil oleh"]),
         "data-tables": ("Tabel mana yang dipakai beberapa service?", ["Tabel", "Service", "Setelah diubah", "SQL"]),
-        "rc": ("Apa arti response code yang diterima?", ["Yang diterima", "Penyebab", "Service"]),
+        "rc": "Apa arti response code yang diterima?",
         "none": "Tidak ada.", "same": "sama", "different": "berbeda, ikuti halaman service masing-masing"},
     "dev": {
         "title": "All services: where do you start?", "answer": "This page covers %d services. Pick a [service](block:services), or find the service behind a [response](block:rc).",
         "services": ("Which services exist?", ["Service", "What it does", "Calls", "Called by"]),
-        "rc": ("Which service returns each response?", ["Response", "Condition", "Service"]),
+        "rc": "Which service returns each response?",
         "none": "None."}}
 
 
-def draft(services, guide, addresses):
-    """The archify draft of the page. `services`: [{"service", "repo", "app_state", "facts", "calls": [service]}] in the
+def drafts(services, guide, addresses):
+    """{page name: its archify draft}. `services`: [{"service", "repo", "app_state", "facts", "calls": [service]}] in the
     order of the workspace. `addresses`: {service: URL of this guide}."""
     words = WORDS[guide]
 
@@ -35,7 +36,9 @@ def draft(services, guide, addresses):
                                  named([o["service"] for o in services if s["service"] in o["calls"]]) or "-"] for s in services])
     if guide == "user":
         out += section("data-tables", _shared_tables(services, named, words))
-    return "\n".join(out + section("rc", _responses(services, guide, named))) + "\n"
+    start, page = response_lists(guide, _responses(services, guide, named), "Service")
+    out += ["", "## %s {#rc}" % words["rc"], "", *start]
+    return {name: "\n".join(lines) + "\n" for name, lines in (("index", out), (RESPONSES_PAGE, page)) if lines}
 
 
 def _responses(services, guide, named):
@@ -47,7 +50,7 @@ def _responses(services, guide, named):
                 when, cause = error.get("when") or {}, error.get("cause") or {}
                 key = (error.get("caller_gets") or error.get("status") or "-", when.get("en", "") if guide == "dev" else cause.get("id") or when.get("id", ""))
                 found.setdefault(key, {})[s["service"]] = True
-    return [[*key, named(who)] for key, who in sorted(found.items())]
+    return [(*key, named(who)) for key, who in sorted(found.items())]
 
 
 def _shared_tables(services, named, words):

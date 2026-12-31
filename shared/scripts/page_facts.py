@@ -3,8 +3,8 @@
     @from-facts config
 
 The tables are those of docs_render.py, plus three that need the pages: `response-codes` (every error of every flow, with a
-link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages have no draft: they are made
-here from the facts' `data`. Which table goes where: references/page-guide.md. Used by guide_pages.py.
+link to its page), `log-index` with such links, and `data-tables`. The User Guide's data pages and the page with a long list
+of responses have no draft: they are made here. Which table goes where: references/page-guide.md. Used by guide_pages.py.
 """
 import re
 from typing import NamedTuple, Optional
@@ -18,6 +18,8 @@ import review_rules
 # The start page begins with these sections, in this order, whatever the order in its draft. The others follow.
 START_ORDER = ["config", "flows", "data-tables", "rc", "logs"]
 DATA_PAGE = "data"
+RESPONSES_PAGE = "all-responses"
+RESPONSES_ON_START_PAGE = 10    # a longer list has a page of its own
 LINE_RE = re.compile(r"^@from-facts[ \t]+(\S+)[ \t]*$")
 MARK_RE = re.compile(r'^@callout\b.*\btitle="(Unverified|Contradiction|Security finding)"')
 MARKS = {"notes:unverified": "Unverified", "notes:contradictions": "Contradiction", "notes:security": "Security finding"}
@@ -46,10 +48,14 @@ class GuideFacts:
         self.facts = dr.load_facts(repo, app_id)
         self.ctx = _Context(repo, self.app_state, KIND[guide], self._place)
         self._made = {_data_page(table): table for table in self._data_tables()}
-        self.pages = sorted({*drafts, *self._made, *([DATA_PAGE] if self._made else [])})
+        self._responses, self._responses_page = response_lists(guide, self._response_rows(), "Flow")
+        self.pages = sorted({*drafts, *self._made, *([DATA_PAGE] if self._made else []), *([RESPONSES_PAGE] if self._responses_page else [])})
 
     def lines(self, page):
         """The full draft of a page, tables included: ([Line], [problems])."""
+        if page == RESPONSES_PAGE and self._responses_page:
+            problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
+            return [Line(text, "facts flow_details", True, None) for text in self._responses_page], problems
         if page == DATA_PAGE and self._made or page in self._made:
             texts = self._data_table_page(self._made[page]) if page in self._made else DATA_START + self._table("data-tables") + DATA_ORDER
             problems = ["this page is made from the facts: delete its draft"] if page in self.drafts else []
@@ -86,12 +92,20 @@ class GuideFacts:
     def written_from(self, page):
         """A line that says which commit a page was written from: the oldest one of its sections. "" when that isn't recorded."""
         texts = self.drafts.get(page)
-        ids = {dt.DATA_SECTION} if texts is None else {section for _, section in page_files.sections(page, texts.splitlines(), dt.flow_ids(self.app_state))}
+        ids = self._made_from(page) if texts is None else {section for _, section in page_files.sections(page, texts.splitlines(), dt.flow_ids(self.app_state))}
         records = [self.app_state.get("sections", {}).get("%s:%s" % (self.ctx.kind, section), {}) for section in ids]
         if not records or not all(record.get("sha") for record in records):
             return ""
         oldest = min(records, key=lambda record: record.get("date") or "")
         return WRITTEN_FROM[self.guide] % (oldest["sha"][:8], ", ".join(filter(None, [oldest.get("branch"), oldest.get("date")])))
+
+    def _made_from(self, page):
+        return ["app-flow/%s" % f["id"] for f in self._flows().values() if self._place(f)] if page == RESPONSES_PAGE else [dt.DATA_SECTION]
+
+    def flow_problems(self, page):
+        """What a flow's page must have and hasn't."""
+        missing = page_files.missing_diagrams(self.drafts[page]) if page in self._flows() else []
+        return ["the page has no @%s: every flow has a sequence and a workflow (page-guide.md §3)" % name for name in missing]
 
     def _errors(self, section):
         """A callout for each error of the section that two corrections didn't solve."""
@@ -111,34 +125,29 @@ class GuideFacts:
         return [block for block in SHOWN[self.guide] if block not in shown] if self.facts else []
 
     def flows_without_page(self):
-        flows = flow_levels.active(self.app_state.get("flows", []))
-        return [f["id"] for f in flows if flow_levels.has_section(f) and not self._place(f)]
+        flows = self.app_state.get("flows", [])
+        return [f["id"] for f in flow_levels.active(flows) if flow_levels.has_page(f, flows) and not self._place(f)]
+
+    def _flows(self):
+        return {f["id"]: f for f in flow_levels.active(self.app_state.get("flows", []))}
 
     def _place(self, flow, section=None):
         """The address of the text about a flow, or None while it has no page. `section`: where to go on a page of its own."""
         flow_id = flow_levels.lead_id(flow, self.app_state["flows"])
         if flow_id in self.drafts:
             return "%s.html%s" % (flow_id, "#" + section if section in _sections(self.drafts[flow_id]) else "")
-        return "%s.html#%s" % (page_files.SHORT_FLOWS_PAGE, flow_id) if flow_id in _sections(self.drafts.get(page_files.SHORT_FLOWS_PAGE, "")) else None
+        return "%s.html#%s" % (page_files.SHARED_PAGE, flow_id) if flow_id in _sections(self.drafts.get(page_files.SHARED_PAGE, "")) else None
 
     def _table(self, block):
         """The Markdown lines of one table. Raises KeyError when there is no such table."""
         return [as_page_line(line) for line in self._rendered(block)]
 
     def _rendered(self, block):
-        t, dev = self.ctx.text, self.guide == "dev"
+        t = self.ctx.text
         none = dr.NONE[self.ctx.kind]
-        flows = {f["id"]: f for f in flow_levels.active(self.app_state.get("flows", []))}
+        flows = self._flows()
         if block == "response-codes":
-            rows = {}
-            for flow_id, detail in self.facts.get("flow_details", {}).items():
-                for error in detail.get("errors", []) if flow_id in flows else []:
-                    key = (error.get("caller_gets") or error.get("status") or "-", t(error.get("when")) if dev else t(error.get("cause")) or t(error.get("when")))
-                    rows.setdefault(key, []).append(self.ctx.flow(flows[flow_id], "flow" if dev else "rc"))
-            header = ["Response", "Condition", "Flow"] if dev else ["Yang diterima", "Penyebab", "Flow"]
-            more = "%s and %d more" if dev else "%s dan %d lainnya"      # an error of a shared check can come from every flow
-            named = [(key, ", ".join(links) if len(links) < 5 else more % (", ".join(links[:3]), len(links) - 3)) for key, links in sorted(rows.items())]
-            return dr.table_lines(header, [[*key, links] for key, links in named], none)
+            return self._responses
         if block == "log-index":
             rows = [[dr.as_code(log.get("message")), log.get("level", ""), t(log.get("when")), t(log.get("meaning")),
                      ", ".join(self.ctx.flow(flows[f], "rc") for f in log.get("_by", []) if f in flows)] for log in self.facts.get("logs", [])]
@@ -152,6 +161,16 @@ class GuideFacts:
         if (name in ("errors", "side-effects", "if-failed", "similar") and flow_id not in flows):
             raise KeyError(block)
         return dr.render_block(block, self.facts, self.ctx, "app-flow/%s" % flow_id if flow_id in flows else page_files.START_PAGE)
+
+    def _response_rows(self):
+        """[(what the caller gets, condition or cause, links to the flows)], one row per cause."""
+        t, dev, flows, rows = self.ctx.text, self.guide == "dev", self._flows(), {}
+        for flow_id, detail in self.facts.get("flow_details", {}).items():
+            for error in detail.get("errors", []) if flow_id in flows else []:
+                key = (error.get("caller_gets") or error.get("status") or "-", t(error.get("when")) if dev else t(error.get("cause")) or t(error.get("when")))
+                rows.setdefault(key, []).append(self.ctx.flow(flows[flow_id], "flow" if dev else "rc"))
+        more = "%s and %d more" if dev else "%s dan %d lainnya"      # an error of a shared check can come from every flow
+        return [(*key, ", ".join(links) if len(links) < 5 else more % (", ".join(links[:3]), len(links) - 3)) for key, links in sorted(rows.items())]
 
     def _marks(self, title):
         """The callouts with this title on all pages of the guide, with a link to the section of each."""
@@ -273,6 +292,37 @@ def as_page_line(line):
     parts = re.split(r"(`[^`]*`)", line)
     parts[::2] = [re.sub(r"(?<!\\)<(?=[A-Za-z/!])|~~|(?<![\*\\])\*(?!\*)", lambda found: "".join("\\" + c for c in found.group(0)), text) for text in parts[::2]]
     return "".join(parts)
+
+
+RESPONSE_WORDS = {
+    "user": {"header": ["Yang diterima", "Penyebab"], "many": "Ada %d response. Buka [daftar response, penyebab, dan %s](%s.html). Response yang bisa diterima:", "page": """# Response apa yang diterima, dan apa penyebabnya? {#responses}
+
+Cari response yang diterima, lalu buka %s di baris itu. **Satu response bisa punya beberapa penyebab**, satu baris untuk setiap penyebab. Kembali ke [halaman awal](index.html).
+
+@answer span=12 scope="User Guide · semua response"
+
+## Response dan penyebabnya {#list}
+"""},
+    "dev": {"header": ["Response", "Condition"], "many": "There are %d responses. Open the [list of responses, conditions and %ss](%s.html). What a caller can get:", "page": """# Which code returns each response? {#responses}
+
+Find the response, then open the %s in its row. **One response can have more than one condition**, with one row for each. Back to the [start page](index.html).
+
+@answer span=12 scope="Dev Guide · all responses"
+
+## Responses and their conditions {#list}
+"""}}
+
+
+def response_lists(guide, rows, place):
+    """(lines for the start page, lines of the page RESPONSES_PAGE or None) for [(response, cause, links)]. `place`: what the
+    links open, "Flow" or "Service"."""
+    words = RESPONSE_WORDS[guide]
+    table = [as_page_line(line) for line in dr.table_lines([*words["header"], place], rows, dr.NONE[KIND[guide]])]
+    if len(rows) <= RESPONSES_ON_START_PAGE:
+        return table, None
+    # the search of the server that hosts the guides reads only the start page
+    codes = " · ".join(dict.fromkeys(code for code, _, _ in rows))
+    return [words["many"] % (len(rows), place.lower(), RESPONSES_PAGE), "", as_page_line(codes)], (words["page"] % place.lower()).splitlines() + table
 
 
 DATA_START = """# Data mana yang diubah manual, dan bagaimana urutannya? {#data-guide}

@@ -10,8 +10,8 @@ Each guide is a folder of HTML pages that opens from disk and from any web serve
 | Page | What it answers |
 |---|---|
 | Start page | What the app does, its config, all flows, the data that people change by hand, all response codes, all log messages; then the architecture, where data goes, how to run it, who owns it |
-| A page per risky flow | Every branch as a diagram, with the steps beside it. A click on a box shows what it does |
-| Other flows | A short section per flow with less risk |
+| A page per flow | Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
+| All responses | Every response with its cause and its flow, when there are more than 10. The start page then links to it |
 | Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
 
 Agents write one draft per page into `/docs` (text files that you review in a merge request), and every table comes from one facts file per app. Fresh-context agents review the pages against the code (the Elephant-Goldfish pattern). A script builds the HTML with [archify](https://github.com/tt-a1i/archify) and refuses a page with a box without a text, a wrong code reference, a card number or a secret.
@@ -71,15 +71,15 @@ Not every flow (HTTP and gRPC endpoint, consumer, job, ISO 8583 MTI and processi
 
 | Level | What you get | Which flows |
 |---|---|---|
-| Full | A page of its own: every branch as a diagram with steps, and the calls in order when it calls another system | Moves money, hard to reverse, or calls another system. At most 15 per app, riskiest first |
-| Short | A section on the page "Other flows": steps, errors, what to check when it fails. No diagram | Every other flow that changes or decides something |
-| List | One row of the flow table | Plain reads, health checks, and flows covered by a similar one |
+| Full | A page with every branch as a diagram with steps, and the calls in order. Opus reviews it | Moves money, hard to reverse, or calls another system. At most 15 per app, riskiest first |
+| Short | A smaller page with the same two diagrams. Sonnet reviews it | Every other flow, plain reads and health checks too |
+| List | A row on the page of a similar flow | Flows covered by a similar one |
 
-**Similar flows** share one section: ten "create" endpoints with the same steps on ten tables get one section and a table of what is different in each. Flows with different risks are never put together.
+**Similar flows** share one page: ten "create" endpoints with the same steps on ten tables get one page and a table of what is different in each. Flows with different risks are never put together.
 
 An app with more than 10 flows asks you which are full:
 - **Plugin's pick:** the rule above. **All.** Or **patterns**, comma-separated: `payment/*` matches entry paths, `0200/*` an MTI's flows, `POST /v1/*` routes.
-- **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short section.
+- **One more full flow** later: add its id to `apps.<id>.flow_pick.include` in `docs/.docgen/state.json` and run update. The report lists risky flows that have only a short page.
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
 - **Chunks:** when the flows cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
@@ -114,11 +114,11 @@ generate/update (your session, on Sonnet) → pipeline.py start / done / next �
                every script step between agents, checks on each agent's output, resume, the report
   └─ per app, per job (fresh, update)
        app-documenter (Sonnet)        → start page of both guides, facts file, flow inventory
-       pick                           → you: its questions, which flows get a page of their own, chunks
+       pick                           → you: its questions, which flows are full, chunks
        per chunk (one flow group, all flows, or the data pages):
-         page-writer (Sonnet) × N     → one per group of flows sharing code: pages or short sections, flow facts
+         page-writer (Sonnet) × N     → one per group of flows sharing code: a page per flow, flow facts
          data-documenter (Sonnet)     → (data chunk) tables → you confirm them → the data facts
-         assemble                     → short sections onto their page, facts into the facts file
+         assemble                     → both diagrams on every page, facts into the facts file
          goldfish-reviewer (Opus)     → fresh context: full flows and the data guide vs. code
          section-reviewer (Sonnet)    → fresh context: the start page and short flows; a serious finding → Opus reads that section
          doc-fixer (Sonnet)           → applies findings, reading only the code lines each one cites
@@ -203,6 +203,13 @@ A new plugin version never rewrites your docs by itself. New rules (levels, voic
 - your answers to agents' questions, and your saved choice of full flows
 
 Commit your docs first: the old files are only kept until the new ones are finished.
+
+### From 7.0.0 (to 7.1.0)
+
+- **Every flow has a page with a sequence diagram and a flow diagram,** in both guides. The page "Other flows" is gone. The next `/app-docs:generate` or `/app-docs:update` writes the pages and diagrams that your docs don't have, and keeps the text that is there. That costs tokens for every small flow: limit a run with `max-apps N`. Until then you can still publish the old pages.
+- **The architecture has a frame around each server, database, file store or other system,** and isn't one column any more when a system calls back. You see it at the next build. A new draft names the frames (`@groups`); an old one gets a frame per kind of box.
+- **More than 10 response codes** get a page of their own, linked from the start page. You see it at the next build.
+- **An app with more than about 90 pages** needs a higher `OAA_ARTIFACT_MAX_MB` on the server (`shared/references/hosting.md`).
 
 ### From 6.0.0 (to 7.0.0)
 

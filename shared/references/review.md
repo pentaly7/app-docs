@@ -24,16 +24,17 @@ Work section by section. `code` (for a flow) and `files` say where to start in t
 - `index`: the commands, ports, paths, the order at startup and what stops it, the systems and tables in the diagrams, the keys in the ERD. Read the entry point, the build and deploy files, the config loading, the clients and the DDL.
 - Response codes, log messages, symptoms, alerts: is each check something an operator can actually do, and does the code back it (the log message exists, the alert rule exists in the repo, the symptom follows from the code)?
 
-- Short sections (`level: "short"`) have no diagrams by design. Check their steps, errors and side effects. Missing detail is a finding only when a reader would act wrongly.
+- Short flows (`level: "short"`) have small pages by design: two diagrams, their steps, errors and side effects. Check all of them. Missing detail in the text is a finding only when a reader would act wrongly.
 - Similar flows (`similar` in the plan): open the code of at least one per group. A flow whose steps or error exits differ from the lead's, and whose row in the "same steps" table doesn't say so, is a `high` accuracy finding.
-- A flow that moves money, calls another system or makes a change that can't be reversed, while its `effects` in the app state don't say so, is a `high` finding. A risky flow with the right `effects` and a short section isn't: the limit or the dev decided that.
+- A flow that moves money, calls another system or makes a change that can't be reversed, while its `effects` in the app state don't say so, is a `high` finding. A risky flow with the right `effects` and a short page isn't: the limit or the dev decided that.
 
 **Audience fit**
 - Dev guide: could a new developer find where to change behavior X using only this doc? Is it concise, with no filler and no restating?
 - User Guide: could an operator who never reads code go from a symptom ("payments stuck in PENDING") to what to check? Does every error box have its row in the table `rc`, and a `flow_details` error entry with an `id` cause and check? Is each check actionable, never just "hubungi developer"? (Tone isn't your job here. The humanizer runs after you.)
-- For each flow with `level: "full"`, compare the **full flow with the code**: list the branches the code can take (error exits, retries, timeouts, flags, fallbacks) and check each one has its box, with its condition, and what follows it. A missing branch is a `high` accuracy finding. So is a box, arrow or step that says something the code doesn't do.
+- For each flow, compare the **full flow with the code**: list the branches the code can take (error exits, retries, timeouts, flags, fallbacks) and check each one has its box, with its condition, and what follows it. A missing branch is a `high` accuracy finding. So is a box, arrow or step that says something the code doesn't do.
 - The two pages of a flow show the same boxes and arrows. A difference is a finding.
-- **Calls (Dev Guide):** the order of the messages and who sends them.
+- **Architecture:** each box is in the frame of the place where it runs. A server name that the repo doesn't show is a finding.
+- **Calls:** the order of the messages and who sends them.
 - With `state_machines` in the app state, for `index`: check each machine against the code (state-machines.md). Grep every write to its field (assignments, `UPDATE … SET`, library calls, cron jobs, other apps' consumers). A write with no matching transition is a `high` accuracy finding. So is a transition the code can't make. The User Guide's table must say what to check when a record is stuck in each non-final state.
 - Layout, colors and wording are never findings: a script draws the diagrams and checks the layout.
 

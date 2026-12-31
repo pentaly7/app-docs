@@ -39,7 +39,8 @@ def to_pages(repo, app_state):
     for error in app_state.get("open_errors", []):
         error["section"] = _new_section(error["section"])
     missing = set(dt.missing_sections(repo, app_state))
-    written = {"app-flow/%s" % f["id"]: f for f in flow_levels.active(app_state.get("flows", [])) if flow_levels.has_section(f)}
+    flows = app_state.get("flows", [])
+    written = {"app-flow/%s" % f["id"]: f for f in flow_levels.active(flows) if flow_levels.has_page(f, flows)}
     files = {}
     if page_files.START_PAGE not in missing:
         files.update({"dev:index": start_files, "op:index": start_files})

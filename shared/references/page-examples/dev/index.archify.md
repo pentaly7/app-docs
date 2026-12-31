@@ -38,6 +38,13 @@ The billing gateway receives bill requests from a caller, asks the partner, and 
 | repo > db | insert |
 | repo > saf | on connection error |
 
+@groups diagram=app-architecture
+| Callers | caller |
+| Application server | service, rcstore, repo |
+| Database server | db |
+| Files on the application server | saf |
+| Partner | partner |
+
 @details diagram=app-architecture
 | caller | Sends `POST /inquiry` with the header `api_key`. |
 | service | Calls the partner, maps the status, and starts the log writes. |

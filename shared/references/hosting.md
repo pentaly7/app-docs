@@ -6,6 +6,7 @@
 
 1. **Server.** Follow its `docs/en/quickstart.md` and `docs/en/deployment.md` (one Docker container or one program, behind your HTTPS proxy). Set:
    - `OAA_PUBLIC_URL`: the address that people use.
+   - `OAA_ARTIFACT_MAX_MB`: the largest size of one guide, 64 when you leave it out. One page is about 0.7 MB, so a guide with more than about 90 pages needs a higher number.
    - `OAA_ADMIN_EMAIL`, `OAA_ADMIN_PASSWORD`: the first administrator.
    - `OAA_OIDC_ISSUER`, `OAA_OIDC_CLIENT_ID`, `OAA_OIDC_CLIENT_SECRET`, `OAA_OIDC_ALLOWED_DOMAINS`: the company login. The redirect address for the provider is `<OAA_PUBLIC_URL>/api/v1/auth/oidc/callback`.
    - `OAA_OIDC_DEFAULT_ROLE=viewer`. The default is `editor`: everyone could then change pages.

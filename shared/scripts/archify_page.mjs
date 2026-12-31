@@ -1,6 +1,7 @@
 // node archify_page.mjs <archify folder> <draft> <page> <options>
 //
-// The options are a JSON object: askButtons (boolean), note and warning (plain text below the title, "" for none).
+// The options are a JSON object: askButtons (boolean), note and warning (plain text below the title, "" for none), and
+// groupNames ({box type: name}, for an architecture without @groups).
 //
 // Writes one guide page from a draft, and prints the problems to correct as a JSON list ([] when the page was written).
 // archify.py runs this program: only archify's own functions can turn off the "Ask" buttons and fill the popups.
@@ -10,15 +11,22 @@
 //
 //     @details diagram=inquiry-full
 //     | e401 | The caller gets `401`. No row is written. |
+//
+// An architecture shows where each box is, a server or a database for example, as a frame around the boxes:
+//
+//     @groups diagram=app-architecture
+//     | Application server | gateway, store |
+//     | Database server | db |
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HOUSE_STYLE = { locale: 'en', style: 'clean', feedback_links: false, allow_relative_links: true };
-const DETAILS = /^@details diagram=(\S+)[ \t]*\n((?:\|.*(?:\n|$))+)/gm;
+const LISTS = /^@(details|groups) diagram=(\S+)[ \t]*\n((?:\|.*(?:\n|$))+)/gm;
+const LIST_ROWS = { details: [/^\|\s*([\w-]+)\s*\|\s*(.+?)\s*\|\s*$/, '| box | text |'], groups: [/^\|\s*([^|]+?)\s*\|\s*([\w-]+(?:\s*,\s*[\w-]+)*)\s*\|\s*$/, '| name | box, box |'] };
 
 const [archify, draftArgument, page, options] = process.argv.slice(2);
-const { askButtons, note, warning } = JSON.parse(options);
+const { askButtons, note, warning, groupNames } = JSON.parse(options);
 const draftPath = path.resolve(draftArgument);
 const load = file => import(pathToFileURL(path.join(archify, file)));
 const { parseExplainer } = await load('explainer/parse.mjs');
@@ -33,20 +41,22 @@ function finish(problems) {
   process.exit();
 }
 
-function takeDetails(draft) {
-  const details = new Map(), problems = [];
+// { details, groups }: each { diagram id: Map(first cell of a row, second cell) }
+function takeLists(draft) {
+  const lists = { details: new Map(), groups: new Map() }, problems = [];
   const lineOf = offset => draft.slice(0, offset).split('\n').length;
-  const text = draft.replace(DETAILS, (block, diagram, rows, offset) => {
-    const texts = details.get(diagram) ?? details.set(diagram, new Map()).get(diagram);
+  const text = draft.replace(LISTS, (block, list, diagram, rows, offset) => {
+    const found = lists[list].get(diagram) ?? lists[list].set(diagram, new Map()).get(diagram);
+    const [form, example] = LIST_ROWS[list];
     rows.trimEnd().split('\n').forEach((row, index) => {
-      const [, box, detail] = row.match(/^\|\s*([\w-]+)\s*\|\s*(.+?)\s*\|\s*$/) ?? [];
-      if (box) texts.set(box, detail);
-      else problems.push(`line ${lineOf(offset) + 1 + index}: write a details row as | box | text |`);
+      const [, first, second] = row.match(form) ?? [];
+      if (first) found.set(first, second);
+      else problems.push(`line ${lineOf(offset) + 1 + index}: write a ${list} row as ${example}`);
     });
     return block.replace(/[^\n]/g, ''); // the empty lines keep archify's line numbers right
   });
-  for (const { index } of text.matchAll(/^@details/gm)) problems.push(`line ${lineOf(index)}: write @details diagram=<id>, with its rows on the next lines`);
-  return { text, details, problems };
+  for (const { 1: list, index } of text.matchAll(/^@(details|groups)/gm)) problems.push(`line ${lineOf(index)}: write @${list} diagram=<id>, with its rows on the next lines`);
+  return { text, ...lists, problems };
 }
 
 function explainBoxes(document, details) {
@@ -70,6 +80,39 @@ function explainBoxes(document, details) {
   }
   for (const id of details.keys()) problems.push(`@details: there is no diagram ${id}`);
   return problems;
+}
+
+// archify's rows for a draft put every box of a loop, such as a callback, in one column. Its automatic layout doesn't, and it
+// keeps the boxes of a frame together.
+function frameArchitectures(document, groups) {
+  const problems = [];
+  for (const { id, spec } of document.panels.flatMap(panel => panel.blocks)) {
+    if (spec?.diagram_type !== 'architecture') continue;
+    const frames = groups.get(id) ? [...groups.get(id)].map(([label, boxes]) => ({ label, wraps: boxes.split(/\s*,\s*/) })) : framesByType(spec.components);
+    groups.delete(id);
+    for (const { label, wraps } of frames) {
+      for (const box of wraps) if (!spec.components.some(component => component.id === box)) problems.push(`diagram ${id}: group ${label} has no box ${box}`);
+    }
+    for (const box of spec.components) {
+      const inside = frames.filter(frame => frame.wraps.includes(box.id)).length;
+      if (inside !== 1) problems.push(`diagram ${id}: box ${box.id} is in ${inside} groups. Put it in one row of @groups diagram=${id}`);
+      delete box.row;
+      delete box.col;
+    }
+    spec.layout = { mode: 'auto' };
+    spec.boundaries = frames.map(frame => ({ kind: 'region', ...frame }));
+  }
+  for (const id of groups.keys()) problems.push(`@groups: there is no @architecture ${id}`);
+  return problems;
+}
+
+function framesByType(boxes) {
+  const frames = new Map();
+  for (const { id, type } of boxes) {
+    const label = groupNames[type] ?? groupNames.backend;
+    frames.set(label, [...frames.get(label) ?? [], id]);
+  }
+  return [...frames].map(([label, wraps]) => ({ label, wraps }));
 }
 
 // archify accepts these diagrams, but puts the steps below a wide one, and draws the arrow from above through a long row name.
@@ -113,6 +156,9 @@ function withGrowingRows(html) {
   }, html);
 }
 
+// The names of the frames are almost white in archify's page style.
+const PAGE_STYLE = '<style>[data-graph-role="structural-frame-label"] text{fill:currentColor!important;font-weight:600}'
+  + '.c-region{stroke:color-mix(in srgb,currentColor 45%,transparent)!important}</style>';
 const BELOW_TITLE = '</header><main id="board">';
 
 function withLines(html) {
@@ -122,18 +168,43 @@ function withLines(html) {
     warning && `<p role="alert" style="margin:0 0 16px;padding:12px 16px;border-radius:8px;background:#fde68a;color:#451a03;font-weight:600">${plainText(warning)}</p>`,
     note && `<p style="margin:0 0 16px;font-size:13px;opacity:.75">${plainText(note)}</p>`,
   ].filter(Boolean).join('');
-  return html.replace(BELOW_TITLE, () => `</header>${lines}<main id="board">`);
+  return html.replace(BELOW_TITLE, () => `</header>${PAGE_STYLE}${lines}<main id="board">`);
 }
 
-const { text, details, problems } = takeDetails(fs.readFileSync(draftPath, 'utf8').replaceAll('\r\n', '\n'));
+// The automatic layout can fail for one order of the boxes and work for another. Better without frames than no page.
+const ARRANGEMENTS = [
+  spec => spec,
+  spec => ({ ...spec, components: [...spec.components].reverse() }),
+  ({ boundaries, ...spec }) => spec,
+];
+const LAYOUT_FAILED = /^explainer\/diagram-(render|check)$/;
+
+async function prepare(document) {
+  const diagrams = document.panels.flatMap(panel => panel.blocks).filter(block => block.spec?.diagram_type === 'architecture');
+  const specs = diagrams.map(diagram => diagram.spec);
+  let first;
+  for (const arrange of diagrams.length ? ARRANGEMENTS : ARRANGEMENTS.slice(0, 1)) {
+    diagrams.forEach((diagram, index) => { diagram.spec = arrange(specs[index]); });
+    try {
+      return await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
+    } catch (error) {
+      first ??= error;
+      const errors = (error.archifyDiagnostics ?? error.diagnostics ?? []).filter(entry => entry.severity === 'error');
+      if (!errors.length || !errors.every(entry => LAYOUT_FAILED.test(entry.code))) break;
+    }
+  }
+  throw first;
+}
+
+const { text, details, groups, problems } = takeLists(fs.readFileSync(draftPath, 'utf8').replaceAll('\r\n', '\n'));
 if (problems.length) finish(problems);
 const { document, diagnostics, sourceMap } = parseExplainer(text, { inputPath: draftPath });
 if (!document || diagnostics.some(entry => entry.severity === 'error')) finish(readable(diagnostics, {}));
-const wrong = [...explainBoxes(document, details), ...checkRows(document)];
+const wrong = [...explainBoxes(document, details), ...checkRows(document), ...frameArchitectures(document, groups)];
 if (wrong.length) finish(wrong);
 document.meta = { ...document.meta, ...HOUSE_STYLE };
 try {
-  const bundle = await prepareExplainer(JSON.stringify(document), { inputPath: draftPath, quality: 'showcase' });
+  const bundle = await prepare(document);
   const features = { followUps: askButtons };
   const html = renderExplainer(bundle.document, { ...bundle, preparedBundle: bundle, pageDirectory: path.dirname(path.resolve(page)), features });
   fs.writeFileSync(page, withLines(withGrowingRows(html)));

@@ -49,8 +49,11 @@ def start_page(guide, title, text, setup=""):
     return "\n".join(out + ["## Setup {#setup}", "", setup or "Text.", ""])
 
 
+DIAGRAMS = '@sequence id=calls title="Calls"\n| caller | app | request |\n\n@workflow id=steps title="Steps"\n| start1 | Start | frontend |\n'
+
+
 def flow_page(flow_id, text):
-    return "# %s {#%s}\n\nWhat it does.\n\n## Flow {#flow}\n\n%s\n" % (flow_id, flow_id, text)
+    return "# %s {#%s}\n\nWhat it does.\n\n## Flow {#flow}\n\n%s\n\n%s" % (flow_id, flow_id, text, DIAGRAMS)
 
 
 def write_pages(repo, app_id, user, dev):

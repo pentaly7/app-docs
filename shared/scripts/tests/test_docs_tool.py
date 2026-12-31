@@ -134,9 +134,8 @@ def paged_repo():
 
 def write_fragment(repo, text):
     fragment = repo / "docs/.docgen/.work/fragments/pay/refund"
-    fragment.mkdir(parents=True)
-    (fragment / "user.md").write_text("## POST /refund: mengembalikan uang {#refund}\n\n1. %s\n\n@from-facts if-failed:refund\n" % text, encoding="utf-8")
-    (fragment / "dev.md").write_text("## POST /refund: pays back {#refund}\n\n1. Nothing is stored (`pay/handler.go:11`).\n\n@from-facts errors:refund\n", encoding="utf-8")
+    write_pages(repo, "pay", {"refund": flow_page("refund", "1. %s\n\n@from-facts if-failed:refund" % text)},
+                {"refund": flow_page("refund", "1. Nothing is stored (`pay/handler.go:11`).\n\n@from-facts errors:refund")})
     write_json(fragment / "facts.json", {
         "flow_details": {"refund": {"errors": [{"when": {"en": "body missing", "id": "body kosong"}, "caller_gets": "`400`", "ref": "pay/handler.go:4-6",
                                                 "cause": {"id": "Caller tidak mengirim body."}, "check": {"id": "Periksa request."}}], "side_effects": []}},
@@ -238,12 +237,13 @@ class FactsOfPages(PagedApp):
 
 class Validate(PagedApp):
     def test_a_complete_app_passes_and_its_start_pages_are_built(self):
-        self.assertEqual({f["rule"] for f in self.validate()["failures"]}, {"flow-without-page"}, "refund isn't assembled yet")
         self.assemble()
         result = self.validate()
         self.assertEqual((result["failures"], result["warnings"]), ([], []))
         self.assertEqual([Path(page).parts[-2:] for page in result["open"]], [("user", "index.html"), ("dev", "index.html")])
         self.assertTrue(all(Path(page).is_file() for page in result["open"]))
+        (self.repo.path / "docs/pay/pages/user/refund.archify.md").unlink()
+        self.assertEqual([(f["rule"], f["doc"]) for f in self.validate()["failures"]], [("flow-without-page", "user")])
 
     def test_a_draft_run_looks_only_at_the_start_page(self):
         self.edit("dev", "create", "30 seconds", "BROKEN")
@@ -339,12 +339,12 @@ class Usage(unittest.TestCase):
 class Written(PagedApp):
     """From what the agents wrote to the pages, the facts file and the app state."""
 
-    def test_assemble_puts_the_short_flow_on_its_page_and_merges_its_facts(self):
+    def test_assemble_merges_the_facts_of_a_written_page(self):
         self.assertEqual(self.assemble(), {"assembled": ["refund"], "problems": []})
         head = self.repo.git("rev-parse", "HEAD")
-        self.assertIn("`pay/handler.go:11`", self.page("dev", "other-flows"), "the draft has plain references")
-        self.assertIn("[`pay/handler.go:11`](%s/-/blob/%s/pay/handler.go#L11)" % (WEB, head), self.shown("dev", "other-flows"))
-        self.assertIn("Caller tidak mengirim body. Periksa request.", self.shown("user", "other-flows"))
+        self.assertIn("`pay/handler.go:11`", self.page("dev", "refund"), "the draft has plain references")
+        self.assertIn("[`pay/handler.go:11`](%s/-/blob/%s/pay/handler.go#L11)" % (WEB, head), self.shown("dev", "refund"))
+        self.assertIn("Caller tidak mengirim body. Periksa request.", self.shown("user", "refund"))
         start = self.shown("user")
         self.assertIn("| `invalid request` | WARN |", start, "the flow's log message is in the table")
         self.assertIn("| `payment created` | INFO |", start, "the other messages stay")
@@ -357,28 +357,25 @@ class Written(PagedApp):
         self.assemble()
         write_fragment(self.repo.path, "Teks yang baru untuk flow ini.")
         self.assemble()
-        page = self.page("user", "other-flows")
-        self.assertEqual(page.count("{#refund}"), 1)
+        page = self.page("user", "refund")
         self.assertIn("Teks yang baru", page)
 
-    def test_a_text_that_is_not_complete_stays_out_and_is_reported(self):
-        (self.repo.path / "docs/.docgen/.work/fragments/pay/refund/dev.md").write_text("Nothing is stored.\n", encoding="utf-8")
-        out = self.tool("assemble", code=1)
-        self.assertIn("{#refund}", out["problems"][0]["error"])
-        self.assertFalse((self.repo.path / "docs/pay/pages/user/other-flows.archify.md").exists())
+    def test_a_flow_without_a_page_or_a_diagram_stays_out_and_is_reported(self):
+        self.edit("dev", "refund", "@sequence", "@nothing")
+        self.assertIn("the dev guide has no sequence for it", self.tool("assemble", code=1)["problems"][0]["error"])
+        (self.repo.path / "docs/pay/pages/user/refund.archify.md").unlink()
+        self.assertIn("the user guide has no page for it", self.tool("assemble", code=1)["problems"][0]["error"])
+        self.assertNotIn("dev:app-flow/refund", self.load(STATE)["sections"])
 
-    def test_a_flow_that_becomes_full_or_short_has_one_text_only(self):
+    def test_the_section_that_older_docs_have_for_a_short_flow_goes_when_its_page_is_written(self):
+        """Before 7.1 short flows shared the page other-flows, without diagrams."""
+        shared = "# Other {#other-flows}\n\nAll.\n\n## POST /refund {#refund}\n\n1. Old.\n\n## GET /x {#x}\n\n1. Old too.\n"
+        write_pages(self.repo.path, "pay", {"other-flows": shared}, {"other-flows": shared.split("\n\n## GET /x")[0] + "\n"})
+        refund = self.load(self.tool("briefs", code=0)["briefs"][0]["brief"])["flows"][1]
+        self.assertIn("other-flows", json.dumps(refund["written"]))
         self.assemble()
-        self.tool("flow-pick", "--flows", "refund", code=0)
-        self.assertIn("{#refund}", self.page("dev", "other-flows"), "the old text stays until the new one is written")
-        write_pages(self.repo.path, "pay", {"refund": flow_page("refund", "Teks.")}, {"refund": flow_page("refund", "Text.")})
-        write_json(self.repo.path / "docs/.docgen/.work/fragments/pay/refund/state.json", {})
-        self.assemble()
-        self.assertFalse((self.repo.path / "docs/pay/pages/dev/other-flows.archify.md").exists(), "it was the only short flow")
-        write_fragment(self.repo.path, "Pendek lagi.")
-        self.tool("flow-pick", "--flows", "create", code=0)
-        self.assemble()
-        self.assertFalse((self.repo.path / "docs/pay/pages/dev/refund.archify.md").exists())
+        self.assertEqual(self.page("user", "other-flows"), "# Other {#other-flows}\n\nAll.\n\n## GET /x {#x}\n\n1. Old too.\n")
+        self.assertFalse((self.repo.path / "docs/pay/pages/dev/other-flows.archify.md").exists(), "it was the last one")
 
     def test_flow_pick_deletes_the_text_of_flows_that_have_none_any_more(self):
         self.assemble()
@@ -388,7 +385,7 @@ class Written(PagedApp):
         out = self.tool("flow-pick", "--flows", "create,list", code=0)
         self.assertEqual(out["levels"], {"full": 2, "short": 0, "list": 0})
         self.assertEqual(out["removed_sections"], ["dev:app-flow/refund", "op:app-flow/refund"])
-        self.assertFalse((self.repo.path / "docs/pay/pages/user/other-flows.archify.md").exists())
+        self.assertFalse((self.repo.path / "docs/pay/pages/user/refund.archify.md").exists())
 
     def test_briefs_say_what_to_write_and_where_the_old_text_is(self):
         brief = self.load(self.tool("briefs", code=0)["briefs"][0]["brief"])
@@ -396,7 +393,9 @@ class Written(PagedApp):
         self.assertEqual(brief["terms"], ["Voucher"])
         self.assertEqual(create["pages"], {"user": "docs/pay/pages/user/create.archify.md", "dev": "docs/pay/pages/dev/create.archify.md"})
         self.assertEqual((create["written"]["dev"]["file"], create["written"]["dev"]["lines"].split("-")[0]), (create["pages"]["dev"], "1"))
-        self.assertEqual((refund["pages"], refund["written"]), (None, {"dev": None, "op": None}))
+        self.assertEqual((create["missing_diagrams"], refund["level"]), ({"user": [], "dev": []}, "short"))
+        self.edit("dev", "create", "@sequence", "@nothing")
+        self.assertEqual(self.load(self.tool("briefs", code=0)["briefs"][0]["brief"])["flows"][0]["missing_diagrams"], {"user": [], "dev": ["sequence"]})
 
     def test_briefs_group_flows(self):
         flows = self.load(STATE)["flows"]
@@ -419,7 +418,7 @@ class Written(PagedApp):
         self.assertEqual(strings["flow_details.refund.errors[0].cause.id"], "Caller tidak mengirim body.")
         self.assertIn("glossary[0].id", strings)
         scoped = self.tool("humanize-plan", "--skill", "none", "--scope", "op:app-flow/refund", code=0)
-        self.assertEqual((scoped["paragraphs"], scoped["facts_strings"]), (1, 3))
+        self.assertEqual((scoped["paragraphs"], scoped["facts_strings"]), (2, 3))
 
     def test_facts_set_changes_indonesian_text_only(self):
         edits = self.repo.path / "edits.json"

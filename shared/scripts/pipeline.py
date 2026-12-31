@@ -588,7 +588,7 @@ def reading_list(agent, fsm=False, short_only=False):
         return ["conventions.md", "state-schema.md", "facts-schema.md", "page-guide.md §1, §2, §5, §7, §8, §9", "page-examples/dev/index.archify.md",
                 "page-examples/user/index.archify.md"] + (["state-machines.md"] if fsm else [])
     if short_only:
-        return ["page-guide.md §6–8", "page-examples/dev/other-flows.archify.md", "page-examples/user/other-flows.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
+        return ["page-guide.md", "page-examples/dev/reload-config.archify.md", "page-examples/user/reload-config.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
     return ["page-guide.md", "page-examples/dev/inquiry.archify.md", "page-examples/user/inquiry.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
 
 
@@ -785,7 +785,7 @@ def app_snapshot(repo, app_id):
 def flows_for(repo, app_id, job):
     app_state = dt.load_json(app_file(repo, app_id))
     flows = app_state.get("flows", [])
-    written = [f for f in flow_levels.active(flows) if flow_levels.has_section(f)]
+    written = [f for f in flow_levels.active(flows) if flow_levels.has_page(f, flows)]
     if job["name"] != "update":
         return [f["id"] for f in written]
     stale = {k.split("/", 1)[1] for k in job.get("stale", []) if k.split(":", 1)[1].startswith("app-flow/")}
@@ -1433,10 +1433,10 @@ def step_pick(run, repo, app_id, job):
     by_rule = flow_levels.suggest_full(flows, keep_levels=job["name"] == "update")
     if len(active) > PICK_LIMIT and saved and new:
         asks.append({"id": "new:" + base, "header": "New flows", "unattended": "rule",
-                     "question": "%s has %d new flows since your saved choice: %s. Which get a full section? Type patterns to pick some (e.g. `0200/*`, `payment/*`)."
+                     "question": "%s has %d new flows since your saved choice: %s. Which get a full page? Type patterns to pick some (e.g. `0200/*`, `payment/*`)."
                                  % (app_id, len(new), ", ".join("`%s`" % f.get("label", f["id"]) for f in new[:20]) + (" …" if len(new) > 20 else "")),
                      "options": [{"value": "rule", "label": "As your saved choice says", "description": "`%s`" % saved.get("rule", "ranking")},
-                                 {"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "A short section or a row of the flow index"},
+                                 {"value": "all-new", "label": "All new ones"}, {"value": "none", "label": "None", "description": "They get a short page"},
                                  {"value": "patterns", "label": "Some of them", "description": "Type patterns", "text": True}]})
     elif len(active) > PICK_LIMIT and not saved and job["name"] == "fresh":
         suggested = json.loads(json.dumps(flows))
@@ -1446,11 +1446,11 @@ def step_pick(run, repo, app_id, job):
         host.write_text(listing, "\n".join("- %s · `%s` (%s) %s · %s" % (
             flow_levels.level(f), f.get("label"), f["id"], f.get("entry", ""), ", ".join(f.get("effects", [])) or "reads only") for f in flow_levels.active(suggested)) + "\n")
         asks += [{"id": "pick:" + base, "header": "Flows", "unattended": "ranking",
-                  "question": "%s has %d flows (by folder: %s; full list in %s). Which get a page of their own with the full diagram? "
-                              "The others get a short section when they change something, else a row of the flow index. To pick by module or pattern, type them, comma-separated: "
+                  "question": "%s has %d flows (by folder: %s; full list in %s). Which are important enough for a full page with a deep review? "
+                              "Every other flow gets a short page with the same two diagrams. To pick by module or pattern, type them, comma-separated: "
                               "`payment/*` (entry paths), `0200/*` (ISO 8583 MTI), `POST /v1/*` (routes)."
                               % (app_id, len(active), _modules(active), rel(repo, listing)),
-                  "options": [{"value": "ranking", "label": "Plugin's pick (%d)" % number["full"], "description": "Moves money, hard to reverse, or calls another system; at most %d. Then %d short sections, %d rows"
+                  "options": [{"value": "ranking", "label": "Plugin's pick (%d)" % number["full"], "description": "Moves money, hard to reverse, or calls another system; at most %d. Then %d short pages; %d flows are on the page of one with the same steps"
                                                                                                     % (flow_levels.FULL_LIMIT, number["short"], number["list"])},
                               {"value": "all", "label": "All %d flows" % len(active)},
                               {"value": "patterns", "label": "By module or pattern", "description": "Type them, comma-separated", "text": True}]},
@@ -1504,7 +1504,7 @@ def step_pick(run, repo, app_id, job):
     tokens = dt.flows_cost([f for f in dt.load_json(app_file(repo, app_id)).get("flows", []) if f["id"] in todo])
     if tokens > CHUNK_TOKENS and len(groups) > 1:
         if ask(run, [{"id": "chunks:" + base, "header": "Chunks", "unattended": "all",
-                      "question": "%d flow sections for %s are about %dk tokens: on Claude Pro this can use one or more whole 5-hour windows. "
+                      "question": "%d flow pages for %s are about %dk tokens: on Claude Pro this can use one or more whole 5-hour windows. "
                                   "Write them in chunks, one flow group at a time (%d groups), each reviewed by Opus and then stopped for your review?"
                                   % (len(todo), app_id, tokens // 1000, len(groups)),
                       "options": [{"value": "chunks", "label": "In chunks (%d stops)" % len(groups)}, {"value": "all", "label": "All at once"}]}]):
@@ -1609,8 +1609,7 @@ def pages_to_read(repo, app_id, chunk):
         opened = tool(repo, "pages", "--app", app_id)["open"]
     else:                                           # page by page, because links to the pages of later chunks open nothing yet
         flows = dt.load_json(app_file(repo, app_id)).get("flows", [])
-        ids, short = [f["id"] for f in flows], any(flow_levels.level(f) == "short" for f in flows if f["id"] in chunk["flows"])
-        pages = [p for p in page_files.drafts(repo, app_id, "dev") if page_files.flow_of(p, ids) in chunk["flows"] or short and p == page_files.SHORT_FLOWS_PAGE]
+        pages = [p for p in page_files.drafts(repo, app_id, "dev") if page_files.flow_of(p, [f["id"] for f in flows]) in chunk["flows"]]
         opened = sorted({Path(path).parent.as_posix() for page in pages for path in tool(repo, "pages", "--app", app_id, "--only", page)["open"]})
     return ", ".join(opened) or "%s/%s/pages (drafts)" % (dt.DOCS_DIR, app_id)
 
@@ -1850,7 +1849,7 @@ def report_text(run, spend):
             app_state = dt.load_json(app_file(key, app_id))
             flows = app_state.get("flows", [])
             row = ["%s  ✅ %s  docs/%s/pages  (%d flows: %s)" % (app_id, "+".join(r.get("jobs", [])) or "done", app_id, len(flow_levels.active(flows)),
-                                                                 "%(full)d full, %(short)d short, %(list)d index only" % flow_levels.counts(flows))]
+                                                                 "%(full)d full, %(short)d short, %(list)d on the page of a similar one" % flow_levels.counts(flows))]
             row += ["  Open: %s" % page for page in r.get("open", [])]
             if any(v.startswith("page: ") for v in r.get("validator", [])):
                 row.append("  A guide with a problem below was not built. Correct its drafts, then run `/app-docs:build %s`." % app_id)

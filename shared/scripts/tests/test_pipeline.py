@@ -88,12 +88,7 @@ class FakeAgents:
         for f in brief["flows"]:
             flow_id, frag = f["flow"]["id"], repo / f["fragment_dir"]
             user, dev = "Data diperiksa dalam 30 detik oleh aplikasi.", "The body is checked in 30 seconds (`handler.go:3-9`)."
-            if f["level"] == "full":
-                write_pages(repo, app, {flow_id: flow_page(flow_id, user)}, {flow_id: flow_page(flow_id, dev)})
-            else:
-                frag.mkdir(parents=True, exist_ok=True)
-                for name, text in (("user", user), ("dev", dev)):
-                    (frag / (name + ".md")).write_text("## %s {#%s}\n\n1. %s\n" % (flow_id, flow_id, text), encoding="utf-8")
+            write_pages(repo, app, {flow_id: flow_page(flow_id, user)}, {flow_id: flow_page(flow_id, dev)})
             write_json(frag / "state.json", {"files": []})
 
     def data_documenter(self, repo, app, prompt):
@@ -365,7 +360,7 @@ class WithTheDev(ShopRepo):
         self.assertEqual(action["action"], "done", action)
         self.assertEqual(asked[0].split(":", 1)[0], "new")
         self.assertNotIn("pick", [q.split(":", 1)[0] for q in asked])
-        self.assertEqual({f["id"]: f["level"] for f in self.app_state()["flows"]}["iso-12"], "list")
+        self.assertEqual({f["id"]: f["level"] for f in self.app_state()["flows"]}["iso-12"], "short")
 
     def test_an_answered_question_sends_the_app_agent_back_once(self):
         agents = FakeAgents(questions=["Routing for 0200 is read from a table: can you give an export of it?"])

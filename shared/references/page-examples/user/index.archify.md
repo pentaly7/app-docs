@@ -51,6 +51,13 @@ Billing gateway menerima request tagihan dari caller, meneruskannya ke partner, 
 | gateway > db | row log |
 | gateway > saf | database putus |
 
+@groups diagram=app-architecture
+| Pemanggil | caller |
+| Server aplikasi | gateway |
+| Server database | db |
+| File di server aplikasi | saf |
+| Partner | partner |
+
 @details diagram=app-architecture
 | caller | Sistem yang mengirim request ke billing gateway. |
 

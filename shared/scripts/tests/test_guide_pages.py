@@ -48,9 +48,9 @@ def gateway(folder):
         target = folder / "docs/.docgen" / {"app": "apps", "facts": "facts"}[name] / "gateway.json"
         target.parent.mkdir(parents=True)
         shutil.copy(str(HERE / "fixtures/gateway" / (name + ".json")), str(target))
-    for code in ("internal/server/auth.go", "internal/server/middleware/logger.go"):
+    for code in ("internal/server/auth.go", "internal/server/middleware/logger.go", "internal/rcstore/store.go"):
         (folder / code).parent.mkdir(parents=True, exist_ok=True)
-        (folder / code).write_text("package server\n" * 40, encoding="utf-8")
+        (folder / code).write_text("package server\n" * 70, encoding="utf-8")
     shutil.copytree(str(EXAMPLES), str(folder / "docs/gateway/pages"))
 
 
@@ -123,6 +123,48 @@ class Pages(Folder):
         page = PAGE.replace(plain_rows, rows % "End" + more) + "| no | x |\n" + "".join("| b%d | x |\n" % n for n in range(3))
         problem, = self.build(pay=page)["pay"]
         self.assertIn("row last has 4 boxes", problem)
+
+    ARCHITECTURE = """# T {#t}
+
+Parts.
+
+## Parts? {#parts}
+
+@architecture id=parts-map title="Parts"
+| caller | Caller | external |
+| app | App | backend |
+| store | Store | backend |
+| db | Orders | database |
+| caller > app | request |
+| app > caller | callback |
+| app > store | lookup |
+| store > db | select |
+
+@details diagram=parts-map
+| caller | A. |
+| app | B. |
+| store | C. |
+| db | D. |
+"""
+
+    def frames(self, draft):
+        self.assertEqual([], self.build(index=draft, pay=None)["index"])
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        frames = re.findall(r'data-composition-frame-label="([^"]*)" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"', page)
+        return {name: tuple(map(float, place)) for name, *place in frames}
+
+    def test_an_architecture_has_a_frame_for_each_server_or_system(self):
+        by_type = self.frames(self.ARCHITECTURE)
+        self.assertEqual({"Aplikasi", "Database", "Sistem lain"}, set(by_type), "drafts from before 7.1 name no groups")
+        named = self.frames(self.ARCHITECTURE + "\n@groups diagram=parts-map\n| Loket | caller |\n| App server | app, store |\n| DB server | db |\n")
+        self.assertEqual({"Loket", "App server", "DB server"}, set(named))
+
+    def test_a_group_with_a_wrong_box_or_a_box_without_a_group_is_a_problem(self):
+        groups = "\n@groups diagram=parts-map\n| A | caller, app, nothing |\n| B | store, app |\n"
+        found = " ".join(self.build(index=self.ARCHITECTURE + groups, pay=None)["index"])
+        for text in ("group A has no box nothing", "box app is in 2 groups", "box db is in 0 groups"):
+            self.assertIn(text, found)
+        self.assertIn("there is no @architecture other", " ".join(self.build(index=self.ARCHITECTURE + "\n@groups diagram=other\n| A | app |\n", pay=None)["index"]))
 
     def test_details_of_something_that_does_not_exist_are_problems(self):
         found = self.build(pay=PAGE + "| nobody | x |\n\n@details diagram=nowhere\n| a | x |\n")["pay"]

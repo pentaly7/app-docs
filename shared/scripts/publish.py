@@ -181,15 +181,19 @@ class Publisher:
             in_repo.setdefault(app.repo.name, []).append(app.app_id)
         services = [{"service": app.app_id, "repo": app.repo, "app_state": app.state, "facts": docs_render.load_facts(app.repo, app.app_id),
                      "calls": [other for called in calls.get(app.repo.name, []) for other in in_repo.get(called, [])]} for app in apps]
-        text = workspace_page.draft(services, guide, self.addresses([app.app_id for app in apps], guide))
+        texts = workspace_page.drafts(services, guide, self.addresses([app.app_id for app in apps], guide))
         waiting = ", ".join(sorted({app.unmerged for app in apps if app.unmerged}))
         warning = UNMERGED[guide] % waiting if waiting else ""
 
         def build(folder):
             folder.mkdir()
-            host.write_text(folder.parent / "index.archify.md", text)
-            return archify.build_page(folder.parent / "index.archify.md", folder / "index.html", guide_pages.GUIDES[guide]["ask_buttons"], warning=warning)
-        fingerprint = hashlib.sha256(json.dumps([text, warning, archify.VERSION, archify.PAGE_PROGRAM.read_text(encoding="utf-8")]).encode()).hexdigest()
+            problems = []
+            for page, text in texts.items():
+                draft = folder.parent / (page + ".archify.md")
+                host.write_text(draft, text)
+                problems += archify.build_page(draft, folder / (page + ".html"), guide_pages.GUIDES[guide]["ask_buttons"], warning=warning)
+            return problems
+        fingerprint = hashlib.sha256(json.dumps([texts, warning, archify.VERSION, archify.PAGE_PROGRAM.read_text(encoding="utf-8")]).encode()).hexdigest()
         self.publish(title(ALL_SERVICES, guide), guide, {"all_services": True, "guide": guide}, fingerprint, build, sorted(app.app_id for app in apps))
 
 

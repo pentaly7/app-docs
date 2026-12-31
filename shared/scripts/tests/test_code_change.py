@@ -30,7 +30,7 @@ class Drift(unittest.TestCase):
         shutil.copytree(FIXTURE, self.repo.path, dirs_exist_ok=True)
         self.repo.write("config.yaml", "timeout: 30\n")
         self.sha = self.repo.commit("code")
-        write_pages(self.repo.path, "shop", {}, {"index": "# shop\n", "create": flow_page("create", "Text"), "other-flows": "# Other\n\n## Get {#get}\n\nText\n"})
+        write_pages(self.repo.path, "shop", {}, {"index": "# shop\n", "create": flow_page("create", "Text"), "get": flow_page("get", "Text")})
         section = {"sha": self.sha, "files": FILES}
         self.state = {"app_id": "shop", "root": ".", "template_version": 6,
                       "flows": [{"id": "create", "label": "POST /v1/vouchers", "entry": HANDLER + ":14", "level": "full"},
@@ -101,7 +101,7 @@ class Drift(unittest.TestCase):
         self.assertEqual(self.touched(), {"app-flow": ["Voucher.Reload"]})
 
     def test_a_cited_function_counts_even_when_the_index_does_not_reach_it(self):
-        write_pages(self.repo.path, "shop", {}, {"other-flows": read_page(self.repo.path, "shop", "dev", "other-flows") + "\nReload does this too (`%s:25`).\n" % HANDLER})
+        write_pages(self.repo.path, "shop", {}, {"get": read_page(self.repo.path, "shop", "dev", "get") + "\nReload does this too (`%s:25`).\n" % HANDLER})
         self.edit(HANDLER, "h.vouchers.Expire()", "h.vouchers.Expire()\n\th.vouchers.Expire()")
         self.assertEqual(self.touched(), {"app-flow/get": ["Voucher.Reload"]})
 

@@ -6,16 +6,15 @@ How to write the draft of a guide page. A script builds the HTML page from it, w
 
 ## 1. Files
 
-`docs/<app>/pages/user/` holds the User Guide (Bahasa Indonesia, for operators) and `docs/<app>/pages/dev/` the Dev Guide (English, for developers). One draft per page: `<page>.archify.md`. A script writes the page `other-flows` from the sections of the short flows, so nobody writes that file as a whole.
+`docs/<app>/pages/user/` holds the User Guide (Bahasa Indonesia, for operators) and `docs/<app>/pages/dev/` the Dev Guide (English, for developers). One draft per page: `<page>.archify.md`.
 
 | Page | Name |
 |---|---|
 | Start page (§5) | `index` |
-| All flows with the level `short` (§6) | `other-flows` |
-| A flow with the level `full` (§3) | the flow id, the same name in both guides |
+| A flow with the level `full` (§3) or `short` (§6) | the flow id, the same name in both guides |
 | A part of a very large flow (§4) | `<flow-id>-<part>` |
 
-The data pages of the User Guide have no draft. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`.
+**Pages without a draft.** `all-responses` holds the table of response codes when there are more than 10: the start page then links to it. The data pages of the User Guide have no draft either. The script makes them from the facts: `data` lists the tables, and `data-<table>` holds the SQL for one table, with the sections `columns`, `insert`, `modify`, `delete` and `deactivate`. The table `PARTNER_RC_MAP` has the page `data-partner-rc-map`.
 
 Link to another page with `[text](<page>.html)` or `[text](<page>.html#<section>)`, to a section of the same page with `[text](block:<section>)`, and to the guide of another app with `[text](app:<app-id>)`.
 
@@ -29,6 +28,8 @@ Copy the forms from the examples: `page-examples/user/inquiry.archify.md` and `p
 | `## Question {#id}` | A section. At least one per page |
 | `@workflow id=… title="…"` | `role <type>` names a color, `lane <id>` a row. Box: `id`, `label`, `type`, `lane`. Arrow: `a > b`, `label` |
 | `@sequence id=… title="…"` | `actor`, `phase`, and messages `from`, `to`, `label` (`return` for an answer) |
+| `@architecture id=… title="…"` | `role <type>` names a color. Box: `id`, `label`, `type`. Arrow: `a > b`, `label` (§5) |
+| `@groups diagram=…` | Only for an architecture: a frame around the boxes that run in the same place: its name, then the ids of its boxes with a comma between them |
 | `@steps id=…` | One row per step: `id`, `title`, `text`, the diagram's id, the box it explains |
 | `@details diagram=…` | One row per box that has no step: the box, `text` |
 | `@erd id=… title="…"` | `entity <id>`, fields `<entity>.<COLUMN>`, type, `pk` or `fk`, and relations `a > b`, `many:one`, label. See `dev/index` |
@@ -45,12 +46,15 @@ Copy the forms from the examples: `page-examples/user/inquiry.archify.md` and `p
 
 Sections in this order, with these ids. Other pages link to them.
 
+**Every flow page, also of a small flow, has a sequence diagram (`calls`) and a flow diagram (`flow`) in both guides.** A flow that calls no other system still has a caller, the app and what it reads or writes. The run refuses a page without one of them.
+
 **User Guide**
 
 | Id | Holds |
 |---|---|
 | `rc` | What the caller gets, the cause, and what to check. One row per error the caller can see |
 | `<code>`, for example `rc68` | Only when one code has two causes that need different actions: a small decision diagram that separates them |
+| `calls` | Sequence diagram of the successful path: the caller, the app as one actor, and each system or database it uses |
 | `flow` | The full flow and its steps |
 | `data` | What is stored per result. Leave it out when the flow stores nothing |
 | `similar` | `@from-facts similar:<flow-id>`. Only when the brief names similar flows |
@@ -60,7 +64,7 @@ Sections in this order, with these ids. Other pages link to them.
 
 | Id | Holds |
 |---|---|
-| `calls` | Sequence diagram of the successful path. Only when the flow calls another system |
+| `calls` | Sequence diagram of the successful path, with the main parts of the app as actors |
 | `flow` | The full flow and its steps |
 | `writes` | What happens when a write fails. Leave it out when the flow stores nothing |
 | `similar` | `@from-facts similar:<flow-id>`. Only when the brief names similar flows |
@@ -89,18 +93,25 @@ The page begins with the config, the flows, the data that people change by hand 
 | Section | Guide | You write |
 |---|---|---|
 | Answer | both | What the app does, for whom, and links to the main sections |
-| `architecture` | both | The app and what it talks to, with one step or `@details` row per box. Dev Guide: its main parts too |
+| `architecture` | both | The app and what it talks to, with one step or `@details` row per box. Dev Guide: its main parts too. At most 10 boxes: more don't fit the page |
 | `dataflow` | both | Where data comes from and where it goes. The table `storage` below it holds the detail |
 | `erd` | Dev | The tables with their keys and relations. From the DDL, else from the queries, with an `Unverified` mark |
 | `run` / `setup` | User / Dev | Exact commands to start, stop, build and test; what happens at startup; what makes the start fail; what the repo shows about deployment |
 | `health` | User | Where the logs are, how to find one transaction, how to check that the app is healthy |
 | `states` | both | Only with `FSM: on` and a state machine in the app state. One table per state machine (state-machines.md §6) |
 
+**The architecture shows where each thing runs.** `@groups` puts every box in exactly one frame, and the frame has the name of a place: `Application server`, `Database server`, `Files on the application server`, `Partner network`. Take the place from the deploy files and the config. When they don't say it, use the kind of system (`Application`, `Database`, `Files`, `Other systems`), and don't guess a server name. Choose no direction: the build finds the layout.
+
 Every table of §7 marked "start page" is on it. The build names the ones that are missing.
 
-## 6. The page "Other flows"
+## 6. The page of a short flow
 
-One section per short flow. The section id is the flow id. The heading is the entry and what it does: `## GET /reload-config: loads the response code map again {#reload-config}`. Under it, 2 to 6 numbered steps, each a sentence that says what is checked, changed or sent, then the errors from the facts. No diagram. Copy the sections of the examples `other-flows.archify.md`.
+The same form, with less text. Copy the examples `reload-config.archify.md`. Sections in this order:
+
+- **User Guide:** `rc` with `@from-facts if-failed:<flow-id>`, then `calls`, `flow` and, when the brief names similar flows, `similar`.
+- **Dev Guide:** `calls`, `flow`, `similar` as above, then `errors` with `@from-facts errors:<flow-id>` and `@from-facts side-effects:<flow-id>`.
+
+The rules of §4 hold: every branch has its box. A flow with one step and no error has three boxes, and that is enough: don't add boxes to make it look bigger. The answer links back to `index.html`.
 
 ## 7. Tables from the facts
 
@@ -108,14 +119,14 @@ One section per short flow. The section id is the flow id. The heading is the en
 
 | Table | Guide | Where |
 |---|---|---|
-| `response-codes`: every error of every flow, with a link to its page | both | start page |
+| `response-codes`: every error of every flow, with a link to its page. With more than 10 rows, the table is on the page `all-responses`, and the build puts a link and the codes here | both | start page |
 | `flow-index`, `storage`, `config`, `glossary` | both | start page |
 | `log-index`, `common-errors`, `config-effects`, `metrics`, `alerts`, `owners`, `data-tables` | User | start page |
 | `notes:gotchas`, `notes:tech-debt` | Dev | start page |
 | `notes:unverified`, `notes:contradictions`, `notes:security`: the marks of all pages | Dev | start page |
-| `if-failed:<flow-id>` | User | `other-flows` |
-| `errors:<flow-id>`, `side-effects:<flow-id>` | Dev | `other-flows` |
-| `similar:<flow-id>` | both | the flow's page or section |
+| `if-failed:<flow-id>` | User | the page of a short flow |
+| `errors:<flow-id>`, `side-effects:<flow-id>` | Dev | the page of a short flow |
+| `similar:<flow-id>` | both | the flow's page |
 
 ## 8. The text
 

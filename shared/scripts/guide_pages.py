@@ -25,7 +25,9 @@ import page_facts  # noqa: E402
 import page_files  # noqa: E402
 
 # Operators would take archify's "Ask" buttons for a way to reach a person; developers can use them with an AI tool.
-GUIDES = {"user": {"ask_buttons": False}, "dev": {"ask_buttons": True}}
+GUIDES = {
+    "user": {"ask_buttons": False, "group_names": {"backend": "Aplikasi", "database": "Database", "cloud": "File", "messagebus": "Message broker", "external": "Sistem lain"}},
+    "dev": {"ask_buttons": True, "group_names": {"backend": "Application", "database": "Database", "cloud": "Files", "messagebus": "Message broker", "external": "Other systems"}}}
 LINK_RE = re.compile(r'<a class="local-page-link" href="([^"#]+)(?:#([^"]*))?"')
 
 
@@ -42,7 +44,8 @@ def build(repo, app_id, guide, out, only=None, edition=LOCAL):
     """Build one guide ("user" or "dev") into the folder `out`: {page name: [what to correct in its draft]}.
 
     `out` is replaced only when every page is good, so it always holds a complete guide whose links work. `only`: the
-    name of one page to try while the others don't exist yet; the rest of `out` stays, and links aren't checked.
+    name of one page to try while the others don't exist yet; the rest of `out` stays, and links aren't checked. Only then a
+    flow without its two diagrams is a problem: docs from before 7.1 can be published until an update adds them.
     Raises archify.ArchifyMissing when archify or Node isn't installed, and ValueError when the start page, or the page
     `only`, has no draft.
     """
@@ -62,7 +65,7 @@ def build(repo, app_id, guide, out, only=None, edition=LOCAL):
             draft = filled / (name + page_files.ENDING)
             host.write_text(draft, "\n".join(line.text for line in lines) + "\n")
             found = archify.build_page(draft, built / (name + ".html"), note=facts.written_from(name), warning=edition.warning, **GUIDES[guide])
-            return problems + _text_problems(repo, name, lines, guide, secrets) + [_at_draft_line(problem, lines) for problem in found]
+            return problems + (facts.flow_problems(name) if only else []) + _text_problems(repo, name, lines, guide, secrets) + [_at_draft_line(problem, lines) for problem in found]
 
         with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
             problems = dict(zip(wanted, pool.map(build_one, wanted)))
@@ -82,7 +85,7 @@ def build(repo, app_id, guide, out, only=None, edition=LOCAL):
 
 
 def flows_without_page(repo, app_id, guide):
-    """The ids of the flows that should have a text in the guide and don't: neither a page nor a section of "Other flows"."""
+    """The ids of the flows that should have a page in the guide and don't."""
     return _facts(repo, app_id, guide).flows_without_page()
 
 
@@ -139,7 +142,7 @@ def _text_problems(repo, page, lines, guide, secrets):
                 elif not 1 <= first <= last <= count:
                     found.append("%s: the file has %d lines" % (match.group(0), count))
         problems += ["%s: %s" % (where, problem) for problem in found]
-    if guide == "dev" and not cited and page not in (page_files.START_PAGE, page_files.SHORT_FLOWS_PAGE):
+    if guide == "dev" and not cited and page not in (page_files.START_PAGE, page_files.SHARED_PAGE, page_facts.RESPONSES_PAGE):
         problems.append("the page cites no code: add `path:line` to the steps")
     return problems
 

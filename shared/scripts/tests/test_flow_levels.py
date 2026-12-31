@@ -25,10 +25,10 @@ def levels(flows, full=None):
 
 
 class Rule(unittest.TestCase):
-    def test_risk_is_full_another_effect_is_short_the_rest_is_a_row(self):
+    def test_risk_is_full_and_every_other_flow_is_short(self):
         self.assertEqual(levels([flow("pay", "money", "write"), flow("mail", "irreversible"), flow("rate", "external"),
                                  flow("edit", "write"), flow("login", "logic"), flow("get")]),
-                         {"pay": "full", "mail": "full", "rate": "full", "edit": "short", "login": "short", "get": "list"})
+                         {"pay": "full", "mail": "full", "rate": "full", "edit": "short", "login": "short", "get": "short"})
 
     def test_over_the_limit_the_riskiest_come_first(self):
         flows = [flow("call-%d" % n, "external") for n in range(flow_levels.FULL_LIMIT)] + [flow("pay", "money")]
@@ -50,8 +50,7 @@ class Rule(unittest.TestCase):
     def test_docs_from_before_levels(self):
         flows = [{"id": "a", "important": True}, {"id": "b", "important": False}]
         self.assertEqual([flow_levels.level(f) for f in flows], ["full", "list"])
-        self.assertTrue(flow_levels.calls_another_system(flows[0]))
-        self.assertEqual(levels(flows, flow_levels.suggest_full(flows, keep_levels=True)), {"a": "full", "b": "list"})
+        self.assertEqual(levels(flows, flow_levels.suggest_full(flows, keep_levels=True)), {"a": "full", "b": "short"})
 
     def test_a_full_flow_owns_the_sub_flow_it_shares_with_a_short_one(self):
         flows = [flow("edit", "write", subflows_owned=["log"]), flow("pay", "money", subflows_used=["log"])]
@@ -76,15 +75,15 @@ class Guides(PagedApp):
         self.change(STATE, flows=flows + [flow("topup", "write", entry="pay/topup.go:3", same_as="refund")])
         self.tool("flow-pick", "--flows", "create", code=0)
         fragment = self.repo.path / "docs/.docgen/.work/fragments/pay/refund"
-        for name in ("dev.md", "user.md"):
-            (fragment / name).write_text((fragment / name).read_text(encoding="utf-8") + "\n@from-facts similar:refund\n", encoding="utf-8")
+        for guide in ("dev", "user"):
+            self.edit(guide, "refund", "@sequence", "@from-facts similar:refund\n\n@sequence")
         facts = json.loads((fragment / "facts.json").read_text(encoding="utf-8"))
         facts["flow_details"]["refund"]["similar"] = [{"flow": "topup", "difference": {"en": "Writes `topups`", "id": "Menulis ke `topups`"}}]
         write_json(fragment / "facts.json", facts)
         self.assemble()
-        self.assertRegex(self.shown("dev", "other-flows"), r"\| \[POST /topup\]\(other-flows\.html#refund\) \| Writes `topups` \| \[`pay/topup\.go:3`\]")
-        self.assertIn("Menulis ke `topups`", self.shown("user", "other-flows"))
-        self.assertIn("other-flows.html#refund", next(line for line in self.shown("dev").splitlines() if "/topup" in line), "its row in the list of flows leads there")
+        self.assertRegex(self.shown("dev", "refund"), r"\| \[POST /topup\]\(refund\.html\) \| Writes `topups` \| \[`pay/topup\.go:3`\]")
+        self.assertIn("Menulis ke `topups`", self.shown("user", "refund"))
+        self.assertIn("refund.html", next(line for line in self.shown("dev").splitlines() if "/topup" in line), "its row in the list of flows leads there")
         section = self.load(STATE)["sections"]["dev:app-flow/refund"]
         self.assertEqual((section["level"], section["similar"]), ("short", ["topup"]))
         self.assertIn("pay/topup.go", section["files"])
@@ -137,13 +136,13 @@ class WholeRun(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "code")
 
-    def test_only_flows_with_a_section_reach_an_agent_and_short_ones_without_diagram_rules(self):
+    def test_a_similar_flow_reaches_no_agent_and_a_short_one_has_a_short_example(self):
         self.assertEqual(self.action["action"], "done", self.action)
-        self.assertEqual({k: v["level"] for k, v in self.first.briefs.items()}, {"pay": "full", "edit": "short"})
+        self.assertEqual({k: v["level"] for k, v in self.first.briefs.items()}, {"pay": "full", "edit": "short", "get": "short"})
         self.assertEqual([s["flow"] for s in self.first.briefs["edit"]["similar"]], ["edit-2"])
         self.assertIn("page-examples/dev/inquiry.archify.md", self.first.briefs["pay"]["prompt"])
         self.assertNotIn("inquiry", self.first.briefs["edit"]["prompt"].split("Reading list", 1)[1])
-        self.assertIn("4 flows: 1 full, 1 short, 2 index only", self.action["say"])
+        self.assertIn("4 flows: 1 full, 2 short, 1 on the page of a similar one", self.action["say"])
 
     def test_the_dev_makes_a_flow_full_later_and_only_that_section_is_written(self):
         self.commit_code()
@@ -155,6 +154,15 @@ class WholeRun(unittest.TestCase):
         agents = LevelledAgents(self.inventory)
         self.assertEqual(drive(self.root, pipe(self.root, "start", "--unattended"), agents)["action"], "done")
         self.assertEqual({k: v["level"] for k, v in agents.briefs.items()}, {"edit": "full"})
+
+    def test_an_update_adds_the_diagrams_that_older_docs_do_not_have(self):
+        for page in ("dev/get", "user/pay"):
+            path = self.root / ("docs/shop/pages/%s.archify.md" % page)
+            path.write_text(path.read_text(encoding="utf-8").replace("@sequence", "@nothing"), encoding="utf-8")
+        self.commit_code()
+        agents = LevelledAgents(self.inventory)
+        self.assertEqual(drive(self.root, pipe(self.root, "start", "--unattended"), agents)["action"], "done")
+        self.assertEqual({k: v["missing_diagrams"] for k, v in agents.briefs.items()}, {"pay": {"user": ["sequence"], "dev": []}, "get": {"user": [], "dev": ["sequence"]}})
 
     def test_an_update_writes_the_new_flow_and_the_section_that_covers_a_new_similar_one(self):
         self.commit_code()

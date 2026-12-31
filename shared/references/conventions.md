@@ -47,7 +47,7 @@ docs/
 │   └── .work/                # briefs, fragments, reviews, the built HTML pages — not committed
 └── <app-id>/
     └── pages/                # page drafts (page-guide.md §1)     — committed
-        ├── user/             # User Guide: index, other-flows, <flow-id>
+        ├── user/             # User Guide: index, <flow-id>
         └── dev/              # Dev Guide: the same names
 ```
 
@@ -62,7 +62,7 @@ A **section** is what drift, reviews and fixes work on:
 | Section | Where |
 |---|---|
 | `index` | The start page of a guide |
-| `app-flow/<flow-id>` | The flow's page and its parts, or for a short flow its part of the page `other-flows` |
+| `app-flow/<flow-id>` | The flow's page and its parts. Docs from before 7.1 have a section on the page `other-flows` for a short flow, until an update writes its page |
 | `data-guide` | The User Guide's data pages, made from the facts (§13) |
 | `app-flow` | The list of flows: no text, only the files where entry points are registered |
 
@@ -135,9 +135,9 @@ A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/to
 
   | Level | In the guides | Which flows |
   |---|---|---|
-  | `full` | A page with every step and branch as a diagram, and the calls in order when it calls another system **[checked: the page exists]** | Flows with a risk: they move money, make a change that a person can't easily reverse, or call another system. At most 15 per app, riskiest first; the dev can change the list |
-  | `short` | A section of the page "Other flows" with steps and errors, no diagram **[checked: the section exists]** | Every other flow that has an effect |
-  | `list` | A row of the flow table (dev: flow, purpose, `path:line`; user: flow, purpose, what to check when it fails) | Plain reads, health checks, metrics, static pages, and flows documented in a similar flow's section |
+  | `full` | A page with two diagrams: every step and branch, and the calls in order. Opus reviews it **[checked: the page and both diagrams exist]** | Flows with a risk: they move money, make a change that a person can't easily reverse, or call another system. At most 15 per app, riskiest first; the dev can change the list |
+  | `short` | A smaller page with the same two diagrams. Sonnet reviews it **[checked: the page and both diagrams exist]** | Every other flow, plain reads and health checks too |
+  | `list` | A row of the flow table that links to the page of the similar flow, and a row in the table of that page | Flows documented on the page of a similar flow |
 
 - **Effects.** The level follows from each flow's `effects`, which the app agent takes from the code alone:
   - `money`: moves money, changes a balance or a limit, or decides on a payment
@@ -146,7 +146,7 @@ A **flow** is one entry point into the app: HTTP endpoint, gRPC method, queue/to
   - `write`: any other change to stored data
   - `logic`: changes nothing, but decides or computes something a reader must understand (login, a price, a permission check)
   - none (`[]`): only reads and returns
-- **Similar flows.** Flows that run the same steps on other data (create, update or delete of ten master tables) are documented once: the clearest one is the lead, and each of the others gets `same_as: "<lead's id>"`. The lead's section has a table that says what is different in each (`similar:<flow-id>`). Same steps means the same validations, order and error exits, not only the same HTTP verb. Flows with different risks are never similar: a script separates them again.
+- **Similar flows.** Flows that run the same steps on other data (create, update or delete of ten master tables) are documented once: the clearest one is the lead, and each of the others gets `same_as: "<lead's id>"`. The lead's page has a table that says what is different in each (`similar:<flow-id>`). Same steps means the same validations, order and error exits, not only the same HTTP verb. Flows with different risks are never similar: a script separates them again.
 - **The dev's pick.** An app with more than 10 flows: the pipeline asks the dev which flows are full: the rule's list, all of them, or patterns (`payment/*` on entry paths, `0200/*` on labels). The dev can save the choice (`state.json → apps.<id>.flow_pick`); later runs then ask only about new flows. `docs_tool.py flow-pick` makes the guides match.
 - Grouping in the index follows the code's own modules/domains.
 - **Groups for every flow.** Give **every** flow a `group`, so a flow that gets a section later lands with the code it shares. A group holds at most 8 flows: split a larger shared core by module. A group is also a chunk: in chunk mode, one group is written, reviewed and shown to the dev at a time.

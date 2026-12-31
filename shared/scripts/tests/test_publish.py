@@ -92,7 +92,9 @@ class PublishCase(unittest.TestCase):
         self.url = "http://127.0.0.1:%d" % self.server.server_port
         self.env = dict(fake_computer(), NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
         self.root = Path(tempfile.mkdtemp(prefix="docgen-publish-"))
-        self.repo = self.add_repo(paged_repo()[0], "pay")
+        repo, _ = paged_repo()
+        repo.git("clean", "-fdq", "docs")          # the page of refund is not committed yet
+        self.repo = self.add_repo(repo, "pay")
         self.login()
 
     def tearDown(self):
@@ -326,11 +328,19 @@ class Workspace(PublishCase):
                      "facts": {"data": {"tables": [dict(table, name=owner + "FEE", ops={"delete": {"change": sql}})]}, "flow_details": {"f": {"errors": [error]}, "gone": {"errors": [error]}}}}
                     for name, owner, sql in (("pay", "", "DELETE 1"), ("wallet", "APP.", "DELETE 2"))]
         with unittest.mock.patch.object(docs_render, "start_answer", return_value=("", "", "x")):
-            user, dev = (workspace_page.draft(services, guide, {}) for guide in ("user", "dev"))
+            user, dev = (workspace_page.drafts(services, guide, {})["index"] for guide in ("user", "dev"))
         self.assertIn("| `FEE` | `pay`, `wallet` | `pay`: Restart. `wallet`: Restart. | berbeda", user)
         self.assertEqual(user.count("| `400` | Isi \\<kosong> | `pay`, `wallet` |"), 1)
         self.assertIn("| `400` | a \\| b | `pay`, `wallet` |", dev)
         self.assertNotIn("FEE", dev)
+
+    def test_more_than_ten_responses_of_all_services_have_a_page_of_their_own(self):
+        errors = [{"caller_gets": "`%d`" % n, "when": {"en": "w", "id": "w"}} for n in range(11)]
+        service = {"service": "pay", "repo": self.repo.path, "calls": [], "app_state": {"flows": [{"id": "f", "label": "F"}]}, "facts": {"flow_details": {"f": {"errors": errors}}}}
+        with unittest.mock.patch.object(docs_render, "start_answer", return_value=("", "", "x")):
+            pages = workspace_page.drafts([service], "user", {})
+        self.assertIn("](all-responses.html)", pages["index"])
+        self.assertIn("| `10` | w | `pay` |", pages["all-responses"])
 
 
 class WrittenFrom(PublishCase):
