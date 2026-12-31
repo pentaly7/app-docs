@@ -14,6 +14,7 @@ import docs_render as dr
 import docs_tool as dt
 import erd
 import flow_levels
+import messages
 import page_files
 import review_rules
 
@@ -88,6 +89,9 @@ class GuideFacts:
             where, marker = "line %d" % number, LINE_RE.match(text)
             in_code ^= text.startswith("```")
             if marker:
+                block, _, flow_id = marker.group(1).partition(":")
+                if block == "messages":
+                    problems += ["facts flow_details.%s.messages: %s" % (flow_id, problem) for problem in messages.problems(self._messages(flow_id))]
                 try:
                     lines += [Line(row, "%s, facts %s" % (where, marker.group(1)), True, None) for row in self._table(marker.group(1))]
                 except KeyError:
@@ -105,6 +109,8 @@ class GuideFacts:
             if errors and page_files.HEADING_RE.match(text):
                 lines += [Line(row, where, True, None) for row in errors]
                 errors = []
+        if page in self._flows() and self._messages(page) and "@from-facts messages:%s" % page not in map(str.strip, texts):
+            problems.append("the page doesn't show its example: add the section `messages` with `@from-facts messages:%s` (page-guide.md §3)" % page)
         return _start_order(lines) if page == page_files.START_PAGE else lines, problems
 
     def written_from(self, page):
@@ -160,7 +166,7 @@ class GuideFacts:
 
     def _table(self, block):
         """The Markdown lines of one table. Raises KeyError when there is no such table."""
-        return [as_page_line(line) for line in self._rendered(block)]
+        return [line.text for line in _made_lines(self._rendered(block), "")]
 
     def _rendered(self, block):
         t = self.ctx.text
@@ -182,9 +188,14 @@ class GuideFacts:
         if block in MARKS:
             return self._marks(MARKS[block]) or [none]
         name, _, flow_id = block.partition(":")
-        if (name in ("errors", "side-effects", "if-failed", "similar") and flow_id not in flows):
+        if (name in ("errors", "side-effects", "if-failed", "similar", "messages") and flow_id not in flows):
             raise KeyError(block)
+        if name == "messages":
+            return messages.lines(self._messages(flow_id), self.guide) or [none]
         return dr.render_block(block, self.facts, self.ctx, "app-flow/%s" % flow_id if flow_id in flows else page_files.START_PAGE)
+
+    def _messages(self, flow_id):
+        return self.facts.get("flow_details", {}).get(flow_id, {}).get("messages") or []
 
     def _response_rows(self):
         """[(what the caller gets, condition or cause, links to the flows)], one row per cause."""

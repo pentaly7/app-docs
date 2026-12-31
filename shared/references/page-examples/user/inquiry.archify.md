@@ -43,6 +43,10 @@ Inquiry berhasil jika caller menerima HTTP `200` **dan** `respCode` sukses. HTTP
 | r2 | Status belum dikenal | Partner sudah menjawab. Tambahkan statusnya lewat halaman [ubah data](data-partner-rc-map.html#insert). | rc68-flow | unknown1 |
 | r3 | Partner tidak menjawab | Request mungkin sudah sampai. Tanyakan `transid` ke partner. | rc68-flow | silent1 |
 
+## Seperti apa request dan response yang berhasil? {#messages}
+
+@from-facts messages:inquiry
+
 ## Siapa memanggil siapa? {#calls}
 
 @sequence id=inquiry-calls title="Inquiry yang berhasil"

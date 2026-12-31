@@ -18,6 +18,7 @@ Subcommands (all print JSON to stdout):
   data-guide  the workspace's one Data Guide page, merged from every service's data facts
   pan-check   card numbers (PAN) that aren't masked, in any files
   pages       build an app's guides as HTML pages from their drafts (docs/<app>/pages), or try one page
+  check-messages  problems of the request and response examples that a flow agent wrote
   assemble    merge what the flow agents found into the pages, facts and app state
   readme      rewrite the READMEs from the Dev Guides' start pages and the facts (no model)
   usage-spend input tokens of a run, from Claude Code's transcripts
@@ -961,7 +962,7 @@ def _facts_problems(repo, app_state, facts_file):
     for i, line in enumerate(_read(facts_file, 20_000_000).splitlines(), start=1):
         problems += [("pan-unmasked", "line %d: card number %s… not masked (first 6 and last 4 only)" % (i, pan[:6])) for pan in find_pans(line)]
     facts = load_json(facts_file)
-    problems += erd_problems(repo, app_state, facts) + data_problems(repo, app_state, facts)
+    problems += erd_problems(repo, app_state, facts) + data_problems(repo, app_state, facts) + message_problems(repo, app_state, facts)
     if facts.get("logs"):               # an operator greps for them
         corpus = _code_corpus(repo / app_state.get("root", "."))
         for log in facts["logs"]:
@@ -975,6 +976,55 @@ def _facts_problems(repo, app_state, facts_file):
         problems += [("fsm-transition", "state machine %s: %s → %s uses an unknown state" % (machine.get("id"), t.get("from"), t.get("to")))
                      for t in transitions if str(t.get("from")) not in values or str(t.get("to")) not in values]
     return problems
+
+
+def message_problems(repo, app_state, facts):
+    """(rule, message) for the request and response examples: names that nobody can find in the code, values that come from a
+    test file, and flows that should have an example."""
+    import messages
+    root, flows = Path(repo) / app_state.get("root", "."), flow_levels.active(app_state.get("flows", []))
+    found = {f["id"]: facts.get("flow_details", {}).get(f["id"], {}).get("messages") or [] for f in flows if flow_levels.has_page(f, flows)}
+    problems = [("message-missing", "%s: no example of its request and response" % f.get("label", f["id"])) for f in flows if f.get("kind") in messages.WITH_CALLER and found.get(f["id"]) == []]
+    if any(found.values()):
+        corpus, tests = _code_corpus(root).lower(), _test_text(root)
+        for flow_id, examples in found.items():
+            if not messages.is_clean(examples):
+                problems.append(("message-personal", "%s: an example holds a secret or a value of a person" % flow_id))
+            problems += [("message-copied", "%s: %s" % (flow_id, copied)) for copied in messages.copied_values(examples, tests)]
+            problems += [("message-unknown", "%s: the field `%s` isn't in the code" % (flow_id, name)) for name in messages.field_names(examples) if not _spelled_in(re.split(r"[./]", name)[-1], corpus)]
+            problems += [("message-source", "%s: there is no file %s" % (flow_id, source)) for source in (m.get("source") for m in examples) if source and not (Path(repo) / source).is_file()]
+    return problems
+
+
+def _spelled_in(field, corpus):
+    """A library can make `transaction_id` from `transactionId`."""
+    return is_in_code(field, corpus) or re.sub(r"[_-]", "", field.lower()) in corpus
+
+
+TEST_PLACES = {"test", "tests", "testdata", "fixtures", "samples", "examples", "mock", "mocks", "postman", "__tests__", "spec"}
+
+
+def _test_text(root):
+    """All text of the test files in an app's folder."""
+    found = []
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if name not in PRUNE_DIRS]
+        inside = TEST_PLACES & {part.lower() for part in Path(folder).relative_to(root).parts}
+        found += [_read(Path(folder) / name, 1_000_000) for name in names if inside or re.search(r"_test\.|\.test\.|\.spec\.|^test_|Tests?\.java$|postman", name)]
+    return "\n".join(found)
+
+
+def cmd_check_messages(args):
+    """For a flow agent: the problems of the examples in its facts fragment, before the flow is finished."""
+    import messages
+    repo = Path(args.repo).resolve()
+    app_state = load_json(repo / DOCS_DIR / ".docgen" / "apps" / ("%s.json" % args.app))
+    details = load_json(args.facts).get("flow_details", {})
+    examples = details.get(args.flow, details).get("messages") or []
+    app_state["flows"] = [dict(f, status="active") for f in app_state.get("flows", []) if f["id"] == args.flow]
+    cleaned = messages.clean(examples)
+    found = messages.problems(cleaned) + [message for _, message in message_problems(repo, app_state, {"flow_details": {args.flow: {"messages": cleaned}}})]
+    emit({"problems": found}, 1 if found else 0)
 
 
 def _only_in_user_guide(repo, app_state, facts_file):
@@ -1291,6 +1341,12 @@ def _table_strings(facts, block_id):
         for i, item in enumerate(facts.get("flow_details", {}).get(flow, {}).get("similar", [])):
             if isinstance(item.get("difference"), dict) and item["difference"].get("id"):
                 out.append(("flow_details.%s.similar[%d].difference.id" % (flow, i), item["difference"]["id"]))
+    if name == "messages" and flow:
+        for i, message in enumerate(facts.get("flow_details", {}).get(flow, {}).get("messages") or []):
+            for part in ("request", "response"):
+                for j, item in enumerate((message.get(part) or {}).get("fields", [])):
+                    out += [("flow_details.%s.messages[%d].%s.fields[%d].%s.id" % (flow, i, part, j, field), item[field]["id"])
+                            for field in ("when", "meaning") if isinstance(item.get(field), dict) and item[field].get("id")]
     if name == "if-failed" and flow:
         for i, e in enumerate(facts.get("flow_details", {}).get(flow, {}).get("errors", [])):
             for field in ("when", "cause", "check"):
@@ -1346,7 +1402,7 @@ def cmd_humanize_plan(args):
         prose = re.sub(r"`[^`]*`", "", text["text"])
         text["hints"] = [name for name, rx in TELL_RES + [("pronoun", PRONOUN_RE), ("slang", SLANG_RE), ("dash", DASH_RE)] if rx.search(prose)]
     flows = {sid[9:] for sid in scope if sid.startswith("app-flow/")}
-    blocks = [DATA_SECTION] * (DATA_SECTION in scope) + ["%s:%s" % (name, flow) for flow in sorted(flows) for name in ("if-failed", "similar")]
+    blocks = [DATA_SECTION] * (DATA_SECTION in scope) + ["%s:%s" % (name, flow) for flow in sorted(flows) for name in ("if-failed", "similar", "messages")]
     if page_files.START_PAGE in scope:
         blocks += [block for block in docs_render.REQUIRED["op"] if block != "log-index"]
     strings = {path: text for block in blocks for path, text in _table_strings(facts, block)}
@@ -1487,6 +1543,7 @@ def cmd_assemble(args):
     """After the flow agents, which wrote the pages: merge what they found into the facts and the app state, and record
     what each page was written from. Work of an agent that isn't complete is reported and stays out."""
     import docs_render
+    import messages
     repo = Path(args.repo).resolve()
     app_state = load_json(args.app_state)
     app_id, ids = app_state["app_id"], flow_ids(app_state)
@@ -1508,6 +1565,9 @@ def cmd_assemble(args):
                 page_files.take_from_shared_page(repo, app_id, guide, flow_id, ids)
             if (fragment / "facts.json").exists():
                 facts = docs_render.merge_facts(facts, load_json(fragment / "facts.json"), flow_id)
+                details = facts.get("flow_details", {}).get(flow_id, {})
+                if details.get("messages"):
+                    details["messages"] = messages.clean(details["messages"])
             flow.update({k: v for k, v in part.get("flow", {}).items() if k != "level"})
             files.update({"%s:app-flow/%s" % (kind, flow_id): part.get("files", []) for kind in ("dev", "op")})
             done.append(flow_id)
@@ -1941,6 +2001,11 @@ def main():
     p.add_argument("--app", required=True)
     p.add_argument("--only", help="try one page, e.g. a flow id, before the other pages exist: its links aren't checked")
     p.add_argument("--out", help="where the folders `user` and `dev` go (default: docs/.docgen/.work/pages/<app>, not committed)")
+    p = sub.add_parser("check-messages")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--app", required=True)
+    p.add_argument("--flow", required=True)
+    p.add_argument("facts", help="the facts.json of the flow's fragment folder")
     p = sub.add_parser("assemble")
     p.add_argument("--repo", default=".")
     p.add_argument("--app-state", required=True)
@@ -1963,7 +2028,7 @@ def main():
                 "validate": cmd_validate, "readme-plan": cmd_readme_plan,
                 "facts-snapshot": cmd_facts_snapshot, "facts-diff": cmd_facts_diff, "owners": cmd_owners,
                 "keep-snapshot": cmd_keep_snapshot, "keep-restore": cmd_keep_restore, "stamp": cmd_stamp,
-                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "assemble": cmd_assemble,
+                "usage-spend": cmd_usage_spend, "readme": cmd_readme, "humanize-plan": cmd_humanize_plan, "facts-set": cmd_facts_set, "briefs": cmd_briefs, "pages": cmd_pages, "check-messages": cmd_check_messages, "assemble": cmd_assemble,
                 "skill-pin": cmd_skill_pin,
                 "flow-pick": cmd_flow_pick, "close-error": cmd_close_error, "data-assemble": cmd_data_assemble, "data-guide": cmd_data_guide, "pan-check": cmd_pan_check}
     try:

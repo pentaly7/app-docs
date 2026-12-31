@@ -590,8 +590,8 @@ def reading_list(agent, fsm=False, short_only=False):
         return ["conventions.md", "state-schema.md", "facts-schema.md", "page-guide.md §1, §2, §5, §7, §8, §9", "page-examples/dev/index.archify.md",
                 "page-examples/user/index.archify.md"] + (["state-machines.md"] if fsm else [])
     if short_only:
-        return ["page-guide.md", "page-examples/dev/reload-config.archify.md", "page-examples/user/reload-config.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
-    return ["page-guide.md", "page-examples/dev/inquiry.archify.md", "page-examples/user/inquiry.archify.md", "facts-schema.md (Rules, flow_details, logs)"]
+        return ["page-guide.md", "page-examples/dev/reload-config.archify.md", "page-examples/user/reload-config.archify.md", "facts-schema.md (Rules, flow_details, messages, logs)"]
+    return ["page-guide.md", "page-examples/dev/inquiry.archify.md", "page-examples/user/inquiry.archify.md", "facts-schema.md (Rules, flow_details, messages, logs)"]
 
 
 def header(repo, run):

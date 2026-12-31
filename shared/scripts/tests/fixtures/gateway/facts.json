@@ -356,6 +356,135 @@
      },
      "ref": "internal/server/middleware/logger.go:18-37"
     }
+   ],
+   "messages": [
+    {
+     "with": "caller",
+     "format": "json",
+     "source": null,
+     "request": {
+      "line": "POST /inquiry",
+      "headers": {
+       "api_key": "<api_key>"
+      },
+      "body": "{\n  \"transid\": \"INQ-0001\",\n  \"customerNo\": \"1000001\"\n}",
+      "fields": [
+       {
+        "name": "api_key",
+        "in": "header",
+        "type": "string",
+        "rule": "always",
+        "ref": "internal/server/auth.go:22-35",
+        "meaning": {
+         "en": "Key of the caller",
+         "id": "Kunci caller"
+        }
+       },
+       {
+        "name": "transid",
+        "type": "string",
+        "rule": "always",
+        "ref": "internal/server/auth.go:22-35",
+        "meaning": {
+         "en": "Reference of the caller",
+         "id": "Referensi dari caller"
+        }
+       },
+       {
+        "name": "customerNo",
+        "type": "string",
+        "rule": "unchecked",
+        "meaning": {
+         "en": "Customer number at the partner",
+         "id": "Nomor pelanggan di partner"
+        }
+       }
+      ]
+     },
+     "response": {
+      "line": "200 OK",
+      "body": "{\n  \"respCode\": \"00\",\n  \"customerName\": \"BUDI CONTOH\",\n  \"amount\": 150000\n}",
+      "fields": [
+       {
+        "name": "respCode",
+        "type": "string",
+        "rule": "always",
+        "meaning": {
+         "en": "Result; `00` is success",
+         "id": "Hasil; `00` berarti sukses"
+        }
+       },
+       {
+        "name": "customerName",
+        "type": "string",
+        "rule": "when",
+        "when": {
+         "en": "the bill is found",
+         "id": "tagihan ditemukan"
+        },
+        "meaning": {
+         "en": "Name on the bill",
+         "id": "Nama di tagihan"
+        }
+       },
+       {
+        "name": "amount",
+        "type": "integer",
+        "rule": "when",
+        "when": {
+         "en": "the bill is found",
+         "id": "tagihan ditemukan"
+        },
+        "meaning": {
+         "en": "Amount in rupiah",
+         "id": "Nominal dalam rupiah"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "with": "Partner billing API",
+     "format": "json",
+     "source": null,
+     "request": {
+      "line": "POST PARTNER_INQUIRY_URL",
+      "body": "{\n  \"customer\": \"1000001\"\n}",
+      "fields": [
+       {
+        "name": "customer",
+        "type": "string",
+        "rule": "always",
+        "meaning": {
+         "en": "Customer number",
+         "id": "Nomor pelanggan"
+        }
+       }
+      ]
+     },
+     "response": {
+      "line": "200 OK",
+      "body": "{\n  \"status\": \"SUCCESS\",\n  \"servicedata\": {\n    \"amount\": 150000\n  }\n}",
+      "fields": [
+       {
+        "name": "status",
+        "type": "string",
+        "meaning": {
+         "en": "Becomes the `respCode`",
+         "id": "Menentukan `respCode`"
+        }
+       },
+       {
+        "name": "servicedata",
+        "type": "object",
+        "meaning": {
+         "en": "The bill",
+         "id": "Data tagihan"
+        }
+       }
+      ]
+     }
+    }
    ]
   },
   "reload-config": {
@@ -395,6 +524,36 @@
       "en": "Replaces the map in memory"
      },
      "ref": "internal/server/middleware/logger.go:18-37"
+    }
+   ],
+   "messages": [
+    {
+     "with": "caller",
+     "format": "json",
+     "source": null,
+     "request": {
+      "line": "GET /reload-config",
+      "headers": {
+       "api_key": "<api_key>"
+      },
+      "fields": [
+       {
+        "name": "api_key",
+        "in": "header",
+        "type": "string",
+        "rule": "always",
+        "ref": "internal/server/auth.go:22-35",
+        "meaning": {
+         "en": "Key of the caller",
+         "id": "Kunci caller"
+        }
+       }
+      ]
+     },
+     "response": {
+      "line": "200 OK",
+      "fields": []
+     }
     }
    ]
   }

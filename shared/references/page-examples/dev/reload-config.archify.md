@@ -7,6 +7,10 @@
 
 @answer scope="Billing gateway · GET /reload-config"
 
+## What do a good request and response look like? {#messages}
+
+@from-facts messages:reload-config
+
 ## Which calls happen, and in what order? {#calls}
 
 @sequence id=reload-calls title="Reload config, successful path"

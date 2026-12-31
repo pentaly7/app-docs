@@ -53,6 +53,7 @@ Sections in this order, with these ids. Other pages link to them.
 |---|---|
 | `rc` | What the caller gets, the cause, and what to check. One row per error the caller can see |
 | `<code>`, for example `rc68` | Only when one code has two causes that need different actions: a small decision diagram that separates them |
+| `messages` | `@from-facts messages:<flow-id>`, nothing else: a successful request and response with the caller and each partner. Leave it out when the flow has no `messages` in its facts |
 | `calls` | Sequence diagram of the successful path: the caller, the app as one actor, and each system or database it uses |
 | `flow` | The full flow and its steps |
 | `data` | What is stored per result. Leave it out when the flow stores nothing |
@@ -63,6 +64,7 @@ Sections in this order, with these ids. Other pages link to them.
 
 | Id | Holds |
 |---|---|
+| `messages` | As in the User Guide |
 | `calls` | Sequence diagram of the successful path, with the main parts of the app as actors |
 | `flow` | The full flow and its steps |
 | `writes` | What happens when a write fails. Leave it out when the flow stores nothing |
@@ -109,8 +111,8 @@ Every table of §7 marked "start page" is on it. The build names the ones that a
 
 The same form, with less text. Copy the examples `reload-config.archify.md`. Sections in this order:
 
-- **User Guide:** `rc` with `@from-facts if-failed:<flow-id>`, then `calls`, `flow` and, when the brief names similar flows, `similar`.
-- **Dev Guide:** `calls`, `flow`, `similar` as above, then `errors` with `@from-facts errors:<flow-id>` and `@from-facts side-effects:<flow-id>`.
+- **User Guide:** `rc` with `@from-facts if-failed:<flow-id>`, then `messages` as in §3, `calls`, `flow` and, when the brief names similar flows, `similar`.
+- **Dev Guide:** `messages`, `calls`, `flow`, `similar` as above, then `errors` with `@from-facts errors:<flow-id>` and `@from-facts side-effects:<flow-id>`.
 
 The rules of §4 hold: every branch has its box. A flow with one step and no error has three boxes, and that is enough: don't add boxes to make it look bigger. The answer links back to `index.html`.
 
@@ -129,6 +131,7 @@ The rules of §4 hold: every branch has its box. A flow with one step and no err
 | `notes:unverified`, `notes:contradictions`, `notes:security`: the marks of all pages | Dev | start page |
 | `if-failed:<flow-id>` | User | the page of a short flow |
 | `errors:<flow-id>`, `side-effects:<flow-id>` | Dev | the page of a short flow |
+| `messages:<flow-id>`: the examples, with a table of all fields | both | the flow's page |
 | `similar:<flow-id>` | both | the flow's page |
 
 ## 8. The text

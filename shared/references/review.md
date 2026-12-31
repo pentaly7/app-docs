@@ -35,6 +35,7 @@ Work section by section. `code` (for a flow) and `files` say where to start in t
 - The two pages of a flow show the same boxes and arrows. A difference is a finding.
 - **Architecture:** each box is in the frame of the place where it runs. A server name that the repo doesn't show is a finding.
 - **Calls:** the order of the messages and who sends them.
+- **Examples** (`flow_details.<flow-id>.messages` in the facts): open the struct or class and its validation. A field that the code refuses to miss and that isn't `always`, or an `always` whose `ref` isn't a check, is a `high` accuracy finding: a caller builds a request from this. So is a field that the code has and the table doesn't, a partner without an example, and a value that looks like a real person.
 - With `state_machines` in the app state, for `index`: check each machine against the code (state-machines.md). Grep every write to its field (assignments, `UPDATE … SET`, library calls, cron jobs, other apps' consumers). A write with no matching transition is a `high` accuracy finding. So is a transition the code can't make. The User Guide's table must say what to check when a record is stuck in each non-final state.
 - Layout, colors and wording are never findings: a script draws the diagrams and checks the layout.
 

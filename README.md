@@ -10,7 +10,7 @@ Each guide is a folder of HTML pages that opens from disk and from any web serve
 | Page | What it answers |
 |---|---|
 | Start page | What the app does, its config, all flows, the data that people change by hand, all response codes, all log messages; then the architecture, where data goes, how to run it, who owns it |
-| A page per flow | Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
+| A page per flow | A successful request and response, with the caller and with each partner, and which fields the code needs. Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
 | All responses | Every response with its cause and its flow, when there are more than 10. The start page then links to it |
 | Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
 | Deployment | How a release gets to production, as the developer answered it: release, backup, steps, checks, rollback |
@@ -86,6 +86,13 @@ An app with more than 10 flows asks you which are full:
 - **Save the choice** and later runs ask only about new flows. It lives in `docs/.docgen/state.json → apps.<id>.flow_pick`: edit it, or delete it to be asked again.
 - **Chunks:** when the flows cost more than about 1M tokens, the run gives a token estimate and offers chunks: one flow group at a time, each reviewed and then shown to you. Approve it, or give notes (typed, or in `docs/.docgen/review/<app>-<group>.md`); they're applied before the next group starts. A run can span several 5-hour windows this way; run the command again to continue.
 - **Questions:** when an agent can't tell something from the code (where an ISO routing table lives, what a status means), it asks you at the next stop. Answers are kept in `docs/.docgen/answers/<app>.json`, so nobody asks twice.
+
+## Request and response examples
+
+Each flow page has one example of the call that succeeds: for the caller, and for each partner. JSON, XML, protobuf and ISO 8583 work.
+- **Which field is mandatory comes from the code alone:** the app refuses a request without it. "Not checked by the app" doesn't mean optional: a later step or a partner can still need the field.
+- **No data of real people.** The structure can come from a test file. A script replaces names, phone numbers, NIK, account numbers, card numbers, passwords and keys before anything is saved, and the check fails a long number or a name that is also in a test file. It can't recognize everything, so look at the examples in the merge request.
+- **Below each example** the page says if it comes from a test file or from the code. A real message can have more fields than one made from the code.
 
 ## The ERD
 

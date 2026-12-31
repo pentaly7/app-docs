@@ -9,6 +9,10 @@
 
 @answer scope="Billing gateway · POST /inquiry · sample data"
 
+## What do a good request and response look like? {#messages}
+
+@from-facts messages:inquiry
+
 ## Which calls happen, and in what order? {#calls}
 
 @sequence id=inquiry-calls title="Inquiry, successful path"

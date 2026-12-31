@@ -11,6 +11,10 @@
 
 @from-facts if-failed:reload-config
 
+## Seperti apa request dan response yang berhasil? {#messages}
+
+@from-facts messages:reload-config
+
 ## Siapa memanggil siapa? {#calls}
 
 @sequence id=reload-calls title="Reload config yang berhasil"

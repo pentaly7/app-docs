@@ -79,6 +79,43 @@ Every table and list from facts in both guides comes from one JSON file per app,
 - Entries that flow agents add to the shared lists (`logs`, `glossary`, `metrics`, `config`, `storage`) carry `_by`: the flows that mention them. The assembler drops an entry when no flow claims it anymore, so a log message removed from the code leaves the log index. Don't write `_by` or `_app` yourself.
 - The Dev Guide's lists of `Unverified`, `Contradiction` and `Security finding` marks are collected from its pages, so they aren't in the facts.
 
+## `flow_details.<flow>.messages` (request and response examples)
+
+One example of the call that succeeds, for each party: the caller, and each partner outside the company that the flow calls. Leave out calls between the company's own services: each has its own page. A flow without a request or a partner, such as a job that only reads its database, has no `messages`. Never write an example of an error.
+
+```json
+"messages": [
+  {"with": "caller", "format": "json", "source": "internal/http/testdata/inquiry.json",
+   "request": {"line": "POST /inquiry", "headers": {"api_key": "<api_key>", "Content-Type": "application/json"},
+     "body": {"customerNo": "1234567", "amount": 150000},
+     "fields": [
+       {"name": "api_key", "in": "header", "type": "string", "rule": "always", "ref": "internal/server/auth.go:22-35", "meaning": {"en": "Key of the caller", "id": "Kunci caller"}},
+       {"name": "customerNo", "type": "string", "rule": "always", "ref": "internal/http/request.go:12-14", "personal": "account", "meaning": {"en": "Customer number at the partner", "id": "Nomor pelanggan di partner"}},
+       {"name": "amount", "type": "integer", "rule": "unchecked", "meaning": {"en": "Amount in rupiah", "id": "Nominal dalam rupiah"}}]},
+   "response": {"line": "200 OK", "body": {"respCode": "00"},
+     "fields": [{"name": "respCode", "type": "string", "rule": "always", "meaning": {"en": "Result", "id": "Hasil"}}]}},
+  {"with": "Partner billing API", "format": "iso8583", "source": null,
+   "request": {"mti": "0200", "fields": [{"name": "DE 3", "label": "Processing code", "value": "380000", "rule": "always", "meaning": {"en": "Inquiry", "id": "Inquiry"}}]},
+   "response": {"mti": "0210", "fields": [{"name": "DE 39", "label": "Response code", "value": "00", "meaning": {"en": "`00` is success", "id": "`00` berarti sukses"}}]}}
+]
+```
+
+- `with`: `caller`, or the name of the partner. The caller comes first. `response` is left out when there is none (a queue).
+- `format`: `json`, `xml` (also SOAP), `protobuf` or `iso8583`. `line`: method and path, or the service and method of gRPC; for a response the status.
+- `body`: JSON as an object, protobuf as an object with the names of the `.proto` file, XML as text with line breaks. ISO 8583 has no `body`: each data element is a row of `fields` with its `value`.
+- `source`: the test file that the structure comes from. Look for one first. `null`: made from the code.
+- **`fields`: every field of the example** **[checked]**, in its order. Names are paths: `data.items[].id`, in XML `Document/Dbtr/Nm`. A row for an object covers everything in it. `in`: `header`, `query` or `path`, left out for the body. `number`: the field number of protobuf.
+- **`rule`: only the code decides.** An optional-looking field isn't optional: say what the code does.
+
+  | `rule` | Request from the caller | Response to the caller | Request to a partner | Response from a partner |
+  |---|---|---|---|---|
+  | `always` | the app refuses the request without it; `ref`: the check **[checked]** | always there | always sent | leave `rule` out, and give only the fields that the app reads |
+  | `when` + `when: {en, id}` | needed in some cases; `ref`: the check | there in some cases | sent in some cases | |
+  | `unchecked` | no check in the code: a later step or a partner can still need it | | | |
+
+  protobuf: `proto3` has no required fields. Only a check in the handler makes a field `always`.
+- **No data of a real person.** A test file can hold a captured message. Mark a field with `"personal"`: `name`, `phone`, `nik`, `account`, `card`, `email`, `address` or `birth`, and a script puts an invented value there. It finds the usual names by itself (`customerName`, `msisdn`, `accountNo`), secrets too. Mark what it can't know: a bare `name`, `Id` in XML, `DE 48`. Invent every other value, for example references and amounts **[checked: no such value is in a test file]**.
+
 ## `erd` (the tables of the app)
 
 A script draws the ERD of the Dev Guide from the SQL files of the repo. It takes the columns, types, keys and foreign keys from there. Your prompt's "Table definitions" lists what they define. Write only what those files can't tell:

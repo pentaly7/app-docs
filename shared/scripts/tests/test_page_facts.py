@@ -89,7 +89,7 @@ class Tables(Facts):
         self.assertEqual(["config", "flows", "data-tables", "rc", "logs", "run", "alerts"], found)
         self.assertEqual(found, [text.split("#")[-1][:-1] for text in texts if text.startswith("About")])
         self.assertEqual("line %d" % (draft.splitlines().index("About {#logs}") + 1), lines[texts.index("About {#logs}")].where)
-        self.assertTrue(self.page("inquiry", inquiry=draft).startswith(draft), "only the start page has a fixed order")
+        self.assertTrue(self.page("inquiry", inquiry=draft + "\n## Example {#messages}\n\n@from-facts messages:inquiry\n").startswith(draft), "only the start page has a fixed order")
 
     def test_an_unknown_table_names_its_line(self):
         for block in ("nothing", "if-failed:nothing", "data-guide", "open-errors:setup"):
