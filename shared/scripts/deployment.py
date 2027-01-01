@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""How an app goes to production, in the words of its developer. No agent writes or changes it: operators run these commands.
+"""How an app is deployed in production, in the words of its developer. No agent writes or changes it: operators run these commands.
 
     docs/.docgen/deployment/<app>.json      committed; a person can edit it, and the next build uses it
     {"method": "copy",
@@ -44,15 +44,15 @@ ADDRESS_RE = re.compile(r"(?<![\w.-])(?!127\.0\.0\.1|0\.0\.0\.0)(?:(?:25[0-5]|2[
 NUMBER_RE = re.compile(r"^(?:\d+[.)]|[-*•])\s+")
 TEXT = {
     "user": {
-        "title": "Bagaimana deploy ke production?", "answer": "Cara deploy: **%s**. Ikuti urutan di halaman ini, dan siapkan rollback sebelum mulai. Kembali ke [halaman awal](index.html).",
+        "title": "Deployment", "answer": "Cara deploy: **%s**. Ikuti urutan di halaman ini, dan siapkan rollback sebelum mulai. Kembali ke [halaman awal](index.html).",
         "by": "Langkah ini dijawab oleh %s pada %s.", "uncommitted": "Langkah ini belum di-commit.", "gaps": "**Belum lengkap:** %s.", "scope": "User Guide · deploy",
-        "start": "[Langkah deploy ke production](%s.html): %s.", "none": "Aplikasi ini tidak di-deploy sendiri.",
+        "start": "[Deployment](%s.html): %s.", "none": "Aplikasi ini tidak di-deploy sendiri.",
         "gap_title": "Belum diketahui", "gap": "Jawaban untuk langkah ini belum ada. Jangan mulai deploy sebelum developer aplikasi ini mengisinya.",
         "release": "Di mana mengambil rilis?", "backup": "Apa yang disimpan dulu?", "steps": "Apa langkah deploy-nya?", "checks": "Apakah deploy berhasil?", "rollback": "Bagaimana kembali ke versi lama?"},
     "dev": {
-        "title": "How does it get to production?", "answer": "The way to production: **%s**. The User Guide shows the same steps to operators. Back to the [start page](index.html).",
+        "title": "Deployment", "answer": "Way of deployment: **%s**. The User Guide shows the same steps to operators. Back to the [start page](index.html).",
         "by": "%s gave these steps on %s.", "uncommitted": "These steps aren't committed yet.", "gaps": "**Not complete:** %s.", "scope": "Dev Guide · deployment",
-        "start": "[Steps to production](%s.html): %s.", "none": "This app isn't deployed on its own.",
+        "start": "[Deployment](%s.html): %s.", "none": "This app isn't deployed on its own.",
         "gap_title": "Unknown", "gap": "Nobody answered this yet. Fill it in at `%(file)s`, or run `/app-docs:deployment %(app)s`.",
         "release": "Where is the release?", "backup": "What is saved first?", "steps": "What are the steps?", "checks": "Is the deployment good?", "rollback": "How do you go back to the old version?"}}
 
@@ -84,7 +84,7 @@ def questions(repo, app_id, root="."):
     value "keep" leaves the present answer, "unknown" makes a gap."""
     now, found = load(repo, app_id) or {}, _found_in_repo(Path(repo), root)
     first = sorted(METHODS, key=lambda method: method not in found)         # the sort keeps the order of the others
-    out = [{"part": "method", "header": "Method", "question": "How does %s get to production?%s" % (app_id, " Now: %s." % now["method"] if now.get("method") else ""),
+    out = [{"part": "method", "header": "Method", "question": "How is %s deployed?%s" % (app_id, " Now: %s." % now["method"] if now.get("method") else ""),
             "options": [{"value": method, "label": METHODS[method][0], "description": METHODS[method][1] + (". The repo has `%s`" % found[method] if method in found else "")} for method in first]}]
     for part, (header, question) in QUESTIONS.items():
         present = now.get(part)

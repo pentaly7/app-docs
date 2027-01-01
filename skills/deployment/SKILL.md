@@ -1,12 +1,12 @@
 ---
 name: deployment
-description: Ask the developer how an app gets to production (method, release, backup, steps, checks, rollback) and save the answers in docs/.docgen/deployment/<app>.json, which both app-docs guides show. For an app that nobody answered for yet, for gaps, or when the way to production changes, for example to ArgoCD.
+description: Ask the developer how an app is deployed (method, release, backup, steps, checks, rollback) and save the answers in docs/.docgen/deployment/<app>.json, which both app-docs guides show. For an app that nobody answered for yet, for gaps, or when the way of deployment changes, for example to ArgoCD.
 argument-hint: "[app]"
 disable-model-invocation: true
 model: sonnet
 ---
 
-# How an app gets to production
+# Deployment
 
 Arguments: `$ARGUMENTS`
 

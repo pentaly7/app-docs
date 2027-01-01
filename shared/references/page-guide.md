@@ -99,7 +99,7 @@ The page begins with the config, the flows, the data that people change by hand 
 | `erd` | Dev | `@from-facts erd`, nothing else. A script draws the ERD from the table definitions, on pages of its own |
 | `run` | User | Exact commands to start and stop the app that is installed, and what makes the start fail. Nothing about building, and no `git pull` **[checked]**: operators get a release |
 | `setup` | Dev | Exact commands to build, test and run on a developer's computer; what happens at startup; what makes the start fail |
-| `deployment` | both | `@from-facts deployment`, nothing else. The developer says how the app gets to production, and a script makes the page `deployment` from it. Never write such steps yourself, also when a Dockerfile, a Makefile or a pipeline shows some |
+| `deployment` | both | `@from-facts deployment`, nothing else. The developer says how the app is deployed, and a script makes the page `deployment` from it. Never write such steps yourself, also when a Dockerfile, a Makefile or a pipeline shows some |
 | `health` | User | Where the logs are, how to find one transaction, how to check that the app is healthy |
 | `states` | both | Only with `FSM: on` and a state machine in the app state. One table per state machine (state-machines.md §6) |
 
@@ -125,7 +125,7 @@ The rules of §4 hold: every branch has its box. A flow with one step and no err
 | `response-codes`: every error of every flow, with a link to its page. With more than 10 rows, the table is on the page `all-responses`, and the build puts a link and the codes here | both | start page |
 | `flow-index`, `storage`, `config`, `glossary` | both | start page |
 | `log-index`, `common-errors`, `config-effects`, `metrics`, `alerts`, `owners`, `data-tables` | User | start page |
-| `deployment`: a link to the steps to production, and what nobody answered yet | both | start page |
+| `deployment`: a link to the page `deployment`, and what nobody answered yet | both | start page |
 | `erd`: a link to the ERD and to every table in it | Dev | start page |
 | `notes:gotchas`, `notes:tech-debt` | Dev | start page |
 | `notes:unverified`, `notes:contradictions`, `notes:security`: the marks of all pages | Dev | start page |

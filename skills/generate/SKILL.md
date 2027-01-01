@@ -22,7 +22,7 @@ This is the main command. It works out what each app needs, so running it again 
 | `restart` in the arguments, or docs too old to update (before 2.10) | Ask first, with a token estimate. Yes → written again from zero; hand-written text, answers and flow choices are kept. No → they stay as they are |
 | An app with more than 10 flows | You pick which flows get a full page that Opus reviews (the plugin's rule, all, or patterns such as `0200/*`), and can save the choice. The others get a smaller page with the same two diagrams. With many pages to write, you can work in chunks: one flow group at a time, each reviewed by an agent and then by you |
 | Every app | A data guide in the User Guide: the master and config tables you confirm, one page per table, with SQL to add, change, delete and deactivate rows |
-| An app that nobody answered the deployment questions for | Asks how it gets to production, before its agents start. Both guides show the answers |
+| An app that nobody answered the deployment questions for | Asks how it is deployed, before its agents start. Both guides show the answers |
 | An agent can't tell something from the code | It asks you at the next stop; your answers are kept in `docs/.docgen/answers/` |
 | Run from a folder of repos (a workspace) | All of the above for every repo, callees first, in one run, plus one Data Guide page for all services in the folder |
 | Everything up to date | Say so and stop |

@@ -101,7 +101,7 @@ systemctl start billing-gateway
 systemctl stop billing-gateway
 ```
 
-## Bagaimana deploy ke production? {#deployment}
+## Deployment {#deployment}
 
 @from-facts deployment
 

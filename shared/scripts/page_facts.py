@@ -100,7 +100,7 @@ class GuideFacts:
             if text.startswith("@erd ") and not in_code:
                 problems.append("%s: a script draws the ERD, with all columns. Write `@from-facts erd` instead" % where)
             if self.guide == "user" and not by_hand and BUILD_RE.search(text):
-                problems.append("%s: an operator doesn't build from source. Leave `%s` out: `@from-facts deployment` shows how a release gets to production" % (where, BUILD_RE.search(text).group(0)))
+                problems.append("%s: an operator doesn't build from source. Leave `%s` out: `@from-facts deployment` shows how a release is deployed" % (where, BUILD_RE.search(text).group(0)))
             if by_hand and not in_code:         # the person doesn't know archify's rules
                 text = as_page_line(text)
             text = APP_LINK_RE.sub(lambda link: "[%s](%s)" % (link.group(1), self._addresses[link.group(2)]) if link.group(2) in self._addresses else link.group(1), text)

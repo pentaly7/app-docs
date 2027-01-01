@@ -13,7 +13,7 @@ Each guide is a folder of HTML pages that opens from disk and from any web serve
 | A page per flow | A successful request and response, with the caller and with each partner, and which fields the code needs. Who calls whom, in order, and every branch as a diagram with the steps beside it. A click on a box shows what it does |
 | All responses | Every response with its cause and its flow, when there are more than 10. The start page then links to it |
 | Data pages (User Guide) | One page per master or config table, with SQL to add, change, delete and deactivate rows |
-| Deployment | How a release gets to production, as the developer answered it: release, backup, steps, checks, rollback |
+| Deployment | The deployment of a release, as the developer answered it: release, backup, steps, checks, rollback |
 | ERD (Dev Guide) | Every table that the app uses, with all columns, keys and relations. With more than 12 tables: an overview of the groups, and a page per group |
 
 Agents write one draft per page into `/docs` (text files that you review in a merge request), and every table comes from one facts file per app. Fresh-context agents review the pages against the code (the Elephant-Goldfish pattern). A script builds the HTML with [archify](https://github.com/tt-a1i/archify) and refuses a page with a box without a text, a wrong code reference, a card number or a secret.
@@ -26,7 +26,7 @@ Agents write one draft per page into `/docs` (text files that you review in a me
 | `/app-docs:update [fsm] [max-apps N]` | Drift report, then fixes only the affected sections of already-documented apps. |
 | `/app-docs:publish [server-url]` | Publishes the guides to a self-hosted [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) server, by script: one page for each business system, with the User Guides and Dev Guides of its services below it, and a page above all services for a workspace. See "Publishing". |
 | `/app-docs:readme` | Rewrites each app's `README.md` (and a monorepo root index) by script, with no model, as a condensed copy of its Dev Guide: what it is, quick start, configuration, flows, doc links, owners (CODEOWNERS, else recent committers), the commit of its oldest section. Asks first if the Dev Guide is behind `HEAD`; stops if an app has no Dev Guide yet. |
-| `/app-docs:deployment [app]` | Asks how an app gets to production and saves your answers, which both guides show. See "How an app gets to production". |
+| `/app-docs:deployment [app]` | Asks how an app is deployed and saves your answers, which both guides show. See "Deployment". |
 | `/app-docs:build [app]` | Builds the HTML pages again from the drafts and the facts file, by script. For after a `git pull`, or after you changed a draft by hand. |
 
 Skills this plugin uses:
@@ -167,7 +167,7 @@ docs/
 ├── .docgen/apps/<app>.json       # flows + per-section commit/files map — commit it
 ├── .docgen/facts/<app>.json      # every table and list, as data — commit it
 ├── .docgen/answers/<app>.json    # your answers to agents' questions — commit it
-├── .docgen/deployment/<app>.json # how it gets to production, your answers — commit it
+├── .docgen/deployment/<app>.json # how it is deployed, your answers — commit it
 ├── .docgen/ddl/<app>.sql         # your export of tables that the repo doesn't define — commit it
 ├── <app>/pages/user/, pages/dev/ # one draft per page (*.archify.md) — commit them
 └── .docgen/.work/pages/<app>/    # the built HTML: open user/index.html or dev/index.html — not committed
@@ -175,9 +175,9 @@ docs/
 
 The app state records for each section the commit, branch and date it was written from, and who ran the plugin.
 
-## How an app gets to production
+## Deployment
 
-The code doesn't say it, so no agent writes it: `generate` asks you once per app, before any agent starts. Both guides show your answers word for word, on the page `deployment`: where the release is, what to save first, the steps, the checks and the rollback. The User Guide never has build commands; the build refuses them.
+How a release goes to production; other environments aren't covered. The code doesn't say it, so no agent writes it: `generate` asks you once per app, before any agent starts. Both guides show your answers word for word, on the page `deployment`: where the release is, what to save first, the steps, the checks and the rollback. The User Guide never has build commands; the build refuses them.
 - **Your answers** are in `docs/.docgen/deployment/<app>.json`: commit it. The page names the person of its last commit as the one who gave the steps. Nobody tests them, so read the page before operators use it.
 - **To change them,** edit the file and run `/app-docs:build`, or run `/app-docs:deployment <app>`, for example when an app moves to ArgoCD.
 - **One line is one step,** and `$ ` in front makes it a command to copy. For a service that is deployed in the same way as another one, copy that file and change the names in it.
@@ -232,129 +232,7 @@ A new plugin version never rewrites your docs by itself. New rules (levels, voic
 
 Commit your docs first: the old files are only kept until the new ones are finished.
 
-### From 7.1.0 (to 8.0.0)
-
-To get all the new parts, write the docs again: `/app-docs:generate restart`.
-
-- **New place on the server.** Delete the pages `User Guides` and `Dev Guides` of version 7 with everything below them, then run `/app-docs:publish`. It asks for the business system and makes the new pages. Comments and public links on the old pages are gone. While a guide is still below an old page, the script doesn't publish it.
-- **Everyone who is signed in can read the Dev Guides now.** To keep one closed, see `shared/references/hosting.md`.
-- **Deployment questions.** The next run asks once for the deployment steps of each app, because the code can't show them. The answers are in `docs/.docgen/deployment/<app>.json`: change them by hand or with `/app-docs:deployment`. A missing answer is a visible gap in the guide.
-- **A page with the ERD** in the Dev Guide: all tables the app uses, with all columns, and the tables they refer to. When the code has no table definitions, the run asks for a DDL export once.
-- **A request and a response for each flow** of your own API and of partners, with a table that says which fields are mandatory.
-- **Hover in a diagram is smooth.** You see it at the next build.
-
-### From 7.0.0 (to 7.1.0)
-
-- **Every flow has a page with a sequence diagram and a flow diagram,** in both guides. The page "Other flows" is gone. The next `/app-docs:generate` or `/app-docs:update` writes the pages and diagrams that your docs don't have, and keeps the text that is there. That costs tokens for every small flow: limit a run with `max-apps N`. Until then you can still publish the old pages.
-- **The architecture has a frame around each server, database, file store or other system,** and isn't one column any more when a system calls back. You see it at the next build. A new draft names the frames (`@groups`); an old one gets a frame per kind of box.
-- **More than 10 response codes** get a page of their own, linked from the start page. You see it at the next build.
-- **An app with more than about 90 pages** needs a higher `OAA_ARTIFACT_MAX_MB` on the server (`shared/references/hosting.md`).
-
-### From 6.0.0 (to 7.0.0)
-
-**`/app-docs:publish` uses Open Agent Artifacts, and artifact-site isn't supported any more.** Nothing in your docs is redone.
-
-1. Set up the new server: `shared/references/hosting.md`.
-2. Run `/app-docs:publish <address>`. It asks each developer once for a token, in a terminal. It publishes every guide as new; comments and access rights of artifact-site don't come along.
-3. Commit `state.json`, and stop the old server. On each computer that published there, delete `~/.config/artifact-site/`: it holds a login.
-
-`--team` is gone, and so is the patch for GitLab links: this server doesn't need it.
-
-### From 5.1.0 (to 6.0.0)
-
-**`/app-docs:sync` is gone, and with it everything about Docmost.** `/app-docs:publish` puts the guides online. Nothing is redone.
-
-1. **Convert the apps that still have Markdown guides.** `/app-docs:generate` lists them and asks, with a token estimate. In a big workspace, take a few at a time: `/app-docs:generate max-apps 3`, and run it again for the next ones. To convert one service only, run it in that repo. Until an app is converted, its docs can't be updated or published.
-2. **Read the new pages, merge them, then publish.** Full flows are reviewed by Opus against the code, but the old text can hold things that only a person knew.
-3. **Delete the old files.** While they exist, the report ends each repo with one `git rm` command for its Markdown guides, diagrams and diagram specs. It leaves out an app with a page that isn't written yet.
-4. **Take care of the old Docmost pages.** The first run after an app is converted names their addresses, once, and takes them out of `state.json`. Put a link to the new guide on them or delete them, so nobody follows old steps.
-5. **On every computer that ran sync:** delete `~/.app-docs/docmost-sessions.json`. It holds a Docmost login that can stay valid for 90 days.
-
-`docs_tool.py migrate` is gone too.
-
-### From 5.0.0 (to 5.1.0)
-
-Nothing is redone. New: `/app-docs:publish`, and each page shows the commit it was written from. Agents write links to other services as `[wallet](app:wallet)`; pages that name a service without such a link get it when they are rewritten.
-
-### From 4.x (to 5.0.0)
-
-**The guides are HTML pages now, and this version doesn't write or update Markdown guides any more.** Stay on 4.1.1 for as long as you must update them.
-
-1. Install once per computer: `python3 shared/scripts/setup_check.py install`. Nothing starts without archify. draw.io, Graphviz and Chrome aren't needed any more, and the words `drawio` and `archify` do nothing in a command.
-2. Commit your docs, then run `/app-docs:generate`. It asks if it may convert the documented apps, with a token estimate. Not now: their docs stay as they are, and they aren't updated.
-3. Convert: agents write each page from the old text and the code, and the review checks it. Kept: the pages that you wrote with `/app-docs:page`, the facts file, your answers, your choice of full flows, and `app-docs:keep` blocks.
-4. The old files `dev-guide.md`, `operator-guide.md` and `diagrams/` stay, but nothing updates them. See "From 5.1.0" for when to delete them.
-
-`/app-docs:page` is gone: `generate` and `update` write pages. `/app-docs:build` builds them.
-
-### From 4.0.0 (to 4.0.1)
-
-Nothing is redone.
-- **The report shows only input tokens.** It also showed output tokens, but session transcripts hold only the first count of each response, so the number was much too low. `/usage` shows the real one.
-- `proof.py` compares two versions of the plugin, see "Customizing".
-
-### From 3.7.0 (to 4.0.0)
-
-Nothing is redone. Docs written by 2.10 or later keep working and are updated as before.
-- **No upgrade jobs and no upgrade question** any more, see above. Docs from before 2.10 (template 3 and older) can't be updated: the next run asks to start them again, and leaves them alone when you say no.
-- **Scripts write the mechanical parts:** commit, branch, date and author of each section, its subtitle, and all links from the Dev Guide to GitLab. Agents wrote each link in full before. When code moves, a checked section's links move with it.
-- **Hand-written blocks** no longer disappear when their section does.
-- Token estimates come from a real run now; they were less than half of the real cost.
-
-### From 3.6.0 (to 3.7.0)
-
-Nothing is redone, and existing docs need no new run.
-- **Smaller updates:** see "What an update rewrites". Go and Java repos need the code parser for the first step (`setup_check.py install`); without it, whole files are compared, and the second step still works.
-- **Moved code:** a flow's entry is found again when lines above it were added or removed.
-- **New entry points** in new files are found, also when no documented file changed (Go and Java).
-
-### From 3.5.0 (to 3.6.0)
-
-Nothing is redone.
-- **Cheaper review:** Opus reads only full flows and the data guide; Sonnet reads the rest. Reviewers get the exact lines of each section and of its code, and read the small diagram specs, not the drawings.
-- **A second check:** Opus checks every serious error again after its fix. An error that stays is published with a warning, and wrong SQL isn't published (see "How a run works").
-- **Diagram specs are committed** now, in `docs/.docgen/specs/<app>/`, so any developer's computer can change one box of a diagram. The next run moves the ones on your computer there. Commit them.
-
-### From 3.4.0 (to 3.5.0)
-
-Nothing is redone. Documented flows keep their full section or their row in the index.
-- **Levels:** new apps get full sections only for risky flows, at most 15; other flows get a short section or a row of the index (see "Which flows, chunks, and your review"). A new flow in a documented app gets its level by the same rule.
-- **Similar flows** get one section with a table of differences.
-- **The code index** now shows which entries write tables or call another system, and which look alike.
-- In `docs/.docgen/apps/<app>.json`, `level` and `effects` replace `important` and `external`. The scripts read both.
-
-### From 3.3.0 (to 3.4.0)
-
-Nothing is redone.
-- **Install the code parser once per computer** if you have Go or Java repos: `python3 shared/scripts/setup_check.py install`. Without it, `generate` and `update` stop and show this command; an unattended run continues without the index.
-- **Code index:** the app, flow and data agents start from a script's map of the code instead of searching for it (see "How a run works").
-- **Java apps built with Ant** (`build.xml`) are found now. Before, `generate` didn't see them.
-
-### From 3.2.0 (to 3.3.0)
-
-Nothing is redone.
-- **Setup check:** `generate` and `update` try each program they need before they start an agent. With `drawio`, a missing or failing draw.io, Graphviz or draw.io skill now stops the run; before, it continued with Mermaid. An unattended run still continues with Mermaid. `shared/scripts/setup_check.py` runs the same check by hand.
-- **Windows without WSL:** scripts read and write UTF-8 with LF line endings whatever the system's code page is, find draw.io and Graphviz where their installers put them, and give commands that Git Bash can run.
-- What differs between computers is in one file, `shared/scripts/host.py`.
-
-### From 3.0.1 (to 3.1.0)
-
-Template 5. Nothing is redone, and nothing is asked: the next `generate` or `update` adds the data guide to every documented app (template 4) as a `data` job, and asks you only to confirm each app's tables. Apps still at template 3 get it with the upgrade, when you accept that.
-- **Finish 3.0 runs first** if you can. A 3.0 job cut off mid-way resumes without the new steps (no pick, no chunks, no data chunk); its app gets the data guide in the next run.
-- **Flow pick and chunks** start with the next fresh or regenerate of an app with more than 10 flows. Agents now put every flow in a group (at most 8), so older docs get groups when an app is next updated.
-- **Validator:** new failures `pan-unmasked` (card numbers in guides, facts or diagrams), and `data-*` for the data guide. Run `python3 shared/scripts/docs_tool.py pan-check docs/` to check existing docs for card numbers now.
-
-### From 2.10.3 (to 3.0.0)
-
-Nothing in your docs is redone. What changes:
-- **Finish 2.x runs first.** 3.0 doesn't continue 2.x stages: an app left mid-run (stage `app-done`, `drafted`, …) makes the next run ask whether to start it fresh or stop so you can finish it with 2.10.3.
-- **The orchestrator runs on Sonnet** and only follows `pipeline.py`. The script does every non-model step, so none can be skipped.
-- **Workspaces**, `max-apps N`, 3 agents at a time, questions once per run.
-- **Removed:** `usage-record` and `usage-report` (the local token log). The report shows the input tokens from `usage-spend`.
-
-### From 2.x and 1.x
-
-Docs written by 2.10 keep working, see the notes above. Docs written by an older version can't be updated: the next run asks to start them again (see "Upgrading"). 2.10.0 left a GitLab CI check in `docs/.docgen/`; you can delete it.
+What each version changes, and what you must do for it: [CHANGELOG.md](CHANGELOG.md).
 
 ## Known limits
 

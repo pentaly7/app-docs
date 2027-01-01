@@ -1324,7 +1324,7 @@ def step_finish(run, repo, app_id, job):
     tool(repo, "stamp", "--app-state", state_rel)
     missing = deployment.gaps(deployment.load(repo, app_id)) if load_state(repo)["apps"][app_id].get("kind") != "library" else []
     if missing:
-        add_problem(run, repo, app_id, "the guides don't say how to deploy to production (%s). Run `/app-docs:deployment %s`, or fill in %s"
+        add_problem(run, repo, app_id, "the guides don't have all deployment answers: %s. Run `/app-docs:deployment %s`, or fill in %s"
                     % (", ".join(missing), app_id, deployment.path(".", app_id).as_posix()))
     r = report_of(run, repo, app_id)
     r["validator"] = [v for v in r["validator"] if v.startswith("humanizer-")] + ["%s: %s: %s" % (f["rule"], f["doc"], f["message"]) for f in out.get("failures", [])]
@@ -1409,14 +1409,14 @@ def ask_base(repo, app_id, job, step):
 
 
 def step_deployment(run, repo, app_id, job):
-    """Ask the dev once how the app gets to production, before any agent starts. The build writes the answers into both guides."""
+    """Ask the dev once how the app is deployed, before any agent starts. The build writes the answers into both guides."""
     app = load_state(repo)["apps"][app_id]
     if app.get("kind") == "library" or deployment.path(repo, app_id).exists():
         return "next"
     base = ask_base(repo, app_id, job, "deployment")
     file = deployment.path(".", app_id).as_posix()
     if ask(run, [{"id": "deploy:" + base, "header": "Deployment", "unattended": "later",
-                  "question": "How does %s get to production? Both guides show operators and developers what you answer: where the release is, what to save first, the steps, the checks and the rollback." % app_id,
+                  "question": "How is %s deployed in production? Both guides show operators and developers what you answer: where the release is, what to save first, the steps, the checks and the rollback." % app_id,
                   "options": [{"value": "now", "label": "Answer now", "description": "6 questions"},
                               {"value": "file", "label": "Fill in a file", "description": "I make %s, and you fill it in later" % file},
                               {"value": deployment.NOT_DEPLOYED, "label": "Not deployed on its own", "description": "For example a library"},

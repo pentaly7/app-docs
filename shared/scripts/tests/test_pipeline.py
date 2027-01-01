@@ -297,7 +297,7 @@ class WholeRun(unittest.TestCase):
         self.assertIn("legacy", [q["id"] for q in action["questions"]])
         self.assertEqual(pipe(self.root, "answer", "legacy=stop")["action"], "stop")
         action = pipe(self.root, "answer", "legacy=start-fresh")
-        action = pipe(self.root, "answer", "%s=later" % action["questions"][0]["id"])       # the way to production
+        action = pipe(self.root, "answer", "%s=later" % action["questions"][0]["id"])       # the deployment
         self.assertEqual(action["action"], "agents")
         self.assertEqual(action["launch"][0]["subagent_type"], "app-documenter")
 
@@ -379,7 +379,7 @@ class WithTheDev(ShopRepo):
         self.assertFalse((self.root / "docs/.docgen/.work/pages/shop/user/data.html").exists())
 
 
-class WayToProduction(ShopRepo):
+class DeploymentAnswers(ShopRepo):
     def answer(self, *answers):
         self.agents, self.asked = FakeAgents(), []
         action = drive(self.root, pipe(self.root, "start"), self.agents, answers=[*answers, ("tables:", "none"), ("review:", "approve"), ("dirty", "continue")], asked=self.asked)
@@ -398,7 +398,7 @@ class WayToProduction(ShopRepo):
         said = self.answer(("deploy:", "now"), ("deploy-method:", "copy"), ("deploy-steps:", "@%s" % steps), ("deploy-rollback:", "$ ssh 10.1.2.3"), ("deploy-", "unknown"))
         self.assertEqual(["Stop", "$ systemctl stop 'shop' && echo $HOME"], self.saved()["steps"])
         self.assertIn("(rollback) wasn't saved, because it has the address 10.1.2.3", said)
-        self.assertIn("don't say how to deploy to production (release, backup, checks, rollback)", said)
+        self.assertIn("don't have all deployment answers: release, backup, checks, rollback", said)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "docs")
         (self.root / "handler.go").write_text(HANDLER + "\nfunc Extra() {}\n", encoding="utf-8")
@@ -411,11 +411,11 @@ class WayToProduction(ShopRepo):
         self.assertEqual(["method", "release", "backup", "steps", "checks", "rollback"], list(self.saved()))
 
     def test_later_makes_no_file(self):
-        self.assertIn("don't say how to deploy", self.answer(("deploy:", "later")))
+        self.assertIn("don't have all deployment answers", self.answer(("deploy:", "later")))
         self.assertFalse((self.root / "docs/.docgen/deployment").exists())
 
     def test_an_app_that_is_not_deployed_has_no_gap(self):
-        self.assertNotIn("don't say how to deploy", self.answer(("deploy:", "none")))
+        self.assertNotIn("don't have all deployment answers", self.answer(("deploy:", "none")))
         self.assertEqual({"method": "none"}, self.saved())
 
 

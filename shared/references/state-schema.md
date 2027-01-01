@@ -103,7 +103,7 @@ Write JSON with 2-space indent and sorted keys, so git diffs stay small.
 
 ## `deployment/<app-id>.json`
 
-How the app gets to production, in the words of the dev: `method`, and the lists of lines `release`, `backup`, `steps`, `checks`, `rollback` (`shared/scripts/deployment.py`). Written by the pipeline, by `/app-docs:deployment`, or by a person. No agent writes or reads it.
+How the app is deployed, in the words of the dev: `method`, and the lists of lines `release`, `backup`, `steps`, `checks`, `rollback` (`shared/scripts/deployment.py`). Written by the pipeline, by `/app-docs:deployment`, or by a person. No agent writes or reads it.
 
 ## `answers/<app-id>.json`
 

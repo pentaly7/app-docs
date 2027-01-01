@@ -34,7 +34,7 @@ Without an index ("none"), or for other languages:
 - **Every flow** (conventions §9): grep for registrations (`router.`, `@GetMapping`, `Route::`, `app.get(`, `HandleFunc`, `@KafkaListener`, `cron`, `schedule`, `createBrowserRouter`, `pages/`…) instead of opening every file. For each: label, kind, entry `path:line`, a purpose. You don't trace a flow's branches: its flow agent does.
 - **ISO 8583 apps:** one flow per MTI and processing code the app routes (conventions §9), found where it switches on the MTI and DE 3. When that routing comes from a database table, list what you find and ask the dev for the table's export (conventions §14).
 - Configuration (every key, default, effect), startup sequence, datastores, queues, external systems, and the other apps it calls (conventions §12).
-- Ops facts: how the installed app starts and stops (systemd units, compose, Procfile), logging setup, health endpoints, metrics registrations, Prometheus rule files. Not in the repo → the conventions §8 placeholder. Don't invent production facts. How the app gets to production isn't yours: the dev answers that, and a script shows it.
+- Ops facts: how the installed app starts and stops (systemd units, compose, Procfile), logging setup, health endpoints, metrics registrations, Prometheus rule files. Not in the repo → the conventions §8 placeholder. Don't invent production facts. The deployment isn't yours: the dev answers that, and a script shows it.
 - READMEs, old docs and comments in this app: where they disagree with the code, document the code and add a `Contradiction` mark (Dev Guide only).
 
 ### 2. Effects, similar flows, groups, shared steps

@@ -43,7 +43,7 @@ docs/
 │   ├── apps/<app-id>.json    # flows and sections of an app       — committed
 │   ├── facts/<app-id>.json   # every table and list, as data      — committed (facts-schema.md)
 │   ├── answers/<app-id>.json # the dev's answers                  — committed
-│   ├── deployment/<app-id>.json # how it gets to production    — committed (the dev's answers)
+│   ├── deployment/<app-id>.json # how it is deployed          — committed (the dev's answers)
 │   ├── ddl/<app-id>.sql      # tables that the repo doesn't define — committed (the dev's export)
 │   ├── .gitignore            # contains: .work/
 │   └── .work/                # briefs, fragments, reviews, the built HTML pages — not committed
@@ -108,7 +108,7 @@ A review finding that two corrections didn't solve is shown by a script as a war
 
 ## 8. Unknown production facts
 
-**How the app gets to production** isn't yours to find out. The pipeline asks the dev, saves the answers in `docs/.docgen/deployment/<app-id>.json`, and a script shows them in both guides. Never write deployment steps, and never edit that file.
+**The deployment** isn't yours to find out. The pipeline asks the dev, saves the answers in `docs/.docgen/deployment/<app-id>.json`, and a script shows them in both guides. Never write deployment steps, and never edit that file.
 
 Operators need other production facts too (where logs go, health check URL, per-environment config) that often live outside the repo. Look in Dockerfile, docker-compose, Helm/k8s manifests, `.gitlab-ci.yml`, Procfile, systemd units and Makefile first. When nothing in the repo says, write the placeholder (it isn't a mark, so it appears in both guides):
 
